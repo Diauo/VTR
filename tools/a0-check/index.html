@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh">
+<head><meta charset="utf-8"><title>VTR A0</title></head>
+<body>
+<pre id="out">loading…</pre>
+<script src="https://unpkg.com/livekit-client@2.17.1/dist/livekit-client.umd.js"></script>
+<script>
+const out = document.getElementById('out');
+const log = (...a) => { out.textContent += '\n' + a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' '); };
+window.__res = { status: 'running', url: null, clients: [] };
+
+async function stats(room) {
+  const info = {};
+  try {
+    const pcMgr = room.engine && room.engine.pcManager;
+    const pcs = [];
+    if (pcMgr) {
+      if (pcMgr.publisher && pcMgr.publisher._pc) pcs.push(['pub', pcMgr.publisher._pc]);
+      if (pcMgr.subscriber && pcMgr.subscriber._pc) pcs.push(['sub', pcMgr.subscriber._pc]);
+    }
+    for (const [name, pc] of pcs) {
+      const s = await pc.getStats();
+      const byId = {};
+      s.forEach(r => { byId[r.id] = r; });
+      const pairs = [...s].filter(r => r.type === 'candidate-pair' && r.state === 'succeeded');
+      const pair = pairs.sort((a, b) => (b.bytesSent || 0) - (a.bytesSent || 0))[0];
+      if (pair) {
+        const l = byId[pair.localCandidateId];
+        const rm = byId[pair.remoteCandidateId];
+        info[name] = {
+          local: l ? l.address + ':' + l.port + '/' + l.protocol : null,
+          remote: rm ? rm.address + ':' + rm.port + '/' + rm.protocol : null,
+          sent: pair.bytesSent || 0,
+          recv: pair.bytesReceived || 0
+        };
+      }
+    }
+  } catch (e) { info.err = String(e).slice(0, 100); }
+  return info;
+}
+
+(async () => {
+  let tokens = [];
+  try {
+    tokens = await (await fetch('./tokens.json')).json();
+  } catch (e) { log('token load failed', String(e)); window.__res.status = 'error'; return; }
+  const URL_ = 'ws://127.0.0.1:49031/livekit';
+  window.__res.url = URL_;
+  log('url', URL_);
+
+  for (let i = 0; i < tokens.length; i++) {
+    const rec = { i, state: 'init' };
+    window.__res.clients.push(rec);
+    const t0 = performance.now();
+    try {
+      const room = new LivekitClient.Room({ adaptiveStream: false, dynacast: false });
+      rec.state = 'connecting';
+      room.on(LivekitClient.RoomEvent.Disconnected, r => { rec.state = 'disconnected'; rec.why = String(r).slice(0, 60); });
+      await room.connect(URL_, tokens[i], { autoSubscribe: true, timeout: 15000 });
+      rec.connect_ms = Math.round(performance.now() - t0);
+      rec.state = 'connected';
+      rec.remotes = room.remoteParticipants.size;
+
+      const ac = new AudioContext();
+      const osc = ac.createOscillator(); osc.frequency.value = 300 + i * 60;
+      const dest = ac.createMediaStreamDestination();
+      osc.connect(dest); osc.start();
+      await room.localParticipant.publishTrack(
+        new LivekitClient.LocalAudioTrack(dest.stream.getAudioTracks()[0]), { name: 'mic' });
+      rec.published = true;
+      await new Promise(r => setTimeout(r, 800));
+      rec.remotes_after = room.remoteParticipants.size;
+      rec.sub_tracks = Array.from(room.remoteParticipants.values())
+        .reduce((a, p) => a + p.trackPublications.size, 0);
+      rec.ice = await stats(room);
+      window.__rooms = (window.__rooms || []).concat([room]);
+      log('client', i, 'ok', JSON.stringify(rec.ice));
+    } catch (e) {
+      rec.state = 'error';
+      rec.err = String(e && e.message || e).slice(0, 200);
+      rec.connect_ms = Math.round(performance.now() - t0);
+      log('client', i, 'FAILED', rec.err);
+    }
+  }
+  window.__res.status = 'done';
+  log('done');
+})();
+</script>
+</body>
+</html>

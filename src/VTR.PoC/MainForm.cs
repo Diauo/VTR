@@ -1,0 +1,486 @@
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using VTR.Config;
+using VTR.Services;
+using VTR.UI;
+
+namespace VTR;
+
+public sealed class MainForm : Form
+{
+    private readonly AppConfig _cfg = AppConfig.Load();
+    private readonly VrInputService _vr = new();
+    private readonly PttController _ptt = new();
+    private readonly AudioService _audio = new();
+    private readonly LiveKitVoiceService _voice = new();
+
+    private readonly System.Windows.Forms.Timer _ui = new() { Interval = 50 };
+
+    private VrSnapshot _snap;
+    private float _micLevel;
+    private volatile bool _closing;
+
+    // 控件
+    private readonly TextBox _txtServer = new();
+    private readonly TextBox _txtRoom = new();
+    private readonly TextBox _txtToken = new();
+    private readonly Button _btnConnect = new();
+    private readonly Button _btnDisconnect = new();
+    private readonly Label _lblLk = new();
+    private readonly ComboBox _cbInput = new();
+    private readonly ComboBox _cbOutput = new();
+    private readonly CheckBox _chkPtt = new();
+    private readonly NumericUpDown _numOn = new();
+    private readonly NumericUpDown _numOff = new();
+    private readonly NumericUpDown _numDebounce = new();
+    private readonly Button _btnManual = new();
+    private Label _lblHmd = new();
+    private Label _lblLeft = new();
+    private Label _lblRight = new();
+    private Label _lblButtons = new();
+    private Label _lblPeers = new();
+    private Label _lblFrames = new();
+    private readonly Label _lblReason = new();
+    private readonly ListBox _log = new();
+    private readonly PttLamp _lamp = new();
+
+    public MainForm()
+    {
+        Text = "VTR 虚拟战术无线电 · PoC 0.1";
+        ClientSize = new Size(1000, 700);
+        MinimumSize = new Size(900, 620);
+        BackColor = Theme.Bg;
+        ForeColor = Theme.Text;
+        Font = Theme.Body;
+        DoubleBuffered = true;
+
+        BuildUi();
+        ApplyConfig();
+        WireEvents();
+
+        RestartAudio();
+        _vr.Start();
+
+        Log.Line += OnLogLine;
+        _ui.Tick += OnUiTick;
+        _ui.Start();
+    }
+
+    // ---------------- UI ----------------
+
+    private void BuildUi()
+    {
+        var header = new Panel { Dock = DockStyle.Top, Height = 56, BackColor = Theme.Panel };
+        Controls.Add(header);
+
+        var title = new Label
+        {
+            Text = "VTR · 虚拟战术无线电",
+            Font = Theme.Title,
+            ForeColor = Theme.Text,
+            AutoSize = true,
+            Location = new Point(16, 15),
+        };
+        header.Controls.Add(title);
+
+        _lblLk.Text = "未连接";
+        _lblLk.ForeColor = Theme.TextDim;
+        _lblLk.AutoSize = true;
+        _lblLk.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        _lblLk.Location = new Point(header.Width - 120, 20);
+        header.Controls.Add(_lblLk);
+        header.Resize += (_, _) => _lblLk.Left = header.Width - _lblLk.Width - 16;
+
+        // 底部日志
+        var bottom = new Panel { Dock = DockStyle.Bottom, Height = 176, BackColor = Theme.Panel, Padding = new Padding(10) };
+        Controls.Add(bottom);
+
+        _log.Dock = DockStyle.Fill;
+        _log.BackColor = Theme.PanelAlt;
+        _log.ForeColor = Theme.TextDim;
+        _log.BorderStyle = BorderStyle.None;
+        _log.Font = Theme.MonoSmall;
+        _log.HorizontalScrollbar = true;
+        bottom.Controls.Add(_log);
+
+        var logBar = new Panel { Dock = DockStyle.Bottom, Height = 32 };
+        bottom.Controls.Add(logBar);
+        var btnExport = new Button { Text = "导出日志", Width = 90, Height = 26, Dock = DockStyle.Right };
+        btnExport.Click += (_, _) => ExportLog();
+        logBar.Controls.Add(btnExport);
+
+        // 左侧列
+        var left = new Panel { Dock = DockStyle.Left, Width = 486, Padding = new Padding(12) };
+        Controls.Add(left);
+        left.BringToFront();
+
+        var lk = Group("LiveKit 连接", 12, 12, 462, 236);
+        left.Controls.Add(lk);
+        AddLabel(lk, "服务器", 14, 26);
+        _txtServer.SetBounds(14, 46, 434, 24);
+        lk.Controls.Add(_txtServer);
+        AddLabel(lk, "房间", 14, 78);
+        _txtRoom.SetBounds(14, 98, 200, 24);
+        lk.Controls.Add(_txtRoom);
+        AddLabel(lk, "Token", 14, 130);
+        _txtToken.SetBounds(14, 150, 434, 44);
+        _txtToken.Multiline = true;
+        _txtToken.ScrollBars = ScrollBars.Vertical;
+        lk.Controls.Add(_txtToken);
+        _btnConnect.Text = "连接";
+        _btnConnect.SetBounds(14, 200, 100, 28);
+        lk.Controls.Add(_btnConnect);
+        _btnDisconnect.Text = "断开";
+        _btnDisconnect.SetBounds(122, 200, 100, 28);
+        _btnDisconnect.Enabled = false;
+        lk.Controls.Add(_btnDisconnect);
+
+        var au = Group("音频设备", 12, 258, 462, 126);
+        left.Controls.Add(au);
+        AddLabel(au, "麦克风", 14, 26);
+        _cbInput.SetBounds(80, 22, 368, 24);
+        _cbInput.DropDownStyle = ComboBoxStyle.DropDownList;
+        au.Controls.Add(_cbInput);
+        AddLabel(au, "扬声器", 14, 58);
+        _cbOutput.SetBounds(80, 54, 368, 24);
+        _cbOutput.DropDownStyle = ComboBoxStyle.DropDownList;
+        au.Controls.Add(_cbOutput);
+        var btnRefresh = new Button { Text = "刷新设备", Bounds = new Rectangle(14, 88, 100, 26) };
+        btnRefresh.Click += (_, _) => LoadDevices();
+        au.Controls.Add(btnRefresh);
+
+        var pt = Group("空间 PTT", 12, 394, 462, 158);
+        left.Controls.Add(pt);
+        _chkPtt.Text = "启用空间手势 PTT";
+        _chkPtt.SetBounds(14, 24, 200, 24);
+        pt.Controls.Add(_chkPtt);
+        AddLabel(pt, "进入阈值(cm)", 14, 58);
+        _numOn.SetBounds(120, 54, 70, 24);
+        _numOn.Minimum = 2; _numOn.Maximum = 100; _numOn.DecimalPlaces = 0; _numOn.Increment = 1;
+        pt.Controls.Add(_numOn);
+        AddLabel(pt, "退出阈值(cm)", 210, 58);
+        _numOff.SetBounds(320, 54, 70, 24);
+        _numOff.Minimum = 3; _numOff.Maximum = 150; _numOff.DecimalPlaces = 0; _numOff.Increment = 1;
+        pt.Controls.Add(_numOff);
+        AddLabel(pt, "去抖(ms)", 14, 92);
+        _numDebounce.SetBounds(120, 88, 70, 24);
+        _numDebounce.Minimum = 0; _numDebounce.Maximum = 1000; _numDebounce.Increment = 10;
+        pt.Controls.Add(_numDebounce);
+        _btnManual.Text = "按住手动发射";
+        _btnManual.SetBounds(14, 120, 200, 30);
+        pt.Controls.Add(_btnManual);
+
+        // 右侧状态区
+        var right = new Panel { Dock = DockStyle.Fill, Padding = new Padding(0, 12, 12, 12) };
+        Controls.Add(right);
+        right.BringToFront();
+
+        _lamp.SetBounds(14, 12, 210, 120);
+        right.Controls.Add(_lamp);
+
+        _lblReason.SetBounds(238, 30, 260, 24);
+        _lblReason.ForeColor = Theme.TextDim;
+        right.Controls.Add(_lblReason);
+
+        AddStatus(right, "SteamVR / HMD", 14, 150, out _lblHmd);
+        AddStatus(right, "左手距离", 14, 184, out _lblLeft);
+        AddStatus(right, "右手距离", 14, 218, out _lblRight);
+        AddStatus(right, "按键（扳机/握持）", 14, 252, out _lblButtons);
+        AddStatus(right, "房间人数", 14, 286, out _lblPeers);
+        AddStatus(right, "已推帧", 14, 320, out _lblFrames);
+
+        var levelLabel = new Label { Text = "麦克风电平", AutoSize = true, ForeColor = Theme.TextDim, Location = new Point(14, 356) };
+        right.Controls.Add(levelLabel);
+
+        Theme.Darken(this);
+        _lamp.BackColor = Theme.Panel;
+    }
+
+    private static GroupBox Group(string text, int x, int y, int w, int h) =>
+        new() { Text = text, Bounds = new Rectangle(x, y, w, h), ForeColor = Theme.TextDim };
+
+    private static void AddLabel(Control parent, string text, int x, int y) =>
+        parent.Controls.Add(new Label { Text = text, AutoSize = true, ForeColor = Theme.TextDim, Location = new Point(x, y) });
+
+    private static void AddStatus(Control parent, string caption, int x, int y, out Label value)
+    {
+        parent.Controls.Add(new Label
+        {
+            Text = caption, AutoSize = true, ForeColor = Theme.TextDim, Location = new Point(x, y),
+        });
+        value = new Label
+        {
+            Text = "—", AutoSize = true, ForeColor = Theme.Text, Font = Theme.Mono, Location = new Point(x + 170, y - 2),
+        };
+        parent.Controls.Add(value);
+    }
+
+    // ---------------- 逻辑 ----------------
+
+    private void ApplyConfig()
+    {
+        _txtServer.Text = _cfg.ServerUrl;
+        _txtRoom.Text = _cfg.Room;
+        _txtToken.Text = _cfg.Token;
+        _chkPtt.Checked = _cfg.PttEnabled;
+        _numOn.Value = (decimal)Math.Round(_cfg.OnThresholdM * 100);
+        _numOff.Value = (decimal)Math.Round(_cfg.OffThresholdM * 100);
+        _numDebounce.Value = _cfg.DebounceMs;
+
+        _ptt.Enabled = _cfg.PttEnabled;
+        _ptt.OnThresholdM = _cfg.OnThresholdM;
+        _ptt.OffThresholdM = _cfg.OffThresholdM;
+        _ptt.DebounceMs = _cfg.DebounceMs;
+
+        LoadDevices();
+    }
+
+    private void LoadDevices()
+    {
+        _cbInput.Items.Clear();
+        _cbInput.Items.Add("（系统默认）");
+        foreach (var d in AudioService.InputDevices()) _cbInput.Items.Add(d);
+        _cbInput.SelectedIndex = 0;
+
+        _cbOutput.Items.Clear();
+        _cbOutput.Items.Add("（系统默认）");
+        foreach (var d in AudioService.OutputDevices()) _cbOutput.Items.Add(d);
+        _cbOutput.SelectedIndex = 0;
+
+        if (!string.IsNullOrEmpty(_cfg.InputDevice))
+        {
+            int i = _cbInput.Items.IndexOf(_cfg.InputDevice);
+            if (i >= 0) _cbInput.SelectedIndex = i;
+        }
+        if (!string.IsNullOrEmpty(_cfg.OutputDevice))
+        {
+            int i = _cbOutput.Items.IndexOf(_cfg.OutputDevice);
+            if (i >= 0) _cbOutput.SelectedIndex = i;
+        }
+    }
+
+    private void WireEvents()
+    {
+        _vr.Updated += OnVrUpdated;
+        _ptt.Changed += OnPttChanged;
+        _audio.FrameReady += OnFrameReady;
+        _audio.MicLevel += v => _micLevel = v;
+        _voice.RemoteAudio += (id, samples) => _audio.PushRemote(id, samples);
+        _voice.RemoteTrackStarted += id => _audio.AddRemote(id);
+        _voice.RemoteTrackEnded += id => _audio.RemoveRemote(id);
+        _voice.Log += msg => Log.Info(msg);
+        _voice.ParticipantsChanged += () => { };
+
+        _btnConnect.Click += async (_, _) => await ConnectAsync();
+        _btnDisconnect.Click += async (_, _) => await DisconnectAsync();
+        _chkPtt.CheckedChanged += (_, _) =>
+        {
+            _ptt.Enabled = _chkPtt.Checked;
+            _cfg.PttEnabled = _chkPtt.Checked;
+            if (!_chkPtt.Checked) _ptt.ForceOff("PTT 已禁用");
+        };
+        _numOn.ValueChanged += (_, _) =>
+        {
+            _ptt.OnThresholdM = (double)_numOn.Value / 100.0;
+            if (_ptt.OffThresholdM <= _ptt.OnThresholdM) _numOff.Value = _numOn.Value + 5;
+        };
+        _numOff.ValueChanged += (_, _) => _ptt.OffThresholdM = (double)_numOff.Value / 100.0;
+        _numDebounce.ValueChanged += (_, _) => _ptt.DebounceMs = (int)_numDebounce.Value;
+
+        _btnManual.MouseDown += (_, _) => _ptt.ManualPtt = true;
+        _btnManual.MouseUp += (_, _) => _ptt.ManualPtt = false;
+        _btnManual.Leave += (_, _) => _ptt.ManualPtt = false;
+
+        _cbInput.SelectedIndexChanged += (_, _) => RestartAudio();
+        _cbOutput.SelectedIndexChanged += (_, _) => RestartAudio();
+    }
+
+    private void RestartAudio()
+    {
+        try
+        {
+            _audio.StopCapture();
+            _audio.StopPlayback();
+            _audio.InputDeviceNumber = _cbInput.SelectedIndex <= 0 ? -1 : _cbInput.SelectedIndex - 1;
+            _audio.OutputDeviceNumber = _cbOutput.SelectedIndex <= 0 ? -1 : _cbOutput.SelectedIndex - 1;
+            _audio.StartCapture();
+            _audio.StartPlayback();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("音频设备切换失败: " + ex.Message);
+        }
+    }
+
+    private async Task ConnectAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_txtToken.Text))
+        {
+            Log.Warn("Token 为空，无法连接");
+            return;
+        }
+        _btnConnect.Enabled = false;
+        try
+        {
+            SaveCfg();
+            await _voice.ConnectAsync(_txtServer.Text.Trim(), _txtToken.Text.Trim());
+            _btnDisconnect.Enabled = true;
+            _lblLk.Text = "已连接";
+            _lblLk.ForeColor = Theme.Ok;
+        }
+        catch (Exception ex)
+        {
+            Log.Error("连接失败: " + ex.Message);
+            _lblLk.Text = "连接失败";
+            _lblLk.ForeColor = Theme.Bad;
+            _btnConnect.Enabled = true;
+        }
+    }
+
+    private async Task DisconnectAsync()
+    {
+        _ptt.ForceOff("连接断开");
+        await _voice.DisconnectAsync();
+        _btnConnect.Enabled = true;
+        _btnDisconnect.Enabled = false;
+        _lblLk.Text = "未连接";
+        _lblLk.ForeColor = Theme.TextDim;
+    }
+
+    private void SaveCfg()
+    {
+        _cfg.ServerUrl = _txtServer.Text.Trim();
+        _cfg.Room = _txtRoom.Text.Trim();
+        _cfg.Token = _txtToken.Text.Trim();
+        _cfg.OnThresholdM = (double)_numOn.Value / 100.0;
+        _cfg.OffThresholdM = (double)_numOff.Value / 100.0;
+        _cfg.DebounceMs = (int)_numDebounce.Value;
+        _cfg.PttEnabled = _chkPtt.Checked;
+        _cfg.InputDevice = _cbInput.SelectedIndex > 0 ? _cbInput.Text : "";
+        _cfg.OutputDevice = _cbOutput.SelectedIndex > 0 ? _cbOutput.Text : "";
+        _cfg.Save();
+    }
+
+    private void OnVrUpdated(VrSnapshot s)
+    {
+        _snap = s;
+        _ptt.Update(s);
+        _voice.Muted = !_ptt.IsOn;
+    }
+
+    private void OnPttChanged(bool on)
+    {
+        _voice.Muted = !on;
+        Log.Info(on ? "PTT ON → 开始发射" : "PTT OFF → 静音门控");
+        if (IsHandleCreated && !_closing)
+            BeginInvoke(() => { _lamp.Active = on; _lamp.Invalidate(); });
+    }
+
+    private void OnFrameReady(short[] frame)
+    {
+        _voice.PushMicFrame(frame);
+    }
+
+    private void OnLogLine(string line)
+    {
+        if (_closing || !IsHandleCreated) return;
+        try
+        {
+            BeginInvoke(() =>
+            {
+                _log.Items.Add(line);
+                if (_log.Items.Count > 500) _log.Items.RemoveAt(0);
+                _log.TopIndex = _log.Items.Count - 1;
+            });
+        }
+        catch { }
+    }
+
+    private void OnUiTick(object? sender, EventArgs e)
+    {
+        var s = _snap;
+        _lblHmd.Text = s.HmdValid ? "追踪正常" : (string.IsNullOrEmpty(s.Status) ? "未启动" : s.Status);
+        _lblHmd.ForeColor = s.HmdValid ? Theme.Ok : Theme.Warn;
+        _lblLeft.Text = float.IsNaN(s.LeftDist) ? "无姿态" : $"{s.LeftDist * 100:F1} cm";
+        _lblRight.Text = float.IsNaN(s.RightDist) ? "无姿态" : $"{s.RightDist * 100:F1} cm";
+        _lblButtons.Text = $"L:{(s.LeftTrigger ? "T" : "-")}{(s.LeftGrip ? "G" : "-")}  R:{(s.RightTrigger ? "T" : "-")}{(s.RightGrip ? "G" : "-")}";
+        _lblPeers.Text = _voice.ParticipantCount.ToString();
+        _lblFrames.Text = _voice.FramesSent.ToString("N0");
+        _lblReason.Text = _ptt.IsOn ? "发射中 · " + _ptt.Reason : _ptt.Reason;
+        _lamp.Active = _ptt.IsOn;
+        _lamp.Level = _micLevel;
+        _lamp.Invalidate();
+    }
+
+    private void ExportLog()
+    {
+        try
+        {
+            var target = Path.Combine(AppContext.BaseDirectory,
+                $"vtr-log-{DateTime.Now:yyyyMMdd-HHmmss}.txt");
+            var lines = new List<string>();
+            foreach (var item in _log.Items) lines.Add(item?.ToString() ?? "");
+            File.WriteAllLines(target, lines);
+            Log.Info("日志已导出: " + target);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("导出日志失败: " + ex.Message);
+        }
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        _closing = true;
+        _ui.Stop();
+        try { SaveCfg(); } catch { }
+        _ptt.ForceOff("程序退出");
+        _vr.Dispose();
+        _audio.Dispose();
+        try { _voice.DisposeAsync().AsTask().Wait(1500); } catch { }
+        base.OnFormClosing(e);
+    }
+
+    /// <summary>PTT 指示灯：大圆点 + 电平条。</summary>
+    private sealed class PttLamp : Panel
+    {
+        public bool Active { get; set; }
+        public float Level { get; set; }
+
+        public PttLamp()
+        {
+            DoubleBuffered = true;
+            BackColor = Theme.Panel;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Theme.Panel);
+
+            var rect = new Rectangle(0, 0, Width - 1, Height - 1);
+            using (var path = Theme.Round(rect, 10))
+            using (var pen = new Pen(Theme.Line))
+                g.DrawPath(pen, path);
+
+            var color = Active ? Theme.PttOn : Theme.TextDim;
+            using (var b = new SolidBrush(Color.FromArgb(Active ? 40 : 20, color)))
+                g.FillEllipse(b, 18, 22, 76, 76);
+            using (var b = new SolidBrush(color))
+                g.FillEllipse(b, 32, 36, 48, 48);
+
+            using var f = new Font("Segoe UI", 13f, FontStyle.Bold);
+            using var tb = new SolidBrush(Active ? Theme.PttOn : Theme.TextDim);
+            g.DrawString(Active ? "发射" : "待机", f, tb, 108, 34);
+
+            // 电平条
+            var barBg = new Rectangle(108, 66, Math.Max(40, Width - 128), 10);
+            using (var b = new SolidBrush(Theme.PanelAlt)) g.FillRectangle(b, barBg);
+            int w = (int)(barBg.Width * Math.Clamp(Level, 0f, 1f));
+            if (w > 0)
+                using (var b = new SolidBrush(Active ? Theme.PttOn : Theme.Accent))
+                    g.FillRectangle(b, new Rectangle(barBg.X, barBg.Y, w, barBg.Height));
+        }
+    }
+}

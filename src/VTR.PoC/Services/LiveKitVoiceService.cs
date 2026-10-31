@@ -1,0 +1,174 @@
+using System.Collections.Concurrent;
+using System.Threading.Channels;
+using LiveKit.Rtc;
+
+namespace VTR.Services;
+
+/// <summary>
+/// LiveKit 语音链路：连接房间、发布本地麦克风轨道、订阅远端音频。
+///
+/// PTT 采用「PCM 静音门控」而不是发布/取消发布轨道：
+///   · 音频轨一直在线，PTT 关闭时持续推送等长静音帧（不是停止推送），
+///     这样对端的抖动缓冲不会饿死，恢复说话时不会出现咔哒或重建延迟；
+///   · 采集设备也从不停止，避免反复开关设备带来的几十~几百毫秒延迟。
+/// </summary>
+public sealed class LiveKitVoiceService : IAsyncDisposable
+{
+    private Room? _room;
+    private AudioSource? _source;
+    private LocalAudioTrack? _track;
+    private CancellationTokenSource? _cts;
+
+    private readonly Channel<short[]> _micQueue =
+        Channel.CreateBounded<short[]>(new BoundedChannelOptions(50)
+        {
+            FullMode = BoundedChannelFullMode.DropOldest,
+            SingleReader = true,
+        });
+
+    private readonly ConcurrentDictionary<string, byte> _pumping = new();
+    private Task? _micPump;
+
+    private volatile bool _muted = true;
+    public bool Muted { get => _muted; set => _muted = value; }
+    public bool Connected => _room is not null;
+    public long FramesSent => Interlocked.Read(ref _framesSent);
+    private long _framesSent;
+
+    public event Action<string>? Log;
+    public event Action<string, short[]>? RemoteAudio;
+    public event Action<string>? RemoteTrackStarted;
+    public event Action<string>? RemoteTrackEnded;
+    public event Action? ParticipantsChanged;
+
+    public int ParticipantCount =>
+        _room is null ? 0 : 1 + _room.RemoteParticipants.Count;
+
+    public async Task ConnectAsync(string url, string token)
+    {
+        await DisconnectAsync();
+
+        var room = new Room();
+        _room = room;
+        _cts = new CancellationTokenSource();
+
+        room.ParticipantConnected += (_, p) =>
+        {
+            Log?.Invoke($"参与者加入: {p.Identity}");
+            ParticipantsChanged?.Invoke();
+        };
+        room.ParticipantDisconnected += (_, p) =>
+        {
+            Log?.Invoke($"参与者离开: {p.Identity}");
+            RemoteTrackEnded?.Invoke(p.Identity);
+            ParticipantsChanged?.Invoke();
+        };
+        room.TrackSubscribed += (_, e) =>
+        {
+            if (e.Track is RemoteAudioTrack audio)
+            {
+                Log?.Invoke($"订阅到远端音频: {e.Participant.Identity}");
+                RemoteTrackStarted?.Invoke(e.Participant.Identity);
+                _ = PumpRemoteAsync(e.Participant.Identity, audio);
+            }
+        };
+        room.TrackUnsubscribed += (_, e) =>
+        {
+            if (e.Track is RemoteAudioTrack)
+            {
+                Log?.Invoke($"取消订阅: {e.Participant.Identity}");
+                RemoteTrackEnded?.Invoke(e.Participant.Identity);
+            }
+        };
+        room.Disconnected += (_, _) =>
+        {
+            Log?.Invoke("房间连接已断开");
+            ParticipantsChanged?.Invoke();
+        };
+
+        Log?.Invoke($"正在连接 {url} …");
+        await room.ConnectAsync(url, token, new RoomOptions { AutoSubscribe = true });
+
+        _source = new AudioSource(AudioService.SampleRate, 1);
+        _track = LocalAudioTrack.Create("mic", _source);
+        await room.LocalParticipant!.PublishTrackAsync(_track);
+
+        _micPump = Task.Run(MicPumpAsync);
+        Log?.Invoke($"已连接房间 {room.Name}，麦克风轨道已发布");
+        ParticipantsChanged?.Invoke();
+    }
+
+    public async Task DisconnectAsync()
+    {
+        try { _cts?.Cancel(); } catch { }
+        var room = _room;
+        _room = null;
+        _source = null;
+        _track = null;
+        _pumping.Clear();
+
+        if (room is not null)
+        {
+            try { await room.DisconnectAsync(); } catch (Exception ex) { Log?.Invoke("断开异常: " + ex.Message); }
+        }
+        _cts?.Dispose();
+        _cts = null;
+        ParticipantsChanged?.Invoke();
+    }
+
+    /// <summary>由 AudioService 的 10ms 帧驱动；PTT 关闭时替换为等长静音帧。</summary>
+    public void PushMicFrame(short[] frame)
+    {
+        if (_room is null || _source is null) return;
+        var payload = Muted ? new short[frame.Length] : frame;
+        _micQueue.Writer.TryWrite(payload);
+    }
+
+    private async Task MicPumpAsync()
+    {
+        var ct = _cts?.Token ?? CancellationToken.None;
+        try
+        {
+            await foreach (var frame in _micQueue.Reader.ReadAllAsync(ct))
+            {
+                var src = _source;
+                if (src is null) continue;
+                var audioFrame = new AudioFrame(frame, AudioService.SampleRate, 1, frame.Length);
+                await src.CaptureFrameAsync(audioFrame);
+                Interlocked.Increment(ref _framesSent);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { Log?.Invoke("麦克风推流结束: " + ex.Message); }
+    }
+
+    private async Task PumpRemoteAsync(string identity, RemoteAudioTrack track)
+    {
+        if (!_pumping.TryAdd(identity, 0)) return;
+        var ct = _cts?.Token ?? CancellationToken.None;
+        try
+        {
+            using var stream = new AudioStream(track, AudioService.SampleRate, 1);
+            await foreach (var frameEvent in stream.WithCancellation(ct))
+            {
+                var data = frameEvent.Frame.DataArray;
+                if (data is { Length: > 0 })
+                    RemoteAudio?.Invoke(identity, data.ToArray());
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            Log?.Invoke($"远端音频流结束({identity}): {ex.Message}");
+        }
+        finally
+        {
+            _pumping.TryRemove(identity, out _);
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await DisconnectAsync();
+    }
+}
