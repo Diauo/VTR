@@ -8,8 +8,9 @@
   （`Le_Webroot=dns`，无 DNS API 凭据），所以没有自动续期。
 - 影响：任何走 `wss://liziiptv.site:49030/livekit` 的客户端都会 TLS 校验失败；
   旧网页语音这半年在浏览器里也是证书报错状态。
-- 绕过：已在 voicelobby 的 nginx 增加纯 HTTP 监听 `49031 → /livekit/`（只代理信令，其余 404）。
-  PoC 默认地址：`ws://211.136.195.100:49031/livekit`。
+- 绕过：已在 voicelobby 的 nginx 增加纯 HTTP 监听 `49031 → /livekit/`（只代理信令，其余 404），
+  并在 frpc 增加 TCP 代理 `vtr-ws`（49031 → 127.0.0.1:49031）对外暴露。
+  PoC 默认地址：`ws://211.136.195.100:49031/livekit`（已用真实 SDK 从公网 IP 验证 PASS）。
 - 正式修复：在 DNS 服务商加一条 TXT 记录完成 DNS-01 续期，然后把客户端地址换回 wss。
   **需要能改 liziiptv.site DNS 的人操作。**
 
