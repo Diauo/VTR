@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using VTR.Config;
@@ -41,6 +42,8 @@ public sealed class MainForm : Form
     private Label _lblPeers = new();
     private Label _lblFrames = new();
     private readonly Label _lblReason = new();
+    private readonly Label _lblElevate = new();
+    private readonly Button _btnElevate = new();
     private readonly ListBox _log = new();
     private readonly PttLamp _lamp = new();
 
@@ -182,6 +185,17 @@ public sealed class MainForm : Form
         _lblReason.ForeColor = Theme.TextDim;
         right.Controls.Add(_lblReason);
 
+        _lblElevate.Text = "SteamVR 以管理员权限运行，VTR 权限不足。\n需要以管理员身份重启 VTR。";
+        _lblElevate.SetBounds(238, 58, 300, 44);
+        _lblElevate.ForeColor = Theme.Warn;
+        _lblElevate.Visible = false;
+        right.Controls.Add(_lblElevate);
+
+        _btnElevate.Text = "以管理员身份重启";
+        _btnElevate.SetBounds(238, 106, 160, 28);
+        _btnElevate.Visible = false;
+        right.Controls.Add(_btnElevate);
+
         AddStatus(right, "SteamVR / HMD", 14, 150, out _lblHmd);
         AddStatus(right, "左手距离", 14, 184, out _lblLeft);
         AddStatus(right, "右手距离", 14, 218, out _lblRight);
@@ -286,6 +300,8 @@ public sealed class MainForm : Form
         };
         _numOff.ValueChanged += (_, _) => _ptt.OffThresholdM = (double)_numOff.Value / 100.0;
         _numDebounce.ValueChanged += (_, _) => _ptt.DebounceMs = (int)_numDebounce.Value;
+
+        _btnElevate.Click += (_, _) => RelaunchAsAdmin();
 
         _btnManual.MouseDown += (_, _) => _ptt.ManualPtt = true;
         _btnManual.MouseUp += (_, _) => _ptt.ManualPtt = false;
@@ -410,6 +426,32 @@ public sealed class MainForm : Form
         _lamp.Active = _ptt.IsOn;
         _lamp.Level = _micLevel;
         _lamp.Invalidate();
+
+        bool needAdmin = _vr.NeedsElevation;
+        if (_lblElevate.Visible != needAdmin)
+        {
+            _lblElevate.Visible = needAdmin;
+            _btnElevate.Visible = needAdmin;
+        }
+    }
+
+    private void RelaunchAsAdmin()
+    {
+        try
+        {
+            var psi = new ProcessStartInfo(Application.ExecutablePath)
+            {
+                UseShellExecute = true,
+                Verb = "runas",
+                WorkingDirectory = AppContext.BaseDirectory,
+            };
+            Process.Start(psi);
+            Close();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("提权重启被取消或失败: " + ex.Message);
+        }
     }
 
     private void ExportLog()

@@ -55,6 +55,11 @@ public sealed class VrInputService : IDisposable
     public bool IsInitialized { get { lock (_gate) return _initialized; } }
     public string LastError { get; private set; } = "";
 
+    /// <summary>SteamVR 在跑但权限不足（典型：Steam 以管理员启动，VTR 不是）。</summary>
+    public bool NeedsElevation { get; private set; }
+
+    private int _backoffMs = 1000;
+
     public void Start()
     {
         if (_running) return;
@@ -90,9 +95,16 @@ public sealed class VrInputService : IDisposable
             _initError = err;
             if (err != EVRInitError.None)
             {
-                LastError = $"OpenVR 初始化失败: {err} ({OpenVR.GetStringForHmdError(err)})";
+                // 121 = Init_NoServerForBackgroundApp。
+                // vrserver 明明在跑却报这个，几乎都是权限问题：SteamVR 以管理员启动，
+                // 客户端以普通权限运行 → OpenProcess(vrserver) 被拒(5)，vrclient 就认为服务器没起。
+                NeedsElevation = err == EVRInitError.Init_NoServerForBackgroundApp && SteamVrRunning();
+                LastError = NeedsElevation
+                    ? "SteamVR 正在运行，但 VTR 权限不足（SteamVR 以管理员身份启动）"
+                    : $"OpenVR 初始化失败: {err} ({OpenVR.GetStringForHmdError(err)})";
                 return false;
             }
+            NeedsElevation = false;
 
             var ifaceErr = EVRInitError.None;
             var ptr = OpenVR.GetGenericInterface("FnTable:" + OpenVR.IVRSystem_Version, ref ifaceErr);
@@ -134,19 +146,36 @@ public sealed class VrInputService : IDisposable
         {
             if (!ready)
             {
-                if (retryAt.ElapsedMilliseconds < 2000)
+                if (retryAt.ElapsedMilliseconds < _backoffMs)
                 {
                     Thread.Sleep(PollIntervalMs);
                     continue;
                 }
                 retryAt.Restart();
+
+                // 先看 vrserver 在不在。不在就只等待、不反复调 VR_Init ——
+                // 每次 Init 内部都会 WaitNamedPipe 1 秒，SteamVR 正在启动时反复敲门会把它的启动拖慢。
+                if (!SteamVrRunning())
+                {
+                    NeedsElevation = false;
+                    LastError = "等待 SteamVR 启动";
+                    Updated?.Invoke(Empty("等待 SteamVR 启动…"));
+                    _backoffMs = 1000;
+                    Thread.Sleep(500);
+                    continue;
+                }
+
                 ready = TryInit();
                 if (!ready)
                 {
-                    Updated?.Invoke(Empty("SteamVR 未就绪：" + LastError));
-                    Thread.Sleep(1000);
+                    Updated?.Invoke(Empty(NeedsElevation
+                        ? "SteamVR 权限不足：请以管理员身份重启 VTR"
+                        : "SteamVR 未就绪：" + LastError));
+                    _backoffMs = Math.Min(_backoffMs * 2, 8000);
+                    Thread.Sleep(300);
                     continue;
                 }
+                _backoffMs = 2000;
             }
 
             try
@@ -220,6 +249,18 @@ public sealed class VrInputService : IDisposable
     }
 
     private static Vec3 Pos(in HmdMatrix34_t m) => new(m.m3, m.m7, m.m11);
+
+    private static bool SteamVrRunning()
+    {
+        try
+        {
+            var ps = Process.GetProcessesByName("vrserver");
+            if (ps.Length == 0) return false;
+            foreach (var p in ps) p.Dispose();
+            return true;
+        }
+        catch { return false; }
+    }
 
     private static VrSnapshot Empty(string status) =>
         new(false, float.NaN, float.NaN, false, false, false, false, 0, 0, status);
