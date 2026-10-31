@@ -19,6 +19,31 @@
 限制：这是从服务器自身发起的 hairpin 测试，证明「公网 IP + UDP 49032-49039 映射可用」，
 但**不能替代**两台不同 NAT 后的真实客户端测试。
 
+## 0.1 已完成：LiveKit .NET SDK 运行时探针（2026-10-31）
+
+目的：Windows 版还没法跑，先用同一套 SDK + 同样的调用方式在 Linux 上验证「代码逻辑能不能真的出声」。
+
+工具：`tools/LkProbe`（net10.0 控制台，引用 Livekit.Rtc.Dotnet 0.1.4，linux-x64 原生库）。
+
+结果：**PASS**
+
+```
+[sub] connected, remotes=0
+[pub] published track sid=TR_AVwMAnSK7pRty
+[sub] participant connected: probe-pub
+[sub] TrackSubscribed probe-pub kind=KindAudio
+[pub] pushed 200 frames in 2045 ms
+[sub] remotes=1 frames=346 samples=166080
+RESULT=PASS
+```
+
+这验证了 VTR 用到的全部关键 API：`AudioSource(48000,1)`、`AudioFrame(buf,48000,1,480)`、
+`CaptureFrameAsync`、`AudioStream(track,48000,1)` + `WithCancellation`、`DataArray`、
+`TrackSubscribed` 事件与 `PublishTrackAsync`。
+
+附带观察：Rust SDK 会打一条 `publisher data channel '_data_track' closed unexpectedly`
+的 ERROR，属无害噪音（数据通道未使用），不影响音频。
+
 ## 1. 阶段 A：SDK 兼容性（待实机）
 
 | 步骤 | 期望 |
