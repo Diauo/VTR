@@ -57,8 +57,8 @@
   · `Unable to open process id=... 拒绝访问 (5)` → 权限不足（SteamVR 提权了）
 两者外部表现都是 121，别靠猜。
 
-**当前状态**：VTR v0.3 已能区分这两种 121 并给出对应提示
-（「请完全退出 SteamVR 重启」/「以管理员身份重启」）。
+**当前状态**：VTR v0.4 起界面常驻显示「OpenXR 运行时」一行；运行时不是 SteamVR 时直接提示，
+并区分三种 121（管道丢失 / 权限不足 / 运行时不对）。另有 Ctrl+Alt+Space 热键 PTT 兜底。
 **下一步**：支持 VDXR 用户 —— 见 `VTR-Hermes-Multiruntime-2026-11-03.zip` 里的方案
 （OpenXR Headless 后端 + 运行时自动选择），尚未实现。
 
