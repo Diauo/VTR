@@ -1,4 +1,4 @@
-# VTR · 虚拟战术无线电（PoC 0.1）
+# VTR · 虚拟战术无线电（PoC 0.4）
 
 VRChat 社团用的战术无线电语音客户端。PoC 目标：两名真实玩家通过 LiveKit 完成双向语音，
 用「手柄靠近头显」触发 PTT，全程不切出 VRChat。
@@ -21,6 +21,7 @@ src/VTR.PoC/
   Program.cs                 入口
   MainForm.cs                界面 + 编排
   Services/VrInputService.cs OpenVR 后台姿态/按键
+  Services/RuntimeDetector.cs 读 OpenXR ActiveRuntime，判断游戏是否真走 SteamVR
   Services/PttController.cs  距离迟滞 + 去抖状态机
   Services/AudioService.cs   48k 单声道采集 / 混音播放
   Services/LiveKitVoiceService.cs  连接、发布、订阅、静音门控
@@ -49,6 +50,15 @@ dist/                        发布产物
 
 Windows 上直接 `dotnet publish` 或 `build.cmd` 同理。
 
+## 运行要求（最容易踩的坑）
+
+1. **活动 OpenXR 运行时必须是 SteamVR**。VDXR（Virtual Desktop）或 Oculus 运行时下，
+   VRChat 根本不经过 SteamVR，OpenVR 永远读不到位姿，表现就是 121。
+   查 `HKLM\SOFTWARE\Khronos\OpenXR\1\ActiveRuntime` → 应为 `...\SteamVR\steamxr_win64.json`。
+2. **SteamVR 提权了，VTR 也必须提权**。Steam 以管理员启动时 vrserver 是高完整性，
+   中完整性客户端 `OpenProcess` 被拒（日志里是 `拒绝访问 (5)`），同样报 121。
+3. VTR 会在界面显示当前运行时；运行时不对时直接给提示，不再静默失败。
+
 ## 运行
 
 1. 解压到任意目录（`VTR.PoC.exe` 与 `openvr_api.dll` 必须同目录）。
@@ -61,6 +71,7 @@ python3 tools/gen_token.py --room vtr-poc --identity alice
 
 4. 把服务器地址、Token 填进界面，点「连接」。
 5. 手柄靠近头显 < 20cm 持续 80ms → 发射；离开 > 28cm → 停止。
+6. 兜底热键：`Ctrl+Alt+Space` 切换发射（再按一次关闭），用于追踪不可用时。
 
 服务器地址（PoC）：
 

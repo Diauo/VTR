@@ -9,7 +9,7 @@
     <LangVersion>latest</LangVersion>
     <RootNamespace>VTR</RootNamespace>
     <AssemblyName>VTR.PoC</AssemblyName>
-    <Version>0.1.0</Version>
+    <Version>0.4.0</Version>
     <Platforms>x64</Platforms>
     <PlatformTarget>x64</PlatformTarget>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>

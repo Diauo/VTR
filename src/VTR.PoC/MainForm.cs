@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Drawing;
+using System.Runtime.InteropServices;
 using System.Drawing.Drawing2D;
 using VTR.Config;
 using VTR.Services;
@@ -20,6 +21,15 @@ public sealed class MainForm : Form
     private VrSnapshot _snap;
     private float _micLevel;
     private volatile bool _closing;
+
+    private XrRuntimeInfo? _rt;
+    private int _rtTicks;
+    private bool _hotkeyLatch;
+
+    private const int WmHotkey = 0x0312;
+    private const int HotkeyIdPtt = 0x5649; // 'VI'
+    private const uint ModAlt = 0x0001;
+    private const uint ModControl = 0x0002;
 
     // 控件
     private readonly TextBox _txtServer = new();
@@ -42,6 +52,7 @@ public sealed class MainForm : Form
     private Label _lblPeers = new();
     private Label _lblFrames = new();
     private readonly Label _lblReason = new();
+    private readonly Label _lblRuntime = new();
     private readonly Label _lblElevate = new();
     private readonly Button _btnElevate = new();
     private readonly ListBox _log = new();
@@ -203,7 +214,17 @@ public sealed class MainForm : Form
         AddStatus(right, "房间人数", 14, 286, out _lblPeers);
         AddStatus(right, "已推帧", 14, 320, out _lblFrames);
 
-        var levelLabel = new Label { Text = "麦克风电平", AutoSize = true, ForeColor = Theme.TextDim, Location = new Point(14, 356) };
+        right.Controls.Add(new Label
+        {
+            Text = "OpenXR 运行时", AutoSize = true, ForeColor = Theme.TextDim, Location = new Point(14, 356),
+        });
+        _lblRuntime.Text = "检测中…";
+        _lblRuntime.SetBounds(170, 354, 380, 20);
+        _lblRuntime.ForeColor = Theme.Text;
+        _lblRuntime.Font = Theme.Mono;
+        right.Controls.Add(_lblRuntime);
+
+        var levelLabel = new Label { Text = "麦克风电平", AutoSize = true, ForeColor = Theme.TextDim, Location = new Point(14, 388) };
         right.Controls.Add(levelLabel);
 
         Theme.Darken(this);
@@ -427,16 +448,45 @@ public sealed class MainForm : Form
         _lamp.Level = _micLevel;
         _lamp.Invalidate();
 
+        // 每 2 秒刷一次运行时（注册表读取不必每帧做）
+        if (++_rtTicks % 40 == 0 || _rt is null)
+        {
+            _rt = RuntimeDetector.Query();
+            _lblRuntime.Text = RuntimeDetector.Describe(_rt);
+            _lblRuntime.ForeColor = _rt.IsSteamVr ? Theme.Ok : Theme.Warn;
+        }
+
+        var rt = _rt!;
         bool needRestart = _vr.NeedsSteamVrRestart;
         bool needAdmin = _vr.NeedsElevation && !needRestart;
-        _lblElevate.Text = needRestart
-            ? "SteamVR 命名管道已丢失（SteamVR 卡死/半启动）。\n请从 SteamVR 菜单完全退出，再重新启动 SteamVR。"
-            : "SteamVR 以管理员权限运行，VTR 权限不足。\n需要以管理员身份重启 VTR。";
-        bool show = needRestart || needAdmin;
+        bool runtimeMismatch = !needRestart && !needAdmin && !_vr.IsInitialized && !rt.IsSteamVr;
+
+        string hint;
+        bool showButton = false;
+        if (needRestart)
+        {
+            hint = "SteamVR 命名管道已丢失（SteamVR 卡死/半启动）。\n请从 SteamVR 菜单完全退出，再重新启动 SteamVR。";
+        }
+        else if (needAdmin)
+        {
+            hint = "SteamVR 以管理员权限运行，VTR 权限不足。\n需要以管理员身份重启 VTR。";
+            showButton = true;
+        }
+        else if (runtimeMismatch)
+        {
+            hint = $"当前活动 OpenXR 运行时是 {rt.ActiveName}，VRChat 没走 SteamVR，\n所以 OpenVR 读不到位姿。切回 SteamVR 运行时即可，或先用热键 PTT。";
+        }
+        else
+        {
+            hint = "";
+        }
+
+        bool show = hint.Length > 0;
+        if (_lblElevate.Text != hint) _lblElevate.Text = hint;
         if (_lblElevate.Visible != show)
         {
             _lblElevate.Visible = show;
-            _btnElevate.Visible = needAdmin;
+            _btnElevate.Visible = showButton;
         }
     }
 
@@ -476,10 +526,37 @@ public sealed class MainForm : Form
         }
     }
 
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        // 全局热键兜底：Ctrl+Alt+Space 切换发射（没有可用追踪时的唯一手段）
+        if (!RegisterHotKey(Handle, HotkeyIdPtt, ModControl | ModAlt, 0x20))
+            Log.Warn("热键 Ctrl+Alt+Space 注册失败（可能被其他程序占用）");
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WmHotkey && m.WParam.ToInt32() == HotkeyIdPtt)
+        {
+            _hotkeyLatch = !_hotkeyLatch;
+            _ptt.ManualPtt = _hotkeyLatch;
+            Log.Info(_hotkeyLatch ? "热键 PTT ON（Ctrl+Alt+Space 再按一次关闭）" : "热键 PTT OFF");
+            return;
+        }
+        base.WndProc(ref m);
+    }
+
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         _closing = true;
         _ui.Stop();
+        try { UnregisterHotKey(Handle, HotkeyIdPtt); } catch { }
         try { SaveCfg(); } catch { }
         _ptt.ForceOff("程序退出");
         _vr.Dispose();
