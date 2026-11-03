@@ -1,0 +1,45 @@
+Tue Nov 03 2026 21:55:30.351 [Info] - Checking input type button::click for path (/user/hand/right/input/b)
+Tue Nov 03 2026 21:55:30.351 [Info] - Checking input type button::touch for path (/user/hand/right/input/b)
+Tue Nov 03 2026 21:55:30.351 [Info] - Determined this is a legacy app.
+Tue Nov 03 2026 21:55:30.352 [Info] - Checking input type button::click for path (/user/head/proximity)
+Tue Nov 03 2026 21:55:30.352 [Info] - Determined this is a legacy app.
+Tue Nov 03 2026 21:57:22.079 [Info] - Determined this is a steamvr_input app.
+Tue Nov 03 2026 21:57:22.080 [Info] - Checking input type button::click for path (/user/head/proximity)
+Tue Nov 03 2026 21:57:22.080 [Info] - Determined this is a legacy app.
+Tue Nov 03 2026 21:57:22.080 [Info] - Checking input type trigger::click for path (/user/hand/left/input/index_pinch)
+Tue Nov 03 2026 21:57:22.080 [Info] - Checking input type trigger::pull for path (/user/hand/left/input/index_pinch)
+Tue Nov 03 2026 21:57:22.080 [Info] - Checking input type button::click for path (/user/hand/left/input/index_pinch)
+Tue Nov 03 2026 21:57:22.080 [Info] - Checking input type trigger::click for path (/user/hand/left/input/grip)
+Tue Nov 03 2026 21:57:22.080 [Info] - Checking input type trigger::pull for path (/user/hand/left/input/grip)
+Tue Nov 03 2026 21:57:22.080 [Info] - Checking input type button::click for path (/user/hand/left/input/grip)
+Tue Nov 03 2026 21:57:22.080 [Info] - Checking input type button::click for path (/user/hand/left/input/index_point)
+Tue Nov 03 2026 21:57:22.081 [Info] - Checking input type button::touch for path (/user/hand/left/input/index_point)
+Tue Nov 03 2026 21:57:22.081 [Info] - Checking input type button::click for path (/user/hand/left/input/pinky_pinch)
+Tue Nov 03 2026 21:57:22.081 [Info] - Checking input type trigger::click for path (/user/hand/right/input/index_pinch)
+Tue Nov 03 2026 21:57:22.081 [Info] - Checking input type trigger::pull for path (/user/hand/right/input/index_pinch)
+Tue Nov 03 2026 21:57:22.081 [Info] - Checking input type button::click for path (/user/hand/right/input/index_pinch)
+Tue Nov 03 2026 21:57:22.081 [Info] - Checking input type trigger::click for path (/user/hand/right/input/grip)
+Tue Nov 03 2026 21:57:22.081 [Info] - Checking input type trigger::pull for path (/user/hand/right/input/grip)
+Tue Nov 03 2026 21:57:22.081 [Info] - Checking input type button::click for path (/user/hand/right/input/grip)
+Tue Nov 03 2026 21:57:22.081 [Info] - Checking input type button::click for path (/user/hand/right/input/index_point)
+Tue Nov 03 2026 21:57:22.081 [Info] - Checking input type button::touch for path (/user/hand/right/input/index_point)
+Tue Nov 03 2026 21:57:22.081 [Info] - Checking input type button::click for path (/user/hand/right/input/pinky_pinch)
+Tue Nov 03 2026 21:57:26.026 [Info] - VR_Shutdown called
+Tue Nov 03 2026 21:57:39.381 [Info] - //==============================================================================================
+Tue Nov 03 2026 21:57:39.381 [Info] - ================================================================================================
+Tue Nov 03 2026 21:57:39.381 [Info] - ================================================================================================
+Tue Nov 03 2026 21:57:39.381 [Info] - VTR.PoC 2.18.4 startup with PID=23420, config=C:\Program Files (x86)\Steam\config/, runtime=C:\Program Files (x86)\Steam\steamapps\common\SteamVR, arch=win64
+Tue Nov 03 2026 21:57:39.382 [Info] - vrclient type=VRApplication_Background
+Tue Nov 03 2026 21:57:39.390 [Info] - [Settings] Load Json Settings from C:\Program Files (x86)\Steam\config\steamvr.vrsettings
+Tue Nov 03 2026 21:57:40.420 [Info] - WaitNamedPipe SteamVR_Namespace failed because 信号灯超时时间已到
+ (121)
+Tue Nov 03 2026 21:57:40.420 [Info] - Not starting vrserver for VRApplication_Background application.
+Tue Nov 03 2026 21:57:41.381 [Info] - //==============================================================================================
+Tue Nov 03 2026 21:57:41.381 [Info] - ================================================================================================
+Tue Nov 03 2026 21:57:41.381 [Info] - ================================================================================================
+Tue Nov 03 2026 21:57:41.381 [Info] - VTR.PoC 2.18.4 startup with PID=23420, config=C:\Program Files (x86)\Steam\config/, runtime=C:\Program Files (x86)\Steam\steamapps\common\SteamVR, arch=win64
+Tue Nov 03 2026 21:57:41.381 [Info] - vrclient type=VRApplication_Background
+Tue Nov 03 2026 21:57:41.390 [Info] - [Settings] Load Json Settings from C:\Program Files (x86)\Steam\config\steamvr.vrsettings
+Tue Nov 03 2026 21:57:42.406 [Info] - WaitNamedPipe SteamVR_Namespace failed because 信号灯超时时间已到
+ (121)
+Tue Nov 03 2026 21:57:42.406 [Info] - Not starting vrserver for VRApplication_Background application.

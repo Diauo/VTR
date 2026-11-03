@@ -1,0 +1,734 @@
+{
+  "pid": 5688,
+  "utc": "2026-11-03T14:07:44.532510+00:00",
+  "threads": [
+    {
+      "tid": 29928,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 2,
+          "pid": 5688,
+          "tid": 29928,
+          "wait_ms": 3142036
+        }
+      ]
+    },
+    {
+      "tid": 31236,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 31236,
+          "wait_ms": 3141914
+        }
+      ]
+    },
+    {
+      "tid": 12964,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 12964,
+          "wait_ms": 3142038
+        }
+      ]
+    },
+    {
+      "tid": 31432,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 31432,
+          "wait_ms": 3142036
+        }
+      ]
+    },
+    {
+      "tid": 35300,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 2,
+          "pid": 5688,
+          "tid": 35300,
+          "wait_ms": 3142040
+        }
+      ]
+    },
+    {
+      "tid": 32484,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 32484,
+          "wait_ms": 2945883
+        }
+      ]
+    },
+    {
+      "tid": 16152,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 2,
+          "pid": 5688,
+          "tid": 16152,
+          "wait_ms": 3142043
+        }
+      ]
+    },
+    {
+      "tid": 29076,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 29076,
+          "wait_ms": 3142036
+        }
+      ]
+    },
+    {
+      "tid": 30504,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 30504,
+          "wait_ms": 3142036
+        }
+      ]
+    },
+    {
+      "tid": 35412,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 35412,
+          "wait_ms": 3142035
+        }
+      ]
+    },
+    {
+      "tid": 26480,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 26480,
+          "wait_ms": 3142042
+        }
+      ]
+    },
+    {
+      "tid": 34012,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 34012,
+          "wait_ms": 3142047
+        }
+      ]
+    },
+    {
+      "tid": 34016,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 34016,
+          "wait_ms": 3142047
+        }
+      ]
+    },
+    {
+      "tid": 25744,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 25744,
+          "wait_ms": 3141988
+        }
+      ]
+    },
+    {
+      "tid": 29436,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 29436,
+          "wait_ms": 2946129
+        }
+      ]
+    },
+    {
+      "tid": 33100,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 2,
+          "pid": 5688,
+          "tid": 33100,
+          "wait_ms": 3142052
+        }
+      ]
+    },
+    {
+      "tid": 16340,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 16340,
+          "wait_ms": 2946131
+        }
+      ]
+    },
+    {
+      "tid": 4396,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 4396,
+          "wait_ms": 2946131
+        }
+      ]
+    },
+    {
+      "tid": 4296,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 4296,
+          "wait_ms": 2946131
+        }
+      ]
+    },
+    {
+      "tid": 19352,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 19352,
+          "wait_ms": 2946131
+        }
+      ]
+    },
+    {
+      "tid": 27000,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 27000,
+          "wait_ms": 2946131
+        }
+      ]
+    },
+    {
+      "tid": 32512,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 32512,
+          "wait_ms": 2946131
+        }
+      ]
+    },
+    {
+      "tid": 4256,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 4256,
+          "wait_ms": 3142059
+        }
+      ]
+    },
+    {
+      "tid": 30404,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 30404,
+          "wait_ms": 2946131
+        }
+      ]
+    },
+    {
+      "tid": 30908,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 30908,
+          "wait_ms": 2946132
+        }
+      ]
+    },
+    {
+      "tid": 29388,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 29388,
+          "wait_ms": 2946132
+        }
+      ]
+    },
+    {
+      "tid": 31468,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 31468,
+          "wait_ms": 2946132
+        }
+      ]
+    },
+    {
+      "tid": 32112,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 32112,
+          "wait_ms": 2946132
+        }
+      ]
+    },
+    {
+      "tid": 30156,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 30156,
+          "wait_ms": 2946132
+        }
+      ]
+    },
+    {
+      "tid": 27556,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 27556,
+          "wait_ms": 2946132
+        }
+      ]
+    },
+    {
+      "tid": 6716,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 2,
+          "pid": 5688,
+          "tid": 6716,
+          "wait_ms": 3142067
+        }
+      ]
+    },
+    {
+      "tid": 31996,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 2,
+          "pid": 5688,
+          "tid": 31996,
+          "wait_ms": 3142068
+        }
+      ]
+    },
+    {
+      "tid": 34420,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 34420,
+          "wait_ms": 3142068
+        }
+      ]
+    },
+    {
+      "tid": 35464,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 35464,
+          "wait_ms": 3142063
+        }
+      ]
+    },
+    {
+      "tid": 34980,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 2,
+          "pid": 5688,
+          "tid": 34980,
+          "wait_ms": 3142071
+        }
+      ]
+    },
+    {
+      "tid": 34952,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 34952,
+          "wait_ms": 2946184
+        }
+      ]
+    },
+    {
+      "tid": 30488,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 30488,
+          "wait_ms": 2946184
+        }
+      ]
+    },
+    {
+      "tid": 34996,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 34996,
+          "wait_ms": 2946184
+        }
+      ]
+    },
+    {
+      "tid": 34752,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 34752,
+          "wait_ms": 2946184
+        }
+      ]
+    },
+    {
+      "tid": 33988,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 33988,
+          "wait_ms": 2946184
+        }
+      ]
+    },
+    {
+      "tid": 34060,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 34060,
+          "wait_ms": 2946184
+        }
+      ]
+    },
+    {
+      "tid": 35080,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 35080,
+          "wait_ms": 3142078
+        }
+      ]
+    },
+    {
+      "tid": 34148,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 2,
+          "pid": 5688,
+          "tid": 34148,
+          "wait_ms": 3142079
+        }
+      ]
+    },
+    {
+      "tid": 33956,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 2,
+          "pid": 5688,
+          "tid": 33956,
+          "wait_ms": 3142080
+        }
+      ]
+    },
+    {
+      "tid": 35052,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 2,
+          "pid": 5688,
+          "tid": 35052,
+          "wait_ms": 3142082
+        }
+      ]
+    },
+    {
+      "tid": 35000,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 35000,
+          "wait_ms": 3142073
+        }
+      ]
+    },
+    {
+      "tid": 30868,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 30868,
+          "wait_ms": 2946244
+        }
+      ]
+    },
+    {
+      "tid": 29524,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 29524,
+          "wait_ms": 3142073
+        }
+      ]
+    },
+    {
+      "tid": 34600,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 34600,
+          "wait_ms": 3142086
+        }
+      ]
+    },
+    {
+      "tid": 34384,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 34384,
+          "wait_ms": 3142079
+        }
+      ]
+    },
+    {
+      "tid": 34428,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 34428,
+          "wait_ms": 3142086
+        }
+      ]
+    },
+    {
+      "tid": 32324,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 2,
+          "pid": 5688,
+          "tid": 32324,
+          "wait_ms": 3142088
+        }
+      ]
+    },
+    {
+      "tid": 28772,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 2,
+          "pid": 5688,
+          "tid": 28772,
+          "wait_ms": 3142090
+        }
+      ]
+    },
+    {
+      "tid": 31320,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 3,
+          "pid": 5688,
+          "tid": 31320,
+          "wait_ms": 3142086
+        }
+      ]
+    },
+    {
+      "tid": 20148,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 2,
+          "pid": 5688,
+          "tid": 20148,
+          "wait_ms": 3142092
+        }
+      ]
+    },
+    {
+      "tid": 29400,
+      "cycle": false,
+      "nodes": [
+        {
+          "type": 8,
+          "status": 2,
+          "pid": 5688,
+          "tid": 29400,
+          "wait_ms": 3139333
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "vtr_processes_now": [
+    {
+      "name": "VTR.PoC.exe",
+      "pid": 29828,
+      "session": 1,
+      "image": "D:\\Program\\VTR-PoC-0.3-win-x64\\VTR.PoC.exe",
+      "elevated": 1,
+      "app_container": 0,
+      "elevation_type": 2
+    }
+  ],
+  "openvr_dll_sha256": {
+    "VTR-PoC-0.3-win-x64": "bab8ac6ef64e68a9ca53315b0014d131088584b2efdfa6db511d67ec03cfcb4a",
+    "VTR-PoC-0.4-win-x64": "bab8ac6ef64e68a9ca53315b0014d131088584b2efdfa6db511d67ec03cfcb4a"
+  },
+  "steamvr_pids_unchanged": true
+}

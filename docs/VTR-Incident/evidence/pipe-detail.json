@@ -1,0 +1,19 @@
+{
+  "pid": 5688,
+  "source_handle": "0x134c",
+  "ntstatus": "0x0",
+  "pipe": {
+    "NamedPipeType": 0,
+    "NamedPipeConfiguration": 2,
+    "MaximumInstances": 4294967295,
+    "CurrentInstances": 1,
+    "InboundQuota": 4096,
+    "ReadDataAvailable": 4,
+    "OutboundQuota": 4096,
+    "WriteQuotaAvailable": 4096,
+    "NamedPipeState": 4,
+    "NamedPipeEnd": 1
+  },
+  "state_name": "CLOSING",
+  "utc": "2026-11-03T14:07:43.327014+00:00"
+}

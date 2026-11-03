@@ -1,0 +1,1 @@
+vrserver.exe       pid: 5688   type: File          134C: \Device\NamedPipe\SteamVR_Namespace

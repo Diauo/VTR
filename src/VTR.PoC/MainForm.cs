@@ -55,6 +55,7 @@ public sealed class MainForm : Form
     private readonly Label _lblRuntime = new();
     private readonly Label _lblElevate = new();
     private readonly Button _btnElevate = new();
+    private readonly Button _btnRetry = new();
     private readonly ListBox _log = new();
     private readonly PttLamp _lamp = new();
 
@@ -207,6 +208,11 @@ public sealed class MainForm : Form
         _btnElevate.Visible = false;
         right.Controls.Add(_btnElevate);
 
+        _btnRetry.Text = "重试连接";
+        _btnRetry.SetBounds(406, 106, 100, 28);
+        _btnRetry.Visible = false;
+        right.Controls.Add(_btnRetry);
+
         AddStatus(right, "SteamVR / HMD", 14, 150, out _lblHmd);
         AddStatus(right, "左手距离", 14, 184, out _lblLeft);
         AddStatus(right, "右手距离", 14, 218, out _lblRight);
@@ -322,7 +328,17 @@ public sealed class MainForm : Form
         _numOff.ValueChanged += (_, _) => _ptt.OffThresholdM = (double)_numOff.Value / 100.0;
         _numDebounce.ValueChanged += (_, _) => _ptt.DebounceMs = (int)_numDebounce.Value;
 
-        _btnElevate.Click += (_, _) => RelaunchAsAdmin();
+        _btnElevate.Click += (_, _) =>
+        {
+            if (Equals(_btnElevate.Tag, "restart")) RestartSteamVr();
+            else RelaunchAsAdmin();
+        };
+
+        _btnRetry.Click += (_, _) =>
+        {
+            _vr.RequestRetry();
+            _btnRetry.Visible = false;
+        };
 
         _btnManual.MouseDown += (_, _) => _ptt.ManualPtt = true;
         _btnManual.MouseUp += (_, _) => _ptt.ManualPtt = false;
@@ -436,8 +452,19 @@ public sealed class MainForm : Form
     private void OnUiTick(object? sender, EventArgs e)
     {
         var s = _snap;
-        _lblHmd.Text = s.HmdValid ? "追踪正常" : (string.IsNullOrEmpty(s.Status) ? "未启动" : s.Status);
-        _lblHmd.ForeColor = s.HmdValid ? Theme.Ok : Theme.Warn;
+        // 三段分开显示，避免把"运行时找到了/客户端连上了/位姿有效"混成一句
+        if (!_vr.IsInitialized)
+        {
+            _lblHmd.Text = "未连接 · 初始化失败";
+            _lblHmd.ForeColor = Theme.Warn;
+        }
+        else
+        {
+            _lblHmd.Text = s.HmdValid
+                ? "已连接 · 追踪正常"
+                : "已连接 · " + (string.IsNullOrEmpty(s.Status) ? "无位姿" : s.Status);
+            _lblHmd.ForeColor = s.HmdValid ? Theme.Ok : Theme.Warn;
+        }
         _lblLeft.Text = float.IsNaN(s.LeftDist) ? "无姿态" : $"{s.LeftDist * 100:F1} cm";
         _lblRight.Text = float.IsNaN(s.RightDist) ? "无姿态" : $"{s.RightDist * 100:F1} cm";
         _lblButtons.Text = $"L:{(s.LeftTrigger ? "T" : "-")}{(s.LeftGrip ? "G" : "-")}  R:{(s.RightTrigger ? "T" : "-")}{(s.RightGrip ? "G" : "-")}";
@@ -458,36 +485,76 @@ public sealed class MainForm : Form
 
         var rt = _rt!;
         bool needRestart = _vr.NeedsSteamVrRestart;
+        bool paused = _vr.Paused;
         bool needAdmin = _vr.NeedsElevation && !needRestart;
-        bool runtimeMismatch = !needRestart && !needAdmin && !_vr.IsInitialized && !rt.IsSteamVr;
+        bool runtimeMismatch = !needRestart && !paused && !needAdmin && !_vr.IsInitialized && !rt.IsSteamVr;
 
-        string hint;
-        bool showButton = false;
-        if (needRestart)
+        string hint = "";
+        string action = "";
+        if (needRestart || paused)
         {
-            hint = "SteamVR 命名管道已丢失（SteamVR 卡死/半启动）。\n请从 SteamVR 菜单完全退出，再重新启动 SteamVR。";
+            hint = "SteamVR 的命名空间入口不可用：新连接一律超时（已连接的不受影响）。\n"
+                 + "客户端修不了，只能重启 SteamVR —— 会中断当前 VR 会话。";
+            action = "restart";
         }
         else if (needAdmin)
         {
             hint = "SteamVR 以管理员权限运行，VTR 权限不足。\n需要以管理员身份重启 VTR。";
-            showButton = true;
+            action = "elevate";
         }
         else if (runtimeMismatch)
         {
             hint = $"当前活动 OpenXR 运行时是 {rt.ActiveName}，VRChat 没走 SteamVR，\n所以 OpenVR 读不到位姿。切回 SteamVR 运行时即可，或先用热键 PTT。";
         }
-        else
-        {
-            hint = "";
-        }
 
-        bool show = hint.Length > 0;
         if (_lblElevate.Text != hint) _lblElevate.Text = hint;
-        if (_lblElevate.Visible != show)
+        bool show = hint.Length > 0;
+        if (_lblElevate.Visible != show) _lblElevate.Visible = show;
+
+        bool showAction = action.Length > 0;
+        if (_btnElevate.Visible != showAction) _btnElevate.Visible = showAction;
+        _btnElevate.Tag = action;
+        _btnElevate.Text = action == "restart" ? "重启 SteamVR" : "以管理员身份重启";
+
+        if (_btnRetry.Visible != paused) _btnRetry.Visible = paused;
+    }
+
+    private void RestartSteamVr()
+    {
+        var answer = MessageBox.Show(
+            this,
+            "重启 SteamVR 会中断当前 VR 会话（VRChat 会被踢出 VR），然后自动重新启动 SteamVR。\n\n只在你确认现在可以中断 VR 时继续。",
+            "重启 SteamVR",
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Warning,
+            MessageBoxDefaultButton.Button2);
+        if (answer != DialogResult.Yes) return;
+
+        _btnElevate.Enabled = false;
+        _btnRetry.Enabled = false;
+        Log.Info("用户请求重启 SteamVR");
+
+        var t = new Thread(() =>
         {
-            _lblElevate.Visible = show;
-            _btnElevate.Visible = showButton;
-        }
+            bool ok = SteamVrControl.Restart(msg => Log.Info("[SteamVR] " + msg));
+            if (ok)
+            {
+                Log.Info("[SteamVR] 重启完成，恢复连接尝试");
+                _vr.RequestRetry();
+            }
+            else
+            {
+                Log.Warn("[SteamVR] 重启未成功，保留现场，请手工从 Steam 启动 SteamVR");
+            }
+
+            BeginInvoke(() =>
+            {
+                _btnElevate.Enabled = true;
+                _btnRetry.Enabled = true;
+            });
+        })
+        { IsBackground = true, Name = "vtr-steamvr-restart" };
+        t.Start();
     }
 
     private void RelaunchAsAdmin()

@@ -1,0 +1,83 @@
+{
+  "output": "E:\\godot\\vtr-pose-probe\\runs\\incident-20261103-215753",
+  "diagnostics": {
+    "self": {
+      "pid": 32436,
+      "session": 1,
+      "image": "C:\\Environment\\Python\\Python3.11.9\\python.exe",
+      "elevated": 0,
+      "app_container": 0,
+      "elevation_type": 3
+    },
+    "vr_processes": [
+      {
+        "name": "steam.exe",
+        "pid": 28244,
+        "session": 1,
+        "image": "C:\\Program Files (x86)\\Steam\\steam.exe",
+        "elevated": 1,
+        "app_container": 0,
+        "elevation_type": 2
+      },
+      {
+        "name": "vrserver.exe",
+        "pid": 5688,
+        "session": 1,
+        "image": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\SteamVR\\bin\\win64\\vrserver.exe",
+        "elevated": 1,
+        "app_container": 0,
+        "elevation_type": 2
+      },
+      {
+        "name": "vrmonitor.exe",
+        "pid": 18292,
+        "session": 1,
+        "image": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\SteamVR\\bin\\win64\\vrmonitor.exe",
+        "elevated": 1,
+        "app_container": 0,
+        "elevation_type": 2
+      },
+      {
+        "name": "vrcompositor.exe",
+        "pid": 34252,
+        "session": 1,
+        "image": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\SteamVR\\bin\\win64\\vrcompositor.exe",
+        "elevated": 1,
+        "app_container": 0,
+        "elevation_type": 2
+      }
+    ],
+    "vr_pipe_names": [
+      "SteamVR_Namespace",
+      "VR_ServerPipe_5688"
+    ]
+  },
+  "active_runtime_64": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\SteamVR\\steamxr_win64.json",
+  "active_runtime_32": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\SteamVR\\steamxr_win32.json",
+  "processes": [
+    {
+      "name": "VirtualDesktop.Service.exe",
+      "pid": 7724,
+      "session": 0,
+      "token_error": 5
+    },
+    {
+      "name": "OVRServer_x64.exe",
+      "pid": 10196,
+      "session": 1,
+      "image": "C:\\Program Files\\Oculus\\Support\\oculus-runtime\\OVRServer_x64.exe",
+      "elevated": 0,
+      "app_container": 0,
+      "elevation_type": 3
+    },
+    {
+      "name": "VRChat.exe",
+      "pid": 24244,
+      "session": 1,
+      "image": "D:\\SteamLibrary\\steamapps\\common\\VRChat\\VRChat.exe",
+      "elevated": 1,
+      "app_container": 0,
+      "elevation_type": 2
+    }
+  ]
+}

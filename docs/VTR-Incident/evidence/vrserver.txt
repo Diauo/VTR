@@ -1,0 +1,45 @@
+Tue Nov 03 2026 21:57:22.063 [Info] - Determined this is a steamvr_input app.
+Tue Nov 03 2026 21:57:22.063 [Info] - [Workshop] Successfully loaded binding file 'C:\Program Files (x86)\Steam\steamapps\common\OVR_AdvancedSettings\default_action_manifests\ovras-team.advancedsettings_default_hmd.json' for app 'steam.overlay.1009850'.
+Tue Nov 03 2026 21:57:22.063 [Info] - Determined this is a steamvr_input app.
+Tue Nov 03 2026 21:57:22.066 [Info] - [Remapping] Beginning remapping from controller type: oculus_touch to controller type: svl_hand_interaction_augmented.
+Tue Nov 03 2026 21:57:22.067 [Info] - [Remapping] Completed remapping from controller type: oculus_touch to controller type: svl_hand_interaction_augmented.
+Tue Nov 03 2026 21:57:22.067 [Info] - [Workshop] [Remapping] Successfully auto-remapped binding file from oculus_touch to svl_hand_interaction_augmented.
+Tue Nov 03 2026 21:57:22.067 [Info] - [Workshop] Successfully loaded binding file 'C:\Program Files (x86)\Steam\steamapps\common\OVR_AdvancedSettings\default_action_manifests\ovras-team.advancedsettings_default_touch.json' for app 'steam.overlay.1009850'.
+Tue Nov 03 2026 21:57:22.068 [Info] - Determined this is a steamvr_input app.
+Tue Nov 03 2026 21:57:22.068 [Info] - [Workshop] Successfully loaded binding file 'C:\Program Files (x86)\Steam\steamapps\common\SteamVR\drivers\oculus\resources\input\legacy_bindings_touch.json' for app 'system.generated.vtr.poc.exe'.
+Tue Nov 03 2026 21:57:22.069 [Info] - Checking input type button::click for path (/user/head/proximity)
+Tue Nov 03 2026 21:57:22.069 [Info] - Determined this is a legacy app.
+Tue Nov 03 2026 21:57:22.069 [Info] - [Workshop] Successfully loaded binding file 'C:\Program Files (x86)\Steam\steamapps\common\SteamVR\drivers\oculus\resources\input\legacy_bindings_rift.json' for app 'system.generated.vtr.poc.exe'.
+Tue Nov 03 2026 21:57:22.070 [Info] - Checking input type trigger::click for path (/user/hand/left/input/index_pinch)
+Tue Nov 03 2026 21:57:22.070 [Info] - Checking input type trigger::pull for path (/user/hand/left/input/index_pinch)
+Tue Nov 03 2026 21:57:22.070 [Info] - Checking input type button::click for path (/user/hand/left/input/index_pinch)
+Tue Nov 03 2026 21:57:22.070 [Info] - Checking input type trigger::click for path (/user/hand/left/input/grip)
+Tue Nov 03 2026 21:57:22.070 [Info] - Checking input type trigger::pull for path (/user/hand/left/input/grip)
+Tue Nov 03 2026 21:57:22.070 [Info] - Checking input type button::click for path (/user/hand/left/input/grip)
+Tue Nov 03 2026 21:57:22.070 [Info] - Checking input type button::click for path (/user/hand/left/input/index_point)
+Tue Nov 03 2026 21:57:22.070 [Info] - Checking input type button::touch for path (/user/hand/left/input/index_point)
+Tue Nov 03 2026 21:57:22.070 [Info] - Checking input type button::click for path (/user/hand/left/input/pinky_pinch)
+Tue Nov 03 2026 21:57:22.070 [Info] - Checking input type trigger::click for path (/user/hand/right/input/index_pinch)
+Tue Nov 03 2026 21:57:22.070 [Info] - Checking input type trigger::pull for path (/user/hand/right/input/index_pinch)
+Tue Nov 03 2026 21:57:22.071 [Info] - Checking input type button::click for path (/user/hand/right/input/index_pinch)
+Tue Nov 03 2026 21:57:22.071 [Info] - Checking input type trigger::click for path (/user/hand/right/input/grip)
+Tue Nov 03 2026 21:57:22.071 [Info] - Checking input type trigger::pull for path (/user/hand/right/input/grip)
+Tue Nov 03 2026 21:57:22.071 [Info] - Checking input type button::click for path (/user/hand/right/input/grip)
+Tue Nov 03 2026 21:57:22.071 [Info] - Checking input type button::click for path (/user/hand/right/input/index_point)
+Tue Nov 03 2026 21:57:22.071 [Info] - Checking input type button::touch for path (/user/hand/right/input/index_point)
+Tue Nov 03 2026 21:57:22.071 [Info] - Checking input type button::click for path (/user/hand/right/input/pinky_pinch)
+Tue Nov 03 2026 21:57:22.072 [Info] - [Workshop] Successfully loaded binding file 'C:\Program Files (x86)\Steam\steamapps\common\SteamVR\drivers\vrlink\resources\input\legacy_bindings_svl_hand_interaction_augmented.json' for app 'system.generated.vtr.poc.exe'.
+Tue Nov 03 2026 21:57:22.073 [Info] - Controller (/user/hand/right/input/trigger) not available for input to chord, ignoring chord
+Tue Nov 03 2026 21:57:22.073 [Info] - Controller (/user/hand/left/input/trigger) not available for input to chord, ignoring chord
+Tue Nov 03 2026 21:57:22.073 [Info] - Controller (/user/hand/left/input/trigger) not available for input to chord, ignoring chord
+Tue Nov 03 2026 21:57:22.073 [Info] - [Workshop] Successfully loaded binding file 'D:\SteamLibrary\steamapps\common\VRChat\VRChat_Data\StreamingAssets\SteamVR\bindings_oculus_touch.json' for app 'steam.app.438100'.
+Tue Nov 03 2026 21:57:22.075 [Info] - Checking input type button::click for path (/user/head/proximity)
+Tue Nov 03 2026 21:57:22.075 [Info] - Determined this is a steamvr_input app.
+Tue Nov 03 2026 21:57:22.075 [Info] - [Workshop] Successfully loaded binding file 'D:\SteamLibrary\steamapps\common\VRChat\VRChat_Data\StreamingAssets\SteamVR\binding_generic_hmd.json' for app 'steam.app.438100'.
+Tue Nov 03 2026 21:57:22.076 [Info] - [Workshop] Successfully loaded binding file 'D:\SteamLibrary\steamapps\common\VRChat\VRChat_Data\StreamingAssets\SteamVR\application_generated_unity_vrchat_exe_binding_svl_hand_interaction_augmented.json' for app 'steam.app.438100'.
+Tue Nov 03 2026 21:57:22.378 [Info] - [Workshop] Successfully loaded binding file 'C:\Program Files (x86)\Steam\steamapps\workshop\content\250820\3667495463\11904485618779612570_legacy.bin' for app 'steam.overlay.1009850'.
+Tue Nov 03 2026 21:57:26.026 [Info] - Closing pipe 35680: VTR.PoC because it was broken from the other end
+Tue Nov 03 2026 21:57:26.026 [Info] - Process 35680: VTR.PoC disconnected (Thread(0x0000015CBE6AC350/0x000)
+Tue Nov 03 2026 21:57:26.026 [Info] - AppInfoManager.ProcessDisconnected processid=35680 eLaunchingApp=LaunchingApp_None
+Tue Nov 03 2026 21:57:26.026 [Info] - AppInfoManager.ProcessDisconnected: Clearing application system.generated.vtr.poc.exe PID was 35680
+Tue Nov 03 2026 21:57:26.026 [Info] - AppInfoManager.ProcessDisconnected: Clearing application system.generated.vtr.poc.exe PID because 35680 has exited

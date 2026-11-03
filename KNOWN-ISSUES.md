@@ -78,3 +78,38 @@
 
 - 全部 Windows 运行时行为（音频设备、OpenVR、UI）均未实机验证 —— 构建机是 Linux，只做了交叉编译。
 - 双人真实通话、延迟数据、内存占用、CPU 占用全部待测。
+
+## 9. 命名空间管道卡在 CLOSING（2026-11-03 21:57 事故）
+
+**现象**：VTR 在 VR 里用着好好的，退出后再启动，无论 0.3 还是 0.4、普通权限还是管理员，
+一律 `WaitNamedPipe SteamVR_Namespace ... (121)`。重启 SteamVR 后恢复。
+
+**现场（证据包 `VTR-Incident-20261103-2157.zip`，已归档到 `docs/VTR-Incident/`）**
+
+- `vrserver.exe` PID 5688 一直活着，`SteamVR_Namespace` 的服务端句柄存在，但
+  `FILE_PIPE_LOCAL_INFORMATION.NamedPipeState = 4 (CLOSING)`、`CurrentInstances = 1`、
+  `ReadDataAvailable = 4` —— 实例挂着 4 字节没读，既不恢复监听也不销毁。
+- 同一时刻 `VR_ServerPipe_5688` 是好的。
+- VTR 35680 退出时 vrserver 记 `Closing pipe 35680: VTR.PoC because it was broken from the other end`。
+- 21:57:26 之后新建的 VTR（23420、29828）全部卡在 namespace 握手。
+- WCT 遍历 vrserver 56 个线程未发现等待环 —— 但 WCT 对不支持的等待对象只返回单节点，
+  **没检出死锁不等于没有死锁**。
+
+**结论**：这是 SteamVR（vrserver 的 CSharedResourceNamespaceServer）侧的状态残留，
+客户端无法修复。已建立的连接不受影响，**只有新建连接会失败**。
+
+**VTR 的防御（v0.5）**
+
+1. **不再反复敲门**：连续 4 次初始化失败即暂停自动重试，等用户决定；退避 1→2→4→8s。
+2. **精确诊断**：用 `CreateFile` 区分管道状态 —— 231「实例存在但连不上（CLOSING）」、
+   2「不存在」、5「权限不足」。`WaitNamedPipe` 分不出前两者，只会给 121。
+3. **一键重启 SteamVR**：温和关闭 vrmonitor → 等 vrserver 退 → 不退就强杀 →
+   `steam://rungameid/250820` 拉起（让 Steam 按自己的提权设置启动）→ 等 namespace 可连接 →
+   自动恢复 VTR 初始化。会明确警告「中断当前 VR 会话」。
+4. **干净退出**：`VR_Shutdown` 只由工作线程调用一次；`Stop()` 最多等 3 秒，
+   超时也**不**在 UI 线程补一次 Shutdown —— 两个线程同时关会把客户端管道打成半关。
+   同时停掉了每次重试都调 `IsRuntimeInstalled/IsHmdPresent` 的握手放大。
+5. **界面三段分离**：运行时（ActiveRuntime）/ 客户端（OpenVR 已连接与否）/ 追踪（位姿有效）。
+
+**仍未解决**：什么操作把 namespace 打成 CLOSING 尚未确定。怀疑与客户端握手期间被中断
+（进程退出 / 强制结束 / 反复重试）有关，但没有直接证据。防御只能降低概率 + 提供恢复路径。

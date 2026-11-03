@@ -1,0 +1,3 @@
+Tue Nov 03 2026 00:07:53.979 [Info] - Connecting client (SteamVR_Namespace) app container status: 1
+Tue Nov 03 2026 00:07:53.979 [Info] - CSharedResourceNamespaceServer sent namespace data: 18092
+Tue Nov 03 2026 00:07:59.417 [Info] - CSharedResourceNamespaceServer shutting down

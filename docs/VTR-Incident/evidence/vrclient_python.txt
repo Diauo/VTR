@@ -1,0 +1,44 @@
+Sat Oct 31 2026 21:19:55.389 [Info] - //==============================================================================================
+Sat Oct 31 2026 21:19:55.389 [Info] - ================================================================================================
+Sat Oct 31 2026 21:19:55.389 [Info] - ================================================================================================
+Sat Oct 31 2026 21:19:55.389 [Info] - python 2.18.4 startup with PID=652, config=C:\Program Files (x86)\Steam\config/, runtime=C:\Program Files (x86)\Steam\steamapps\common\SteamVR, arch=win64
+Sat Oct 31 2026 21:19:55.390 [Info] - vrclient type=VRApplication_Background
+Sat Oct 31 2026 21:19:55.404 [Info] - [Settings] Load Json Settings from C:\Program Files (x86)\Steam\config\steamvr.vrsettings
+Sat Oct 31 2026 21:19:56.426 [Info] - WaitNamedPipe SteamVR_Namespace failed because 信号灯超时时间已到
+ (121)
+Sat Oct 31 2026 21:19:56.426 [Info] - Not starting vrserver for VRApplication_Background application.
+Sat Oct 31 2026 21:20:31.146 [Info] - //==============================================================================================
+Sat Oct 31 2026 21:20:31.146 [Info] - ================================================================================================
+Sat Oct 31 2026 21:20:31.146 [Info] - ================================================================================================
+Sat Oct 31 2026 21:20:31.146 [Info] - python 2.18.4 startup with PID=3088, config=C:\Program Files (x86)\Steam\config/, runtime=C:\Program Files (x86)\Steam\steamapps\common\SteamVR, arch=win64
+Sat Oct 31 2026 21:20:31.146 [Info] - vrclient type=VRApplication_Background
+Sat Oct 31 2026 21:20:31.162 [Info] - [Settings] Load Json Settings from C:\Program Files (x86)\Steam\config\steamvr.vrsettings
+Sat Oct 31 2026 21:20:32.174 [Info] - WaitNamedPipe SteamVR_Namespace failed because 信号灯超时时间已到
+ (121)
+Sat Oct 31 2026 21:20:32.174 [Info] - Not starting vrserver for VRApplication_Background application.
+Sat Oct 31 2026 21:23:45.805 [Info] - //==============================================================================================
+Sat Oct 31 2026 21:23:45.805 [Info] - ================================================================================================
+Sat Oct 31 2026 21:23:45.805 [Info] - ================================================================================================
+Sat Oct 31 2026 21:23:45.805 [Info] - python 2.18.4 startup with PID=13044, config=C:\Program Files (x86)\Steam\config/, runtime=C:\Program Files (x86)\Steam\steamapps\common\SteamVR, arch=win64
+Sat Oct 31 2026 21:23:45.805 [Info] - vrclient type=VRApplication_Background
+Sat Oct 31 2026 21:23:45.820 [Info] - [Settings] Load Json Settings from C:\Program Files (x86)\Steam\config\steamvr.vrsettings
+Sat Oct 31 2026 21:23:46.829 [Info] - WaitNamedPipe SteamVR_Namespace failed because 信号灯超时时间已到
+ (121)
+Sat Oct 31 2026 21:23:46.829 [Info] - Not starting vrserver for VRApplication_Background application.
+Tue Nov 03 2026 21:21:14.240 [Info] - //==============================================================================================
+Tue Nov 03 2026 21:21:14.240 [Info] - ================================================================================================
+Tue Nov 03 2026 21:21:14.240 [Info] - ================================================================================================
+Tue Nov 03 2026 21:21:14.240 [Info] - python 2.18.4 startup with PID=36040, config=C:\Program Files (x86)\Steam\config/, runtime=C:\Program Files (x86)\Steam\steamapps\common\SteamVR, arch=win64
+Tue Nov 03 2026 21:21:14.240 [Info] - vrclient type=VRApplication_Background
+Tue Nov 03 2026 21:21:14.253 [Info] - [Settings] Load Json Settings from C:\Program Files (x86)\Steam\config\steamvr.vrsettings
+Tue Nov 03 2026 21:21:14.265 [Info] - Client (SteamVR_Namespace) app container state: 1
+Tue Nov 03 2026 21:21:14.273 [Info] - Unable to open process id=5688 from pipe SteamVR_Namespace after connecting because 拒绝访问。
+ (5)
+Tue Nov 03 2026 21:21:14.273 [Info] - Not starting vrserver for VRApplication_Background application.
+Tue Nov 03 2026 21:21:50.561 [Info] - //==============================================================================================
+Tue Nov 03 2026 21:21:50.562 [Info] - ================================================================================================
+Tue Nov 03 2026 21:21:50.562 [Info] - ================================================================================================
+Tue Nov 03 2026 21:21:50.562 [Info] - python 2.18.4 startup with PID=34256, config=C:\Program Files (x86)\Steam\config/, runtime=C:\Program Files (x86)\Steam\steamapps\common\SteamVR, arch=win64
+Tue Nov 03 2026 21:21:50.562 [Info] - vrclient type=VRApplication_Background
+Tue Nov 03 2026 21:21:50.575 [Info] - [Settings] Load Json Settings from C:\Program Files (x86)\Steam\config\steamvr.vrsettings
+Tue Nov 03 2026 21:21:50.586 [Info] - Client (SteamVR_Namespace) app container state: 1

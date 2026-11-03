@@ -1,0 +1,44 @@
+Tue Nov 03 2026 22:04:41.943 [Info] - VTR.PoC 2.18.4 startup with PID=29828, config=C:\Program Files (x86)\Steam\config/, runtime=C:\Program Files (x86)\Steam\steamapps\common\SteamVR, arch=win64
+Tue Nov 03 2026 22:04:42.968 [Info] - WaitNamedPipe SteamVR_Namespace failed because 信号灯超时时间已到
+Tue Nov 03 2026 22:04:49.950 [Info] - VTR.PoC 2.18.4 startup with PID=29828, config=C:\Program Files (x86)\Steam\config/, runtime=C:\Program Files (x86)\Steam\steamapps\common\SteamVR, arch=win64
+Tue Nov 03 2026 22:04:50.971 [Info] - WaitNamedPipe SteamVR_Namespace failed because 信号灯超时时间已到
+Tue Nov 03 2026 22:04:57.957 [Info] - VTR.PoC 2.18.4 startup with PID=29828, config=C:\Program Files (x86)\Steam\config/, runtime=C:\Program Files (x86)\Steam\steamapps\common\SteamVR, arch=win64
+Tue Nov 03 2026 22:04:58.982 [Info] - WaitNamedPipe SteamVR_Namespace failed because 信号灯超时时间已到
+Tue Nov 03 2026 22:05:05.972 [Info] - VTR.PoC 2.18.4 startup with PID=29828, config=C:\Program Files (x86)\Steam\config/, runtime=C:\Program Files (x86)\Steam\steamapps\common\SteamVR, arch=win64
+Tue Nov 03 2026 22:05:07.004 [Info] - WaitNamedPipe SteamVR_Namespace failed because 信号灯超时时间已到
+Tue Nov 03 2026 22:05:13.975 [Info] - VTR.PoC 2.18.4 startup with PID=29828, config=C:\Program Files (x86)\Steam\config/, runtime=C:\Program Files (x86)\Steam\steamapps\common\SteamVR, arch=win64
+Tue Nov 03 2026 22:05:15.002 [Info] - WaitNamedPipe SteamVR_Namespace failed because 信号灯超时时间已到
+Tue Nov 03 2026 22:05:21.981 [Info] - VTR.PoC 2.18.4 startup with PID=29828, config=C:\Program Files (x86)\Steam\config/, runtime=C:\Program Files (x86)\Steam\steamapps\common\SteamVR, arch=win64
+Tue Nov 03 2026 22:05:23.005 [Info] - WaitNamedPipe SteamVR_Namespace failed because 信号灯超时时间已到
+Tue Nov 03 2026 22:05:29.991 [Info] - VTR.PoC 2.18.4 startup with PID=29828, config=C:\Program Files (x86)\Steam\config/, runtime=C:\Program Files (x86)\Steam\steamapps\common\SteamVR, arch=win64
+Tue Nov 03 2026 22:05:31.015 [Info] - WaitNamedPipe SteamVR_Namespace failed because 信号灯超时时间已到
+Tue Nov 03 2026 22:05:38.001 [Info] - VTR.PoC 2.18.4 startup with PID=29828, config=C:\Program Files (x86)\Steam\config/, runtime=C:\Program Files (x86)\Steam\steamapps\common\SteamVR, arch=win64
+Tue Nov 03 2026 22:05:39.030 [Info] - WaitNamedPipe SteamVR_Namespace failed because 信号灯超时时间已到
+Tue Nov 03 2026 22:05:46.012 [Info] - VTR.PoC 2.18.4 startup with PID=29828, config=C:\Program Files (x86)\Steam\config/, runtime=C:\Program Files (x86)\Steam\steamapps\common\SteamVR, arch=win64
+Tue Nov 03 2026 22:05:47.035 [Info] - WaitNamedPipe SteamVR_Namespace failed because 信号灯超时时间已到
+Tue Nov 03 2026 22:05:54.024 [Info] - VTR.PoC 2.18.4 startup with PID=29828, config=C:\Program Files (x86)\Steam\config/, runtime=C:\Program Files (x86)\Steam\steamapps\common\SteamVR, arch=win64
+Tue Nov 03 2026 22:05:55.048 [Info] - WaitNamedPipe SteamVR_Namespace failed because 信号灯超时时间已到
+Tue Nov 03 2026 22:06:02.027 [Info] - VTR.PoC 2.18.4 startup with PID=29828, config=C:\Program Files (x86)\Steam\config/, runtime=C:\Program Files (x86)\Steam\steamapps\common\SteamVR, arch=win64
+Tue Nov 03 2026 22:06:03.060 [Info] - WaitNamedPipe SteamVR_Namespace failed because 信号灯超时时间已到
+Tue Nov 03 2026 22:06:10.034 [Info] - VTR.PoC 2.18.4 startup with PID=29828, config=C:\Program Files (x86)\Steam\config/, runtime=C:\Program Files (x86)\Steam\steamapps\common\SteamVR, arch=win64
+Tue Nov 03 2026 22:06:11.062 [Info] - WaitNamedPipe SteamVR_Namespace failed because 信号灯超时时间已到
+Tue Nov 03 2026 22:06:18.027 [Info] - VTR.PoC 2.18.4 startup with PID=29828, config=C:\Program Files (x86)\Steam\config/, runtime=C:\Program Files (x86)\Steam\steamapps\common\SteamVR, arch=win64
+Tue Nov 03 2026 22:06:19.054 [Info] - WaitNamedPipe SteamVR_Namespace failed because 信号灯超时时间已到
+Tue Nov 03 2026 22:06:26.043 [Info] - VTR.PoC 2.18.4 startup with PID=29828, config=C:\Program Files (x86)\Steam\config/, runtime=C:\Program Files (x86)\Steam\steamapps\common\SteamVR, arch=win64
+Tue Nov 03 2026 22:06:27.074 [Info] - WaitNamedPipe SteamVR_Namespace failed because 信号灯超时时间已到
+Tue Nov 03 2026 22:06:34.055 [Info] - VTR.PoC 2.18.4 startup with PID=29828, config=C:\Program Files (x86)\Steam\config/, runtime=C:\Program Files (x86)\Steam\steamapps\common\SteamVR, arch=win64
+Tue Nov 03 2026 22:06:35.081 [Info] - WaitNamedPipe SteamVR_Namespace failed because 信号灯超时时间已到
+Tue Nov 03 2026 22:06:42.068 [Info] - VTR.PoC 2.18.4 startup with PID=29828, config=C:\Program Files (x86)\Steam\config/, runtime=C:\Program Files (x86)\Steam\steamapps\common\SteamVR, arch=win64
+Tue Nov 03 2026 22:06:43.090 [Info] - WaitNamedPipe SteamVR_Namespace failed because 信号灯超时时间已到
+Tue Nov 03 2026 22:06:50.072 [Info] - VTR.PoC 2.18.4 startup with PID=29828, config=C:\Program Files (x86)\Steam\config/, runtime=C:\Program Files (x86)\Steam\steamapps\common\SteamVR, arch=win64
+Tue Nov 03 2026 22:06:51.102 [Info] - WaitNamedPipe SteamVR_Namespace failed because 信号灯超时时间已到
+Tue Nov 03 2026 22:06:58.083 [Info] - VTR.PoC 2.18.4 startup with PID=29828, config=C:\Program Files (x86)\Steam\config/, runtime=C:\Program Files (x86)\Steam\steamapps\common\SteamVR, arch=win64
+Tue Nov 03 2026 22:06:59.107 [Info] - WaitNamedPipe SteamVR_Namespace failed because 信号灯超时时间已到
+Tue Nov 03 2026 22:07:06.084 [Info] - VTR.PoC 2.18.4 startup with PID=29828, config=C:\Program Files (x86)\Steam\config/, runtime=C:\Program Files (x86)\Steam\steamapps\common\SteamVR, arch=win64
+Tue Nov 03 2026 22:07:07.107 [Info] - WaitNamedPipe SteamVR_Namespace failed because 信号灯超时时间已到
+Tue Nov 03 2026 22:07:14.095 [Info] - VTR.PoC 2.18.4 startup with PID=29828, config=C:\Program Files (x86)\Steam\config/, runtime=C:\Program Files (x86)\Steam\steamapps\common\SteamVR, arch=win64
+Tue Nov 03 2026 22:07:15.116 [Info] - WaitNamedPipe SteamVR_Namespace failed because 信号灯超时时间已到
+Tue Nov 03 2026 22:07:22.082 [Info] - VTR.PoC 2.18.4 startup with PID=29828, config=C:\Program Files (x86)\Steam\config/, runtime=C:\Program Files (x86)\Steam\steamapps\common\SteamVR, arch=win64
+Tue Nov 03 2026 22:07:23.115 [Info] - WaitNamedPipe SteamVR_Namespace failed because 信号灯超时时间已到
+Tue Nov 03 2026 22:07:30.099 [Info] - VTR.PoC 2.18.4 startup with PID=29828, config=C:\Program Files (x86)\Steam\config/, runtime=C:\Program Files (x86)\Steam\steamapps\common\SteamVR, arch=win64
+Tue Nov 03 2026 22:07:31.127 [Info] - WaitNamedPipe SteamVR_Namespace failed because 信号灯超时时间已到

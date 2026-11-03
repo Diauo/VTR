@@ -63,6 +63,10 @@ public sealed class VrInputService : IDisposable
     public bool NeedsElevation { get; private set; }
 
     private int _backoffMs = 1000;
+    private int _failStreak;
+
+    /// <summary>连续失败太多次后暂停自动重试，避免反复敲已经卡死的命名空间管道。</summary>
+    public bool Paused { get; private set; }
 
     public void Start()
     {
@@ -72,10 +76,24 @@ public sealed class VrInputService : IDisposable
         _thread.Start();
     }
 
+    /// <summary>SteamVR 重启后由界面调用：清掉暂停与退避，重新开始尝试。</summary>
+    public void RequestRetry()
+    {
+        Paused = false;
+        _failStreak = 0;
+        _backoffMs = 500;
+        NeedsElevation = false;
+        NeedsSteamVrRestart = false;
+    }
+
     public void Stop()
     {
         _running = false;
-        try { _thread?.Join(500); } catch { }
+        // 给 VR_Shutdown 留出时间。超时就放弃等待 —— 绝不在调用方线程上再补一次 Shutdown，
+        // 两个线程同时进 VR_Shutdown 会把客户端管道半关，SteamVR 那边就是 CLOSING 卡死。
+        bool joined = false;
+        try { joined = _thread?.Join(3000) ?? true; } catch { }
+        if (!joined) Log.Warn("VR 线程 3 秒内未退出，跳过二次 Shutdown（避免并发关闭）");
         _thread = null;
     }
 
@@ -83,17 +101,8 @@ public sealed class VrInputService : IDisposable
     {
         try
         {
-            if (!OpenVR.IsRuntimeInstalled())
-            {
-                LastError = "SteamVR 运行时未安装";
-                return false;
-            }
-            if (!OpenVR.IsHmdPresent())
-            {
-                LastError = "未检测到头显（SteamVR 可能没启动）";
-                return false;
-            }
-
+            // 不再逐次调用 IsRuntimeInstalled / IsHmdPresent：
+            // 它们内部同样要跟 SteamVR 握手，重试期间会把失败次数成倍放大。
             var err = EVRInitError.None;
             OpenVR.InitInternal2(ref err, EVRApplicationType.VRApplication_Background, "vtr-poc");
             _initError = err;
@@ -157,6 +166,11 @@ public sealed class VrInputService : IDisposable
         {
             if (!ready)
             {
+                if (Paused)
+                {
+                    Thread.Sleep(200);
+                    continue;
+                }
                 if (retryAt.ElapsedMilliseconds < _backoffMs)
                 {
                     Thread.Sleep(PollIntervalMs);
@@ -180,13 +194,28 @@ public sealed class VrInputService : IDisposable
                 ready = TryInit();
                 if (!ready)
                 {
+                    _failStreak++;
+                    if (_failStreak >= 4)
+                    {
+                        // 到了这一步基本可以确定不是"还没起来"，而是在反复敲一个坏掉的入口。
+                        // 停下来，把决定权交给用户，别再自己制造握手。
+                        Paused = true;
+                        LastError += $"（连续 {_failStreak} 次失败，已暂停自动重试）";
+                        Log.Warn("VR 初始化连续失败，暂停自动重试: " + LastError);
+                        DumpDiagnostics();
+                    }
+
                     Updated?.Invoke(Empty(NeedsSteamVrRestart
-                        ? "SteamVR 卡死：请完全退出 SteamVR 后重新启动"
+                        ? "SteamVR 命名空间管道不可用：需要重启 SteamVR"
                         : "SteamVR 未就绪：" + LastError));
+
+                    if (Paused) { Thread.Sleep(200); continue; }
+
                     _backoffMs = Math.Min(_backoffMs * 2, 8000);
                     Thread.Sleep(300);
                     continue;
                 }
+                _failStreak = 0;
                 _backoffMs = 2000;
             }
 
@@ -221,11 +250,19 @@ public sealed class VrInputService : IDisposable
             {
                 LastError = ex.Message;
                 ready = false;
+                // 唯一允许 Shutdown 的地方之一：本线程持有的会话出问题时
                 try { OpenVR.ShutdownInternal(); } catch { }
                 lock (_gate) { _system = null; _initialized = false; }
             }
 
             Thread.Sleep(PollIntervalMs);
+        }
+
+        // 线程退出前的唯一一次收尾
+        if (ready)
+        {
+            try { OpenVR.ShutdownInternal(); } catch { }
+            lock (_gate) { _system = null; _initialized = false; }
         }
     }
 
@@ -281,6 +318,68 @@ public sealed class VrInputService : IDisposable
         catch { return false; }
     }
 
+    private const int ErrorFileNotFound = 2;
+    private const int ErrorAccessDenied = 5;
+    private const int ErrorPipeBusy = 231;
+
+    /// <summary>
+    /// 探测 SteamVR 命名空间入口的实际状态。
+    /// WaitNamedPipe 分不清"没有这个管道"和"管道在但不可连接"，
+    /// CreateFile 的错误码可以：231=实例存在但连不上（多半卡在 CLOSING），2=根本不存在，5=权限。
+    /// </summary>
+    public static string ProbeNamespace()
+    {
+        try
+        {
+            using var h = File.Open(@"\\.\pipe\SteamVR_Namespace",
+                FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            return "可连接";
+        }
+        catch (IOException notFound) when ((notFound.HResult & 0xFFFF) == ErrorFileNotFound)
+        {
+            return "不存在（vrserver 没在监听）";
+        }
+        catch (IOException busy) when ((busy.HResult & 0xFFFF) == ErrorPipeBusy)
+        {
+            return "实例存在但不可连接（CLOSING/卡死）";
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return "拒绝访问（权限不足）";
+        }
+        catch (Exception ex)
+        {
+            return "探测异常: " + ex.Message;
+        }
+    }
+
+    /// <summary>失败现场写进日志，下次出事不用再让指挥官手工取证。</summary>
+    private static void DumpDiagnostics()
+    {
+        try
+        {
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine("--- VR 诊断 ---");
+            sb.AppendLine("SteamVR_Namespace: " + ProbeNamespace());
+            foreach (var name in new[] { "vrserver", "vrmonitor", "vrcompositor", "steam" })
+            {
+                var ps = Process.GetProcessesByName(name);
+                sb.Append(name).Append(": ");
+                if (ps.Length == 0) sb.AppendLine("未运行");
+                else
+                {
+                    sb.AppendLine(string.Join(", ", ps.Select(x => "pid=" + x.Id)));
+                }
+                foreach (var x in ps) x.Dispose();
+            }
+            var rt = RuntimeDetector.Query();
+            sb.AppendLine("ActiveRuntime: " + rt.ActivePath);
+            sb.AppendLine("---------------");
+            Log.Info(sb.ToString());
+        }
+        catch (Exception ex) { Log.Warn("诊断转储失败: " + ex.Message); }
+    }
+
     private static bool SteamVrRunning()
     {
         try
@@ -298,8 +397,8 @@ public sealed class VrInputService : IDisposable
 
     public void Dispose()
     {
+        // 只停线程。VR_Shutdown 由工作线程在退出循环时唯一调用一次。
         Stop();
-        try { if (_initialized) OpenVR.ShutdownInternal(); } catch { }
         lock (_gate) { _system = null; _initialized = false; }
     }
 
