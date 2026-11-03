@@ -47,6 +47,18 @@ public sealed class LiveKitVoiceService : IAsyncDisposable
     public event Action<string>? RemoteTrackEnded;
     public event Action? ParticipantsChanged;
 
+    /// <summary>被动断开（被踢/超时/服务端关闭），供界面标记异常。</summary>
+    public event Action? Disconnected;
+
+    /// <summary>当前房间里其他参与者（不含自己）。</summary>
+    public IReadOnlyList<string> RemoteIdentities()
+    {
+        var room = _room;
+        if (room is null) return Array.Empty<string>();
+        try { return room.RemoteParticipants.Keys.ToList(); }
+        catch { return Array.Empty<string>(); }
+    }
+
     public int ParticipantCount =>
         _room is null ? 0 : 1 + _room.RemoteParticipants.Count;
 
@@ -90,6 +102,7 @@ public sealed class LiveKitVoiceService : IAsyncDisposable
         {
             Log?.Invoke("房间连接已断开");
             ParticipantsChanged?.Invoke();
+            Disconnected?.Invoke();
         };
 
         Log?.Invoke($"正在连接 {url} …");

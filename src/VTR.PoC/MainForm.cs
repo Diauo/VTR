@@ -24,6 +24,7 @@ public sealed class MainForm : Form
 
     private XrRuntimeInfo? _rt;
     private int _rtTicks;
+    private int _uiTicks;
     private bool _hotkeyLatch;
 
     private const int WmHotkey = 0x0312;
@@ -59,6 +60,14 @@ public sealed class MainForm : Form
     private readonly Label _lblElevate = new();
     private readonly Button _btnElevate = new();
     private readonly Button _btnRetry = new();
+    private readonly ListBox _lstMembers = new();
+    private readonly Label _lblMemberErr = new();
+    private readonly Dictionary<string, DateTime> _lastVoice = new();
+    private string _memberSnapshot = "";
+    private DateTime _connectedAt = DateTime.MinValue;
+    private long _lastVoiceCount;
+    private DateTime _lastVoiceChange = DateTime.MinValue;
+    private volatile bool _manualDisconnect;
     private readonly ListBox _log = new();
     private readonly PttLamp _lamp = new();
 
@@ -252,6 +261,19 @@ public sealed class MainForm : Form
         var levelLabel = new Label { Text = "麦克风电平", AutoSize = true, ForeColor = Theme.TextDim, Location = new Point(14, 388) };
         right.Controls.Add(levelLabel);
 
+        var members = Group("频道成员", 14, 412, 486, 232);
+        right.Controls.Add(members);
+
+        _lstMembers.SetBounds(12, 20, 460, 130);
+        _lstMembers.BorderStyle = BorderStyle.FixedSingle;
+        _lstMembers.Font = Theme.Mono;
+        members.Controls.Add(_lstMembers);
+
+        _lblMemberErr.SetBounds(12, 156, 460, 64);
+        _lblMemberErr.ForeColor = Theme.Bad;
+        _lblMemberErr.Text = "";
+        members.Controls.Add(_lblMemberErr);
+
         Theme.Darken(this);
         _lamp.BackColor = Theme.Panel;
     }
@@ -327,8 +349,13 @@ public sealed class MainForm : Form
         _vr.Updated += OnVrUpdated;
         _ptt.Changed += OnPttChanged;
         _audio.FrameReady += OnFrameReady;
+        _voice.Disconnected += OnVoiceDisconnected;
         _audio.MicLevel += v => _micLevel = v;
-        _voice.RemoteAudio += (id, samples) => _audio.PushRemote(id, samples);
+        _voice.RemoteAudio += (id, samples) =>
+        {
+            _lastVoice[id] = DateTime.UtcNow;
+            _audio.PushRemote(id, samples);
+        };
         _voice.RemoteTrackStarted += id => _audio.AddRemote(id);
         _voice.RemoteTrackEnded += id => _audio.RemoveRemote(id);
         _voice.Log += msg => Log.Info(msg);
@@ -370,6 +397,72 @@ public sealed class MainForm : Form
         _cbOutput.SelectedIndexChanged += (_, _) => RestartAudio();
     }
 
+    private void SetMemberError(string? msg)
+    {
+        // 可能在 SDK 的回调线程上调用，统一切回 UI 线程
+        if (InvokeRequired)
+        {
+            try { BeginInvoke(() => SetMemberError(msg)); } catch { }
+            return;
+        }
+
+        string text = msg ?? "";
+        if (_lblMemberErr.Text == text) return;
+        _lblMemberErr.Text = text;
+        if (text.Length > 0) Log.Warn("[界面异常] " + text.Replace("\n", " "));
+    }
+
+    private void OnVoiceDisconnected()
+    {
+        if (_manualDisconnect) return;
+
+        double ago = (DateTime.UtcNow - _connectedAt).TotalSeconds;
+        if (ago < 5 && _connectedAt != DateTime.MinValue)
+            SetMemberError("连接被服务端断开：最常见原因是呼号重复 —— 同一呼号只能有一个人在线。");
+        else
+            SetMemberError("与服务器断开连接。");
+
+        BeginInvoke(() =>
+        {
+            _btnConnect.Enabled = true;
+            _btnDisconnect.Enabled = false;
+            _lblLk.Text = "未连接";
+            _lblLk.ForeColor = Theme.Bad;
+        });
+    }
+
+    /// <summary>成员列表：▲ = 正在发射，· = 在信道里但没说话。</summary>
+    private void RefreshMembers()
+    {
+        var sb = new System.Text.StringBuilder();
+        string me = _txtIdentity.Text.Trim();
+        if (me.Length == 0) me = "（未命名）";
+
+        bool selfTx = _ptt.IsOn;
+        sb.Append(selfTx ? "▲ " : "· ").Append(me).Append("（你）");
+        if (selfTx) sb.Append("  发射中");
+        sb.Append('\n');
+
+        foreach (var id in _voice.RemoteIdentities().OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+        {
+            bool tx = _lastVoice.TryGetValue(id, out var t)
+                      && (DateTime.UtcNow - t).TotalMilliseconds < 700;
+            sb.Append(tx ? "▲ " : "· ").Append(id);
+            if (tx) sb.Append("  发射中");
+            sb.Append('\n');
+        }
+
+        string text = sb.ToString();
+        if (text == _memberSnapshot) return;
+        _memberSnapshot = text;
+
+        _lstMembers.BeginUpdate();
+        _lstMembers.Items.Clear();
+        foreach (var line in text.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            _lstMembers.Items.Add(line);
+        _lstMembers.EndUpdate();
+    }
+
     private void RestartAudio()
     {
         try
@@ -404,10 +497,33 @@ public sealed class MainForm : Form
         try
         {
             SaveCfg();
+            SetMemberError(null);
 
             string token;
             if (key.Length > 0)
             {
+                // 连接前先问服务端：这个呼号是不是已经在里面了
+                var (members, _) = await TokenClient.ListMembersAsync(_cfg.ApiBase, room, key);
+                if (members is not null &&
+                    members.Any(x => string.Equals(x, identity, StringComparison.OrdinalIgnoreCase)))
+                {
+                    var answer = MessageBox.Show(
+                        this,
+                        $"呼号「{identity}」已经在房间里了。\n\n"
+                        + "可能是朋友用了同一个呼号，也可能是你自己在另一台设备上还连着。\n"
+                        + "同一呼号只能有一个人在线 —— 继续连接会把对方踢下线。",
+                        "呼号冲突",
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Warning,
+                        MessageBoxDefaultButton.Button2);
+                    if (answer != DialogResult.Yes)
+                    {
+                        SetMemberError("呼号冲突，已取消连接。换一个呼号再试。");
+                        _btnConnect.Enabled = true;
+                        return;
+                    }
+                }
+
                 _lblLk.Text = "鉴权中…";
                 _lblLk.ForeColor = Theme.TextDim;
                 Log.Info($"向鉴权服务请求 Token（房间 {room}，呼号 {identity}）");
@@ -433,6 +549,10 @@ public sealed class MainForm : Form
             _btnDisconnect.Enabled = true;
             _lblLk.Text = "已连接";
             _lblLk.ForeColor = Theme.Ok;
+            _connectedAt = DateTime.UtcNow;
+            _lastVoiceChange = DateTime.UtcNow;
+            SetMemberError(null);
+            RefreshMembers();
         }
         catch (Exception ex)
         {
@@ -445,12 +565,15 @@ public sealed class MainForm : Form
 
     private async Task DisconnectAsync()
     {
+        _manualDisconnect = true;
         _ptt.ForceOff("连接断开");
         await _voice.DisconnectAsync();
         _btnConnect.Enabled = true;
         _btnDisconnect.Enabled = false;
         _lblLk.Text = "未连接";
         _lblLk.ForeColor = Theme.TextDim;
+        SetMemberError(null);
+        _manualDisconnect = false;
     }
 
     private void SaveCfg()
@@ -532,6 +655,19 @@ public sealed class MainForm : Form
         _lamp.Active = _ptt.IsOn;
         _lamp.Level = _micLevel;
         _lamp.Invalidate();
+
+        if (++_uiTicks % 5 == 0) RefreshMembers();
+
+        long vc = _voice.VoiceFramesSent;
+        if (vc != _lastVoiceCount)
+        {
+            _lastVoiceCount = vc;
+            _lastVoiceChange = DateTime.UtcNow;
+        }
+        if (_ptt.IsOn && _voice.Connected && (DateTime.UtcNow - _lastVoiceChange).TotalSeconds > 2)
+            SetMemberError("PTT 已开，但 2 秒内没有采集到声音：麦克风可能选成了虚拟设备。");
+        else if (_lblMemberErr.Text.StartsWith("PTT 已开"))
+            SetMemberError(null);
 
         // 每 2 秒刷一次运行时（注册表读取不必每帧做）
         if (++_rtTicks % 40 == 0 || _rt is null)

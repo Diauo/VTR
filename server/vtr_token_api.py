@@ -24,6 +24,7 @@ import os
 import re
 import threading
 import time
+import urllib.request
 from collections import defaultdict, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -74,6 +75,44 @@ def make_token(identity: str, room: str, ttl: int) -> str:
     return signing + "." + sig
 
 
+def admin_token(room: str) -> str:
+    """roomAdmin 权限的短期 JWT，只用来查房间成员。"""
+    now = int(time.time())
+    header = {"alg": "HS256", "typ": "JWT"}
+    payload = {
+        "iss": API_KEY,
+        "sub": "vtr-token",
+        "iat": now,
+        "nbf": now - 10,
+        "exp": now + 60,
+        "video": {"roomAdmin": True, "room": room},
+    }
+    signing = (b64(json.dumps(header, separators=(",", ":")).encode()) + "."
+               + b64(json.dumps(payload, separators=(",", ":")).encode()))
+    sig = b64(hmac.new(API_SECRET.encode(), signing.encode(), hashlib.sha256).digest())
+    return signing + "." + sig
+
+
+def list_participants(room: str) -> list[dict]:
+    """经 nginx 的 /livekit/ 反代调 LiveKit RoomService。"""
+    req = urllib.request.Request(
+        "http://127.0.0.1:49031/livekit/twirp/livekit.RoomService/ListParticipants",
+        data=json.dumps({"room": room}).encode(),
+        headers={"Content-Type": "application/json",
+                 "Authorization": "Bearer " + admin_token(room)},
+    )
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        data = json.loads(resp.read().decode())
+    out = []
+    for p in data.get("participants", []):
+        out.append({
+            "identity": p.get("identity", ""),
+            "name": p.get("name", ""),
+            "joined_at": int(p.get("joinedAt", 0)),
+        })
+    return out
+
+
 def rate_ok(ip: str) -> bool:
     now = time.time()
     with _rate_lock:
@@ -108,6 +147,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json(404, {"error": "not found"})
 
     def do_POST(self) -> None:
+        if self.path.startswith("/api/room"):
+            self._handle_room()
+            return
+
         if not self.path.startswith("/api/token"):
             self._json(404, {"error": "not found"})
             return
@@ -151,6 +194,29 @@ class Handler(BaseHTTPRequestHandler):
             "url": WS_URL,
             "expires_at": int(time.time()) + TTL,
         })
+
+    def _handle_room(self) -> None:
+        """房间成员查询：客户端在连接前用来发现自己撞号。"""
+        ip = self.client_address[0]
+        if not rate_ok(ip):
+            self._json(429, {"error": "请求太频繁，稍后再试"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            data = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+        except Exception:
+            self._json(400, {"error": "请求格式错误"})
+            return
+
+        room = str(data.get("room", "")).strip()
+        key = str(data.get("key", ""))
+        if room not in ROOMS or not hmac.compare_digest(key, ROOMS[room]):
+            self._json(403, {"error": "房间口令错误"})
+            return
+        try:
+            self._json(200, {"room": room, "participants": list_participants(room)})
+        except Exception as ex:
+            self._json(502, {"error": "查询房间失败：" + str(ex)})
 
     def log_message(self, format: str, *args: object) -> None:  # noqa: A002
         return  # 静默默认访问日志，避免把口令写进 journal

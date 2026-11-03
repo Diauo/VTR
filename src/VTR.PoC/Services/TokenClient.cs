@@ -14,6 +14,36 @@ public static class TokenClient
 
     public sealed record Result(string? Token, string? Error, string? Url);
 
+    /// <summary>查房间里已经在线的人：连接前用来发现"呼号撞了"。</summary>
+    public static async Task<(List<string>? Members, string? Error)> ListMembersAsync(
+        string apiBase, string room, string key)
+    {
+        try
+        {
+            string body = JsonSerializer.Serialize(new { room, key });
+            using var content = new StringContent(body, Encoding.UTF8, "application/json");
+            using var resp = await Http.PostAsync(apiBase.TrimEnd('/') + "/api/room", content);
+            string text = await resp.Content.ReadAsStringAsync();
+            if (!resp.IsSuccessStatusCode) return (null, text);
+
+            using var doc = JsonDocument.Parse(text);
+            var list = new List<string>();
+            if (doc.RootElement.TryGetProperty("participants", out var arr))
+            {
+                foreach (var p in arr.EnumerateArray())
+                {
+                    if (p.TryGetProperty("identity", out var id) && id.GetString() is { Length: > 0 } s)
+                        list.Add(s);
+                }
+            }
+            return (list, null);
+        }
+        catch (Exception ex)
+        {
+            return (null, ex.Message);
+        }
+    }
+
     public static async Task<Result> FetchAsync(string apiBase, string room, string identity, string key)
     {
         try
