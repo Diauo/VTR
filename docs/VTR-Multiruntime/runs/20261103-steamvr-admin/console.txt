@@ -1,0 +1,91 @@
+{
+  "utc": "2026-11-03T13:21:50.536513+00:00",
+  "diagnostics": {
+    "self": {
+      "pid": 34256,
+      "session": 1,
+      "image": "C:\\Environment\\Python\\Python3.11.9\\python.exe",
+      "elevated": 1,
+      "app_container": 0,
+      "elevation_type": 2
+    },
+    "vr_processes": [
+      {
+        "name": "steam.exe",
+        "pid": 28244,
+        "session": 1,
+        "image": "C:\\Program Files (x86)\\Steam\\steam.exe",
+        "elevated": 1,
+        "app_container": 0,
+        "elevation_type": 2
+      },
+      {
+        "name": "vrserver.exe",
+        "pid": 5688,
+        "session": 1,
+        "image": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\SteamVR\\bin\\win64\\vrserver.exe",
+        "elevated": 1,
+        "app_container": 0,
+        "elevation_type": 2
+      },
+      {
+        "name": "vrmonitor.exe",
+        "pid": 18292,
+        "session": 1,
+        "image": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\SteamVR\\bin\\win64\\vrmonitor.exe",
+        "elevated": 1,
+        "app_container": 0,
+        "elevation_type": 2
+      },
+      {
+        "name": "vrcompositor.exe",
+        "pid": 34252,
+        "session": 1,
+        "image": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\SteamVR\\bin\\win64\\vrcompositor.exe",
+        "elevated": 1,
+        "app_container": 0,
+        "elevation_type": 2
+      }
+    ],
+    "vr_pipe_names": [
+      "SteamVR_Namespace",
+      "VR_ServerPipe_5688"
+    ]
+  },
+  "openvr_paths": {
+    "config": [
+      "C:\\Program Files (x86)\\Steam\\config/"
+    ],
+    "external_drivers": [
+      "C:\\Program Files\\Virtual Desktop Streamer\\OpenVRDriver"
+    ],
+    "jsonid": "vrpathreg",
+    "log": [
+      "C:\\Program Files (x86)\\Steam\\logs/"
+    ],
+    "runtime": [
+      "C:\\Program Files (x86)\\Steam\\steamapps\\common\\SteamVR"
+    ],
+    "version": 1
+  },
+  "dll": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\SteamVR\\bin\\win64\\openvr_api.dll",
+  "dll_sha256": "d5170be6ecb487e5885f4680fe2986404cb86cc9c21e08b049ebc4df118c47e3",
+  "application_type": "VRApplication_Background (3)",
+  "pose_bytes": 80,
+  "options": {
+    "seconds": 5.0,
+    "hz": 30,
+    "enter": 0.2,
+    "leave": 0.28,
+    "dwell_ms": 100,
+    "target_offset": [
+      0,
+      0,
+      0
+    ],
+    "dll": null,
+    "out": "E:\\godot\\vtr-pose-probe\\runs\\20261103-steamvr-admin",
+    "diagnose_only": false
+  }
+}
+Connecting with Background=3 ...

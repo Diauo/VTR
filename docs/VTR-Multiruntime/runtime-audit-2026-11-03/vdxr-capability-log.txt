@@ -1,0 +1,4 @@
+2026-11-01 16:11:59 +0800: VirtualDesktopOpenXR - v1.1.0 (6da20fe478e331c05672243fd82a9a1500cd39f5) (C:\Program Files\Virtual Desktop Streamer\OpenXR)
+2026-11-01 16:11:59 +0800: Application requests API version 1.0.0
+2026-11-01 16:11:59 +0800: Requested extension: XR_KHR_D3D11_enable
+2026-11-01 16:11:59 +0800: Requested extension: XR_KHR_composition_layer_cylinder

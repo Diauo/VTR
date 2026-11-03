@@ -1,0 +1,346 @@
+{
+  "utc": "2026-11-03T13:21:13.846031+00:00",
+  "diagnostics": {
+    "self": {
+      "pid": 29340,
+      "session": 1,
+      "image": "C:\\Environment\\Python\\Python3.11.9\\python.exe",
+      "elevated": 0,
+      "app_container": 0,
+      "elevation_type": 3
+    },
+    "vr_processes": [
+      {
+        "name": "steam.exe",
+        "pid": 28244,
+        "session": 1,
+        "image": "C:\\Program Files (x86)\\Steam\\steam.exe",
+        "elevated": 1,
+        "app_container": 0,
+        "elevation_type": 2
+      },
+      {
+        "name": "vrserver.exe",
+        "pid": 5688,
+        "session": 1,
+        "image": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\SteamVR\\bin\\win64\\vrserver.exe",
+        "elevated": 1,
+        "app_container": 0,
+        "elevation_type": 2
+      },
+      {
+        "name": "vrmonitor.exe",
+        "pid": 18292,
+        "session": 1,
+        "image": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\SteamVR\\bin\\win64\\vrmonitor.exe",
+        "elevated": 1,
+        "app_container": 0,
+        "elevation_type": 2
+      },
+      {
+        "name": "vrcompositor.exe",
+        "pid": 34252,
+        "session": 1,
+        "image": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\SteamVR\\bin\\win64\\vrcompositor.exe",
+        "elevated": 1,
+        "app_container": 0,
+        "elevation_type": 2
+      }
+    ],
+    "vr_pipe_names": [
+      "SteamVR_Namespace",
+      "VR_ServerPipe_5688"
+    ]
+  },
+  "environment": {},
+  "registry": {
+    "HKLM/64/root": {
+      "ActiveRuntime": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\SteamVR\\steamxr_win64.json"
+    },
+    "HKLM/64/\\AvailableRuntimes": {
+      "C:\\Program Files (x86)\\Steam\\steamapps\\common\\SteamVR\\steamxr_win64.json": 0,
+      "C:\\Program Files\\Oculus\\Support\\oculus-runtime\\oculus_openxr_64.json": 0,
+      "C:\\Program Files\\Virtual Desktop Streamer\\OpenXR\\virtualdesktop-openxr.json": 0
+    },
+    "HKLM/64/\\ApiLayers\\Implicit": {
+      "C:\\Program Files\\Virtual Desktop Streamer\\openxr-oculus-compatibility.json": 0
+    },
+    "HKLM/64/\\ApiLayers\\Explicit": {
+      "error": "[WinError 2] \u7cfb\u7edf\u627e\u4e0d\u5230\u6307\u5b9a\u7684\u6587\u4ef6\u3002"
+    },
+    "HKLM/32/root": {
+      "ActiveRuntime": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\SteamVR\\steamxr_win32.json"
+    },
+    "HKLM/32/\\AvailableRuntimes": {
+      "C:\\Program Files\\Oculus\\Support\\oculus-runtime\\oculus_openxr_32.json": 0,
+      "C:\\Program Files (x86)\\Steam\\steamapps\\common\\SteamVR\\steamxr_win32.json": 0,
+      "C:\\Program Files\\Virtual Desktop Streamer\\OpenXR\\virtualdesktop-openxr-32.json": 0
+    },
+    "HKLM/32/\\ApiLayers\\Implicit": {
+      "error": "[WinError 2] \u7cfb\u7edf\u627e\u4e0d\u5230\u6307\u5b9a\u7684\u6587\u4ef6\u3002"
+    },
+    "HKLM/32/\\ApiLayers\\Explicit": {
+      "error": "[WinError 2] \u7cfb\u7edf\u627e\u4e0d\u5230\u6307\u5b9a\u7684\u6587\u4ef6\u3002"
+    },
+    "HKCU/64/root": {
+      "error": "[WinError 2] \u7cfb\u7edf\u627e\u4e0d\u5230\u6307\u5b9a\u7684\u6587\u4ef6\u3002"
+    },
+    "HKCU/64/\\AvailableRuntimes": {
+      "error": "[WinError 2] \u7cfb\u7edf\u627e\u4e0d\u5230\u6307\u5b9a\u7684\u6587\u4ef6\u3002"
+    },
+    "HKCU/64/\\ApiLayers\\Implicit": {
+      "error": "[WinError 2] \u7cfb\u7edf\u627e\u4e0d\u5230\u6307\u5b9a\u7684\u6587\u4ef6\u3002"
+    },
+    "HKCU/64/\\ApiLayers\\Explicit": {
+      "error": "[WinError 2] \u7cfb\u7edf\u627e\u4e0d\u5230\u6307\u5b9a\u7684\u6587\u4ef6\u3002"
+    },
+    "HKCU/32/root": {
+      "error": "[WinError 2] \u7cfb\u7edf\u627e\u4e0d\u5230\u6307\u5b9a\u7684\u6587\u4ef6\u3002"
+    },
+    "HKCU/32/\\AvailableRuntimes": {
+      "error": "[WinError 2] \u7cfb\u7edf\u627e\u4e0d\u5230\u6307\u5b9a\u7684\u6587\u4ef6\u3002"
+    },
+    "HKCU/32/\\ApiLayers\\Implicit": {
+      "error": "[WinError 2] \u7cfb\u7edf\u627e\u4e0d\u5230\u6307\u5b9a\u7684\u6587\u4ef6\u3002"
+    },
+    "HKCU/32/\\ApiLayers\\Explicit": {
+      "error": "[WinError 2] \u7cfb\u7edf\u627e\u4e0d\u5230\u6307\u5b9a\u7684\u6587\u4ef6\u3002"
+    }
+  },
+  "related_processes": [
+    {
+      "name": "VirtualDesktop.Service.exe",
+      "pid": 7724,
+      "session": 0,
+      "token_error": 5
+    },
+    {
+      "name": "OVRServer_x64.exe",
+      "pid": 10196,
+      "session": 1,
+      "image": "C:\\Program Files\\Oculus\\Support\\oculus-runtime\\OVRServer_x64.exe",
+      "elevated": 0,
+      "app_container": 0,
+      "elevation_type": 3
+    },
+    {
+      "name": "vrserver.exe",
+      "pid": 5688,
+      "session": 1,
+      "image": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\SteamVR\\bin\\win64\\vrserver.exe",
+      "elevated": 1,
+      "app_container": 0,
+      "elevation_type": 2
+    },
+    {
+      "name": "vrmonitor.exe",
+      "pid": 18292,
+      "session": 1,
+      "image": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\SteamVR\\bin\\win64\\vrmonitor.exe",
+      "elevated": 1,
+      "app_container": 0,
+      "elevation_type": 2
+    },
+    {
+      "name": "vrcompositor.exe",
+      "pid": 34252,
+      "session": 1,
+      "image": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\SteamVR\\bin\\win64\\vrcompositor.exe",
+      "elevated": 1,
+      "app_container": 0,
+      "elevation_type": 2
+    },
+    {
+      "name": "VTR.PoC.exe",
+      "pid": 35680,
+      "session": 1,
+      "image": "D:\\Program\\VTR-PoC-0.3-win-x64\\VTR.PoC.exe",
+      "elevated": 1,
+      "app_container": 0,
+      "elevation_type": 2
+    }
+  ],
+  "openvr_paths": {
+    "config": [
+      "C:\\Program Files (x86)\\Steam\\config/"
+    ],
+    "external_drivers": [
+      "C:\\Program Files\\Virtual Desktop Streamer\\OpenVRDriver"
+    ],
+    "jsonid": "vrpathreg",
+    "log": [
+      "C:\\Program Files (x86)\\Steam\\logs/"
+    ],
+    "runtime": [
+      "C:\\Program Files (x86)\\Steam\\steamapps\\common\\SteamVR"
+    ],
+    "version": 1
+  },
+  "manifests": [
+    {
+      "path": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\SteamVR\\steamxr_win32.json",
+      "exists": true,
+      "size": 164,
+      "content": {
+        "file_format_version": "1.0.0",
+        "runtime": {
+          "library_path": "bin\\vrclient.dll",
+          "name": "SteamVR",
+          "VALVE_runtime_is_steamvr": true
+        }
+      },
+      "dll": {
+        "path": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\SteamVR\\bin\\vrclient.dll",
+        "exists": true,
+        "size": 3896984,
+        "file_version": "1.1.1.0"
+      }
+    },
+    {
+      "path": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\SteamVR\\steamxr_win64.json",
+      "exists": true,
+      "size": 168,
+      "content": {
+        "file_format_version": "1.0.0",
+        "runtime": {
+          "library_path": "bin\\vrclient_x64.dll",
+          "name": "SteamVR",
+          "VALVE_runtime_is_steamvr": true
+        }
+      },
+      "dll": {
+        "path": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\SteamVR\\bin\\vrclient_x64.dll",
+        "exists": true,
+        "size": 5098648,
+        "file_version": "1.1.1.0"
+      }
+    },
+    {
+      "path": "C:\\Program Files\\Oculus\\Support\\oculus-runtime\\oculus_openxr_32.json",
+      "exists": true,
+      "size": 150,
+      "content": {
+        "file_format_version": "1.0.0",
+        "runtime": {
+          "name": "Oculus OpenXR",
+          "library_path": ".\\LibOVRRTImpl32_1.dll"
+        }
+      },
+      "dll": {
+        "path": "C:\\Program Files\\Oculus\\Support\\oculus-runtime\\LibOVRRTImpl32_1.dll",
+        "exists": true,
+        "size": 5378808,
+        "file_version": "208.0.84.535"
+      }
+    },
+    {
+      "path": "C:\\Program Files\\Oculus\\Support\\oculus-runtime\\oculus_openxr_64.json",
+      "exists": true,
+      "size": 150,
+      "content": {
+        "file_format_version": "1.0.0",
+        "runtime": {
+          "name": "Oculus OpenXR",
+          "library_path": ".\\LibOVRRTImpl64_1.dll"
+        }
+      },
+      "dll": {
+        "path": "C:\\Program Files\\Oculus\\Support\\oculus-runtime\\LibOVRRTImpl64_1.dll",
+        "exists": true,
+        "size": 6138104,
+        "file_version": "208.0.84.535"
+      }
+    },
+    {
+      "path": "C:\\Program Files\\Virtual Desktop Streamer\\OpenXR\\virtualdesktop-openxr-32.json",
+      "exists": true,
+      "size": 152,
+      "content": {
+        "file_format_version": "1.0.0",
+        "runtime": {
+          "library_path": ".\\virtualdesktop-openxr-32.dll",
+          "name": "VirtualDesktopXR (Bundled)"
+        }
+      },
+      "dll": {
+        "path": "C:\\Program Files\\Virtual Desktop Streamer\\OpenXR\\virtualdesktop-openxr-32.dll",
+        "exists": true,
+        "size": 1317832,
+        "file_version": "1.1.0.0"
+      }
+    },
+    {
+      "path": "C:\\Program Files\\Virtual Desktop Streamer\\OpenXR\\virtualdesktop-openxr.json",
+      "exists": true,
+      "size": 150,
+      "content": {
+        "file_format_version": "1.0.0",
+        "runtime": {
+          "library_path": ".\\virtualdesktop-openxr.dll",
+          "name": "VirtualDesktopXR (Bundled)"
+        }
+      },
+      "dll": {
+        "path": "C:\\Program Files\\Virtual Desktop Streamer\\OpenXR\\virtualdesktop-openxr.dll",
+        "exists": true,
+        "size": 1485768,
+        "file_version": "1.1.0.0"
+      }
+    },
+    {
+      "path": "C:\\Program Files\\Virtual Desktop Streamer\\openxr-oculus-compatibility.json",
+      "exists": true,
+      "size": 496,
+      "content": {
+        "file_format_version": "1.0.0",
+        "api_layer": {
+          "name": "XR_APILAYER_VIRTUALDESKTOP_oculus_compatibility",
+          "library_path": ".\\openxr-oculus-compatibility.dll",
+          "api_version": "1.0",
+          "implementation_version": "6",
+          "description": "Compatibility layer for OculusXR Plugin",
+          "functions": {
+            "xrNegotiateLoaderApiLayerInterface": "xrNegotiateLoaderApiLayerInterface"
+          },
+          "disable_environment": "DISABLE_XR_APILAYER_VIRTUALDESKTOP_OCULUS_COMPATIBILITY"
+        }
+      }
+    }
+  ],
+  "files": [
+    {
+      "path": "C:\\Program Files\\Virtual Desktop Streamer\\ffmpeg.exe",
+      "exists": true,
+      "size": 442880
+    },
+    {
+      "path": "C:\\Program Files\\Virtual Desktop Streamer\\ffprobe.exe",
+      "exists": true,
+      "size": 212992
+    },
+    {
+      "path": "C:\\Program Files\\Virtual Desktop Streamer\\Updater.exe",
+      "exists": true,
+      "size": 1388056,
+      "file_version": "1.34.25.0"
+    },
+    {
+      "path": "C:\\Program Files\\Virtual Desktop Streamer\\VirtualDesktop.Setup.exe",
+      "exists": true,
+      "size": 4776472,
+      "file_version": "1.18.63.0"
+    },
+    {
+      "path": "C:\\Program Files\\Virtual Desktop Streamer\\VirtualDesktop.Streamer.exe",
+      "exists": true,
+      "size": 22614552,
+      "file_version": "1.34.25.0"
+    },
+    {
+      "path": "C:\\Program Files\\Virtual Desktop Streamer\\yt-dlp.exe",
+      "exists": true,
+      "size": 19291044,
+      "file_version": "2025.2.19.0"
+    }
+  ]
+}

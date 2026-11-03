@@ -1,0 +1,55 @@
+{
+  "steamvr_processes_unchanged": true,
+  "after": {
+    "self": {
+      "pid": 1764,
+      "session": 1,
+      "image": "C:\\Environment\\Python\\Python3.11.9\\python.exe",
+      "elevated": 0,
+      "app_container": 0,
+      "elevation_type": 3
+    },
+    "vr_processes": [
+      {
+        "name": "steam.exe",
+        "pid": 28244,
+        "session": 1,
+        "image": "C:\\Program Files (x86)\\Steam\\steam.exe",
+        "elevated": 1,
+        "app_container": 0,
+        "elevation_type": 2
+      },
+      {
+        "name": "vrserver.exe",
+        "pid": 5688,
+        "session": 1,
+        "image": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\SteamVR\\bin\\win64\\vrserver.exe",
+        "elevated": 1,
+        "app_container": 0,
+        "elevation_type": 2
+      },
+      {
+        "name": "vrmonitor.exe",
+        "pid": 18292,
+        "session": 1,
+        "image": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\SteamVR\\bin\\win64\\vrmonitor.exe",
+        "elevated": 1,
+        "app_container": 0,
+        "elevation_type": 2
+      },
+      {
+        "name": "vrcompositor.exe",
+        "pid": 34252,
+        "session": 1,
+        "image": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\SteamVR\\bin\\win64\\vrcompositor.exe",
+        "elevated": 1,
+        "app_container": 0,
+        "elevation_type": 2
+      }
+    ],
+    "vr_pipe_names": [
+      "SteamVR_Namespace",
+      "VR_ServerPipe_5688"
+    ]
+  }
+}

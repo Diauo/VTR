@@ -33,30 +33,34 @@
 - 20cm/28cm 阈值是按「手抬到脸前」估的，未在真实头显上校准；GUI 可调。
 - 若玩家手臂前伸/持枪姿势时手柄自然靠近头显，可能误触发；需要实机观察后再定迟滞参数。
 
-## 5. OpenVR 报 121（Init_NoServerForBackgroundApp）——实机已定位
+## 5. OpenVR 报 121 —— 已定案（2026-11-03 实机审计）
 
 **症状**：SteamVR 明明在运行，VTR 仍报 `Init_NoServerForBackgroundApp(121)`。
 
-**根因**（来自 `C:\Program Files (x86)\Steam\logs\vrclient_VTR.PoC.txt`）：
+**真因（两个独立因素叠加，必须分开看）**：
 
-```
-Client (SteamVR_Namespace) app container state: 1
-Unable to open process id=7360 from pipe SteamVR_Namespace after connecting because 拒绝访问 (5)
-Not starting vrserver for VRApplication_Background application.
-```
+1. **游戏走的不是 SteamVR 运行时（主因）**
+   指挥官此前把 OpenXR 运行时切到了 **VDXR**（Virtual Desktop）。VRChat 因此完全不经 SteamVR，
+   OpenVR 侧永远看不到位姿 —— 即使 vrserver.exe 因为别的原因在跑。
+   把运行时切回 **SteamVR** 后，VTR 立刻正常。
+   检查项：`HKLM\SOFTWARE\Khronos\OpenXR\1\ActiveRuntime` 必须是
+   `...\SteamVR\steamxr_win64.json`。**"SteamVR 在运行" 不代表游戏在用 SteamVR。**
 
-vrclient 通过命名管道拿到 vrserver 的 PID，再 `OpenProcess` 打开它做校验；
-**打开被拒（错误 5）**时，它就认为服务器没起，于是返回 121。
+2. **SteamVR 以管理员身份运行 → 客户端也必须提权（次因）**
+   审计确认 steam.exe / vrserver.exe / vrmonitor.exe 全是 elevated=1。
+   中完整性客户端 `OpenProcess(vrserver)` 被拒（`拒绝访问 5`），vrclient 也报 121。
+   2026-11-03 的对照：管道 `SteamVR_Namespace` 与 `VR_ServerPipe_5688` 都在，
+   但非提权探针仍是 121 —— 这就是纯权限路径。
 
-拒绝的原因是完整性级别不匹配：Steam/SteamVR 以**管理员**身份启动（vrserver 高完整性），
-VTR 双击启动（UAC 开启 → 中完整性），中完整性进程无法打开高完整性进程。
+**判定方法**：看 `C:\Program Files (x86)\Steam\logs\vrclient_<App>.txt`
+  · `WaitNamedPipe ... failed` → 管道不存在（SteamVR 没起 / 卡死）
+  · `Unable to open process id=... 拒绝访问 (5)` → 权限不足（SteamVR 提权了）
+两者外部表现都是 121，别靠猜。
 
-**验证**：右键 VTR.PoC.exe →「以管理员身份运行」，应能正常初始化。
-**根治**：让 Steam 以普通权限运行（右键 steam.exe → 属性 → 兼容性 → 取消「以管理员身份运行」），
-之后 VTR 就不需要提权。
-
-**代码已处理**：v0.2 起会检测这种情况，界面显示「SteamVR 权限不足」并给出「以管理员身份重启」按钮；
-同时不再在 SteamVR 启动过程中反复调用 VR_Init（每次调用内部会 WaitNamedPipe 1 秒，会拖慢 SteamVR 启动）。
+**当前状态**：VTR v0.3 已能区分这两种 121 并给出对应提示
+（「请完全退出 SteamVR 重启」/「以管理员身份重启」）。
+**下一步**：支持 VDXR 用户 —— 见 `VTR-Hermes-Multiruntime-2026-11-03.zip` 里的方案
+（OpenXR Headless 后端 + 运行时自动选择），尚未实现。
 
 ## 6. OpenVR 后台应用的前提
 

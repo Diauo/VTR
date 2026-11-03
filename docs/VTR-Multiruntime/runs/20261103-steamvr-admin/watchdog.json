@@ -1,0 +1,5 @@
+{
+  "pid": 34256,
+  "command": "C:\\Environment\\Python\\Python3.11.9\\python.exe -X utf8 -u E:\\godot\\vtr-pose-probe\\probe.py --seconds 5 --out E:\\godot\\vtr-pose-probe\\runs\\20261103-steamvr-admin",
+  "terminated_own_probe": true
+}

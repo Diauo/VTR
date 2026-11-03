@@ -427,10 +427,15 @@ public sealed class MainForm : Form
         _lamp.Level = _micLevel;
         _lamp.Invalidate();
 
-        bool needAdmin = _vr.NeedsElevation;
-        if (_lblElevate.Visible != needAdmin)
+        bool needRestart = _vr.NeedsSteamVrRestart;
+        bool needAdmin = _vr.NeedsElevation && !needRestart;
+        _lblElevate.Text = needRestart
+            ? "SteamVR 命名管道已丢失（SteamVR 卡死/半启动）。\n请从 SteamVR 菜单完全退出，再重新启动 SteamVR。"
+            : "SteamVR 以管理员权限运行，VTR 权限不足。\n需要以管理员身份重启 VTR。";
+        bool show = needRestart || needAdmin;
+        if (_lblElevate.Visible != show)
         {
-            _lblElevate.Visible = needAdmin;
+            _lblElevate.Visible = show;
             _btnElevate.Visible = needAdmin;
         }
     }

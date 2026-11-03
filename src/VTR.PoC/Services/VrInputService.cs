@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using Valve.VR;
 using VTR.UI;
 
@@ -55,7 +56,10 @@ public sealed class VrInputService : IDisposable
     public bool IsInitialized { get { lock (_gate) return _initialized; } }
     public string LastError { get; private set; } = "";
 
-    /// <summary>SteamVR 在跑但权限不足（典型：Steam 以管理员启动，VTR 不是）。</summary>
+    /// <summary>SteamVR 进程在，但命名管道没了：需要完全退出并重启 SteamVR。</summary>
+    public bool NeedsSteamVrRestart { get; private set; }
+
+    /// <summary>权限不足（保留字段；实测管理员运行 VTR 也救不了卡死状态）。</summary>
     public bool NeedsElevation { get; private set; }
 
     private int _backoffMs = 1000;
@@ -95,16 +99,23 @@ public sealed class VrInputService : IDisposable
             _initError = err;
             if (err != EVRInitError.None)
             {
-                // 121 = Init_NoServerForBackgroundApp。
-                // vrserver 明明在跑却报这个，几乎都是权限问题：SteamVR 以管理员启动，
-                // 客户端以普通权限运行 → OpenProcess(vrserver) 被拒(5)，vrclient 就认为服务器没起。
-                NeedsElevation = err == EVRInitError.Init_NoServerForBackgroundApp && SteamVrRunning();
-                LastError = NeedsElevation
-                    ? "SteamVR 正在运行，但 VTR 权限不足（SteamVR 以管理员身份启动）"
-                    : $"OpenVR 初始化失败: {err} ({OpenVR.GetStringForHmdError(err)})";
+                // 121 = Init_NoServerForBackgroundApp，两种成因：
+                //   a) SteamVR 进程在，但命名管道 SteamVR_Namespace 已消失 → SteamVR 卡死/半启动；
+                //   b) 管道在，但 OpenProcess(vrserver) 被拒(5) → 权限/完整性级别不匹配。
+                bool vrRunning = SteamVrRunning();
+                bool pipeAlive = NamespacePipeAlive();
+                bool noServer = err == EVRInitError.Init_NoServerForBackgroundApp && vrRunning;
+                NeedsSteamVrRestart = noServer && !pipeAlive;
+                NeedsElevation = noServer && pipeAlive;
+                LastError = NeedsSteamVrRestart
+                    ? "SteamVR 进程在跑，但命名管道已消失（SteamVR 卡死/半启动）"
+                    : NeedsElevation
+                        ? "SteamVR 在跑，但 VTR 打不开 vrserver（权限不足）"
+                        : $"OpenVR 初始化失败: {err} ({OpenVR.GetStringForHmdError(err)})";
                 return false;
             }
             NeedsElevation = false;
+            NeedsSteamVrRestart = false;
 
             var ifaceErr = EVRInitError.None;
             var ptr = OpenVR.GetGenericInterface("FnTable:" + OpenVR.IVRSystem_Version, ref ifaceErr);
@@ -158,6 +169,7 @@ public sealed class VrInputService : IDisposable
                 if (!SteamVrRunning())
                 {
                     NeedsElevation = false;
+                    NeedsSteamVrRestart = false;
                     LastError = "等待 SteamVR 启动";
                     Updated?.Invoke(Empty("等待 SteamVR 启动…"));
                     _backoffMs = 1000;
@@ -168,8 +180,8 @@ public sealed class VrInputService : IDisposable
                 ready = TryInit();
                 if (!ready)
                 {
-                    Updated?.Invoke(Empty(NeedsElevation
-                        ? "SteamVR 权限不足：请以管理员身份重启 VTR"
+                    Updated?.Invoke(Empty(NeedsSteamVrRestart
+                        ? "SteamVR 卡死：请完全退出 SteamVR 后重新启动"
                         : "SteamVR 未就绪：" + LastError));
                     _backoffMs = Math.Min(_backoffMs * 2, 8000);
                     Thread.Sleep(300);
@@ -249,6 +261,25 @@ public sealed class VrInputService : IDisposable
     }
 
     private static Vec3 Pos(in HmdMatrix34_t m) => new(m.m3, m.m7, m.m11);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool WaitNamedPipe(string lpNamedPipeName, int nTimeOut);
+
+    /// <summary>
+    /// SteamVR 的命名管道是否存在。vrserver 在跑但这条管道没了，
+    /// 说明 SteamVR 处于半启动/卡死状态（常见于 SteamVR 被强制结束或启动被拖住）。
+    /// </summary>
+    public static bool NamespacePipeAlive()
+    {
+        try
+        {
+            // 0 毫秒 = 只探一次，不等待
+            if (WaitNamedPipe(@"\\.\pipe\SteamVR_Namespace", 0)) return true;
+            int err = Marshal.GetLastWin32Error();
+            return err != 2 && err != 121; // 2=文件不存在, 121=信号灯超时(管道不存在)
+        }
+        catch { return false; }
+    }
 
     private static bool SteamVrRunning()
     {
