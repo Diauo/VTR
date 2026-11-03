@@ -18,9 +18,13 @@ v0.4 需要指挥官在真机确认四件事，后面所有功能都建立在这
 3. 两台机器双向语音，音质与延迟可接受
 4. 内存占用、CPU 占用记录到 `PERFORMANCE.md`
 
-## M1 · 一键加入（需要动服务器，待批准）
+## M1 · 一键加入（已完成，v0.6）
 
-现在朋友要加入，得 99 手工跑 `gen_token.py` 发一串 JWT。正式使用必须自动化：
+客户端带「房间 + 呼号 + 口令」自动换 token，启动即连。服务端 `server/vtr_token_api.py`
+（systemd `vtr-token` @127.0.0.1:49033，frp 暴露 49033）。
+原计划「后端加 /api/vtr/token」改为独立 sidecar，避免动 voicelobby 生产容器。
+
+原始需求记录：
 
 - 后端加 `POST /api/vtr/token`：用 LiveKit API key 现场签发，绑定房间 + 呼号
 - 客户端界面只留「服务器 + 房间 + 呼号 + 口令」，点一下就进

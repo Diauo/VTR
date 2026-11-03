@@ -35,6 +35,9 @@ public sealed class MainForm : Form
     private readonly TextBox _txtServer = new();
     private readonly TextBox _txtRoom = new();
     private readonly TextBox _txtToken = new();
+    private readonly TextBox _txtIdentity = new();
+    private readonly TextBox _txtKey = new();
+    private readonly CheckBox _chkAuto = new();
     private readonly Button _btnConnect = new();
     private readonly Button _btnDisconnect = new();
     private readonly Label _lblLk = new();
@@ -135,18 +138,25 @@ public sealed class MainForm : Form
         _txtServer.SetBounds(14, 46, 434, 24);
         lk.Controls.Add(_txtServer);
         AddLabel(lk, "房间", 14, 78);
-        _txtRoom.SetBounds(14, 98, 200, 24);
+        _txtRoom.SetBounds(14, 98, 190, 24);
         lk.Controls.Add(_txtRoom);
-        AddLabel(lk, "Token", 14, 130);
-        _txtToken.SetBounds(14, 150, 434, 44);
-        _txtToken.Multiline = true;
-        _txtToken.ScrollBars = ScrollBars.Vertical;
-        lk.Controls.Add(_txtToken);
+        AddLabel(lk, "呼号", 220, 78);
+        _txtIdentity.SetBounds(220, 98, 228, 24);
+        lk.Controls.Add(_txtIdentity);
+        AddLabel(lk, "房间口令", 14, 130);
+        _txtKey.SetBounds(14, 150, 434, 24);
+        _txtKey.UseSystemPasswordChar = true;
+        lk.Controls.Add(_txtKey);
+        _chkAuto.Text = "启动时自动连接（用口令现取 Token）";
+        _chkAuto.SetBounds(14, 180, 380, 22);
+        _chkAuto.Checked = true;
+        lk.Controls.Add(_chkAuto);
+        _txtToken.Visible = false;
         _btnConnect.Text = "连接";
-        _btnConnect.SetBounds(14, 200, 100, 28);
+        _btnConnect.SetBounds(14, 206, 100, 28);
         lk.Controls.Add(_btnConnect);
         _btnDisconnect.Text = "断开";
-        _btnDisconnect.SetBounds(122, 200, 100, 28);
+        _btnDisconnect.SetBounds(122, 206, 100, 28);
         _btnDisconnect.Enabled = false;
         lk.Controls.Add(_btnDisconnect);
 
@@ -263,6 +273,9 @@ public sealed class MainForm : Form
         _txtServer.Text = _cfg.ServerUrl;
         _txtRoom.Text = _cfg.Room;
         _txtToken.Text = _cfg.Token;
+        _txtIdentity.Text = _cfg.Identity;
+        _txtKey.Text = _cfg.RoomKey;
+        _chkAuto.Checked = _cfg.AutoConnect;
         _chkPtt.Checked = _cfg.PttEnabled;
         _numOn.Value = (decimal)Math.Round(_cfg.OnThresholdM * 100);
         _numOff.Value = (decimal)Math.Round(_cfg.OffThresholdM * 100);
@@ -367,16 +380,47 @@ public sealed class MainForm : Form
 
     private async Task ConnectAsync()
     {
-        if (string.IsNullOrWhiteSpace(_txtToken.Text))
+        string serverUrl = _txtServer.Text.Trim();
+        string room = _txtRoom.Text.Trim();
+        string identity = _txtIdentity.Text.Trim();
+        string key = _txtKey.Text.Trim();
+
+        if (identity.Length == 0)
         {
-            Log.Warn("Token 为空，无法连接");
-            return;
+            identity = Environment.UserName;
+            _txtIdentity.Text = identity;
         }
+
         _btnConnect.Enabled = false;
         try
         {
             SaveCfg();
-            await _voice.ConnectAsync(_txtServer.Text.Trim(), _txtToken.Text.Trim());
+
+            string token;
+            if (key.Length > 0)
+            {
+                _lblLk.Text = "鉴权中…";
+                _lblLk.ForeColor = Theme.TextDim;
+                Log.Info($"向鉴权服务请求 Token（房间 {room}，呼号 {identity}）");
+                var r = await TokenClient.FetchAsync(_cfg.ApiBase, room, identity, key);
+                if (string.IsNullOrEmpty(r.Token))
+                    throw new Exception(r.Error ?? "鉴权失败");
+                token = r.Token;
+                if (!string.IsNullOrEmpty(r.Url)) serverUrl = r.Url;
+                Log.Info("鉴权成功，Token 已获取");
+            }
+            else if (_cfg.Token.Length > 0)
+            {
+                token = _cfg.Token;      // 手工 Token 兜底（老配置）
+                Log.Info("使用配置里的手工 Token");
+            }
+            else
+            {
+                throw new Exception("没有房间口令，也没有手工 Token");
+            }
+
+            _lblLk.Text = "连接中…";
+            await _voice.ConnectAsync(serverUrl, token);
             _btnDisconnect.Enabled = true;
             _lblLk.Text = "已连接";
             _lblLk.ForeColor = Theme.Ok;
@@ -404,7 +448,9 @@ public sealed class MainForm : Form
     {
         _cfg.ServerUrl = _txtServer.Text.Trim();
         _cfg.Room = _txtRoom.Text.Trim();
-        _cfg.Token = _txtToken.Text.Trim();
+        _cfg.Identity = _txtIdentity.Text.Trim();
+        _cfg.RoomKey = _txtKey.Text.Trim();
+        _cfg.AutoConnect = _chkAuto.Checked;
         _cfg.OnThresholdM = (double)_numOn.Value / 100.0;
         _cfg.OffThresholdM = (double)_numOff.Value / 100.0;
         _cfg.DebounceMs = (int)_numDebounce.Value;
@@ -617,6 +663,14 @@ public sealed class MainForm : Form
             return;
         }
         base.WndProc(ref m);
+    }
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        // 启动即连：口令在配置里就直接鉴权，不用再手工贴 token
+        if (_chkAuto.Checked && _txtKey.Text.Trim().Length > 0)
+            _ = ConnectAsync();
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)

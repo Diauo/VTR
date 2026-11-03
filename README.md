@@ -22,6 +22,8 @@ src/VTR.PoC/
   MainForm.cs                界面 + 编排
   Services/VrInputService.cs OpenVR 后台姿态/按键
   Services/RuntimeDetector.cs 读 OpenXR ActiveRuntime，判断游戏是否真走 SteamVR
+  Services/TokenClient.cs    向鉴权服务换 token
+  Services/SteamVrControl.cs 一键重启 SteamVR（命名空间卡死时）
   Services/PttController.cs  距离迟滞 + 去抖状态机
   Services/AudioService.cs   48k 单声道采集 / 混音播放
   Services/LiveKitVoiceService.cs  连接、发布、订阅、静音门控
@@ -63,13 +65,11 @@ Windows 上直接 `dotnet publish` 或 `build.cmd` 同理。
 
 1. 解压到任意目录（`VTR.PoC.exe` 与 `openvr_api.dll` 必须同目录）。
 2. 启动 SteamVR（VRChat 可以先不启动）。
-3. 生成 Token：
+3. 填「房间」「呼号」「房间口令」，点「连接」——**不用再手工贴 Token**。
+   客户端会向鉴权服务现取一张 12 小时有效的 token（服务端代码见 `server/`）。
+   勾上「启动时自动连接」，以后开软件就自动鉴权进房。
 
-```bash
-python3 tools/gen_token.py --room vtr-poc --identity alice
-```
-
-4. 把服务器地址、Token 填进界面，点「连接」。
+   手工 Token 仍然可用（写进 `vtr.cfg` 的 `token=`），作为鉴权服务不可达时的兜底。
 5. 手柄靠近头显 < 20cm 持续 80ms → 发射；离开 > 28cm → 停止。
 6. 兜底热键：`Ctrl+Alt+Space` 切换发射（再按一次关闭），用于追踪不可用时。
 

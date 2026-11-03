@@ -9,6 +9,10 @@ public sealed class AppConfig
     public string ServerUrl { get; set; } = "ws://211.136.195.100:49031/livekit";
     public string Room { get; set; } = "vtr-poc";
     public string Token { get; set; } = "";
+    public string Identity { get; set; } = "";
+    public string RoomKey { get; set; } = "";
+    public string ApiBase { get; set; } = "http://211.136.195.100:49033";
+    public bool AutoConnect { get; set; } = true;
     public string InputDevice { get; set; } = "";
     public string OutputDevice { get; set; } = "";
     public double OnThresholdM { get; set; } = 0.20;
@@ -37,6 +41,10 @@ public sealed class AppConfig
                     case "server": cfg.ServerUrl = v; break;
                     case "room": cfg.Room = v; break;
                     case "token": cfg.Token = v; break;
+                    case "identity": cfg.Identity = v; break;
+                    case "room_key": cfg.RoomKey = v; break;
+                    case "api": cfg.ApiBase = v; break;
+                    case "auto": cfg.AutoConnect = v == "1"; break;
                     case "input": cfg.InputDevice = v; break;
                     case "output": cfg.OutputDevice = v; break;
                     case "on_m":
@@ -69,6 +77,10 @@ public sealed class AppConfig
             sb.AppendLine("# VTR PoC 配置（自动生成，可手动编辑）");
             sb.AppendLine("server=" + ServerUrl);
             sb.AppendLine("room=" + Room);
+            sb.AppendLine("identity=" + Identity);
+            sb.AppendLine("room_key=" + RoomKey);
+            sb.AppendLine("api=" + ApiBase);
+            sb.AppendLine("auto=" + (AutoConnect ? "1" : "0"));
             sb.AppendLine("token=" + Token);
             sb.AppendLine("input=" + InputDevice);
             sb.AppendLine("output=" + OutputDevice);
