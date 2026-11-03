@@ -36,7 +36,8 @@ public sealed class MainForm : Form
     private readonly TextBox _txtServer = new();
     private readonly TextBox _txtRoom = new();
     private readonly TextBox _txtToken = new();
-    private readonly TextBox _txtIdentity = new();
+    private readonly Label _lblCallsign = new();
+    private readonly Label _lblTest = new();
     private readonly TextBox _txtKey = new();
     private readonly CheckBox _chkAuto = new();
     private readonly Button _btnConnect = new();
@@ -55,6 +56,7 @@ public sealed class MainForm : Form
     private Label _lblButtons = new();
     private Label _lblPeers = new();
     private Label _lblFrames = new();
+    private readonly Label _lblTrack = new();
     private readonly Label _lblReason = new();
     private readonly Label _lblRuntime = new();
     private readonly Label _lblElevate = new();
@@ -62,20 +64,22 @@ public sealed class MainForm : Form
     private readonly Button _btnRetry = new();
     private readonly ListBox _lstMembers = new();
     private readonly Label _lblMemberErr = new();
-    private readonly Dictionary<string, DateTime> _lastVoice = new();
+    private readonly Dictionary<string, (DateTime At, float Peak)> _lastVoice = new();
+    private readonly string _identity = NewCallsign();
     private string _memberSnapshot = "";
     private DateTime _connectedAt = DateTime.MinValue;
     private long _lastVoiceCount;
     private DateTime _lastVoiceChange = DateTime.MinValue;
     private volatile bool _manualDisconnect;
+    private volatile bool _connecting;
     private readonly ListBox _log = new();
     private readonly PttLamp _lamp = new();
 
     public MainForm()
     {
-        Text = "VTR 虚拟战术无线电 · PoC 0.1";
-        ClientSize = new Size(1000, 700);
-        MinimumSize = new Size(900, 620);
+        Text = "VTR 虚拟战术无线电 · PoC 0.9";
+        ClientSize = new Size(1080, 760);
+        MinimumSize = new Size(980, 700);
         BackColor = Theme.Bg;
         ForeColor = Theme.Text;
         Font = Theme.Body;
@@ -97,29 +101,35 @@ public sealed class MainForm : Form
 
     private void BuildUi()
     {
-        var header = new Panel { Dock = DockStyle.Top, Height = 56, BackColor = Theme.Panel };
+        // ---------- 顶部 ----------
+        var header = new Panel { Dock = DockStyle.Top, Height = 66, BackColor = Theme.Panel };
         Controls.Add(header);
 
-        var title = new Label
+        header.Controls.Add(new Label
         {
             Text = "VTR · 虚拟战术无线电",
             Font = Theme.Title,
             ForeColor = Theme.Text,
             AutoSize = true,
-            Location = new Point(16, 15),
-        };
-        header.Controls.Add(title);
+            Location = new Point(18, 10),
+        });
+
+        _lblCallsign.Text = "呼号 " + _identity + " · 每次启动自动生成";
+        _lblCallsign.Font = Theme.MonoSmall;
+        _lblCallsign.ForeColor = Theme.TextDim;
+        _lblCallsign.AutoSize = true;
+        _lblCallsign.Location = new Point(20, 40);
+        header.Controls.Add(_lblCallsign);
 
         _lblLk.Text = "未连接";
+        _lblLk.Font = Theme.Mono;
         _lblLk.ForeColor = Theme.TextDim;
         _lblLk.AutoSize = true;
-        _lblLk.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-        _lblLk.Location = new Point(header.Width - 120, 20);
         header.Controls.Add(_lblLk);
-        header.Resize += (_, _) => _lblLk.Left = header.Width - _lblLk.Width - 16;
+        header.Resize += (_, _) => _lblLk.Location = new Point(header.Width - _lblLk.Width - 20, 24);
 
-        // 底部日志
-        var bottom = new Panel { Dock = DockStyle.Bottom, Height = 176, BackColor = Theme.Panel, Padding = new Padding(10) };
+        // ---------- 底部日志 ----------
+        var bottom = new Panel { Dock = DockStyle.Bottom, Height = 150, BackColor = Theme.Panel };
         Controls.Add(bottom);
 
         _log.Dock = DockStyle.Fill;
@@ -130,152 +140,206 @@ public sealed class MainForm : Form
         _log.HorizontalScrollbar = true;
         bottom.Controls.Add(_log);
 
-        var logBar = new Panel { Dock = DockStyle.Bottom, Height = 32 };
+        var logBar = new Panel { Dock = DockStyle.Bottom, Height = 36, Padding = new Padding(8, 4, 8, 4) };
         bottom.Controls.Add(logBar);
-        var btnExport = new Button { Text = "导出日志", Width = 90, Height = 26, Dock = DockStyle.Right };
+
+        var btnExport = new Button { Text = "导出日志", Width = 92, Height = 26, Dock = DockStyle.Right };
         btnExport.Click += (_, _) => ExportLog();
         logBar.Controls.Add(btnExport);
 
-        // 左侧列
-        var left = new Panel { Dock = DockStyle.Left, Width = 486, Padding = new Padding(12) };
-        Controls.Add(left);
-        left.BringToFront();
+        // ---------- 主体：左右两列 ----------
+        var body = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 10, 12, 8), BackColor = Theme.Bg };
+        Controls.Add(body);
+        body.BringToFront();
 
-        var lk = Group("LiveKit 连接", 12, 12, 462, 236);
+        // 留出 18px 给可能的竖向滚动条，避免分组被裁掉
+        var left = new Panel { Dock = DockStyle.Left, Width = 470, AutoScroll = true, BackColor = Theme.Bg };
+        body.Controls.Add(left);
+
+        var right = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg };
+        body.Controls.Add(right);
+        right.BringToFront();
+
+        BuildLeftColumn(left);
+
+        right.Resize += (_, _) => LayoutRight(right);
+        BuildRightPanel(right);
+        LayoutRight(right);
+
+        Theme.Darken(this);
+    }
+
+    private void BuildLeftColumn(Panel left)
+    {
+        // 连接
+        var lk = Group("连接", 0, 0, 436, 192);
         left.Controls.Add(lk);
-        AddLabel(lk, "服务器", 14, 26);
-        _txtServer.SetBounds(14, 46, 434, 24);
+
+        AddLabel(lk, "服务器", 12, 24);
+        _txtServer.SetBounds(12, 44, 412, 24);
         lk.Controls.Add(_txtServer);
-        AddLabel(lk, "房间", 14, 78);
-        _txtRoom.SetBounds(14, 98, 190, 24);
+
+        AddLabel(lk, "房间", 12, 76);
+        _txtRoom.SetBounds(12, 96, 196, 24);
         lk.Controls.Add(_txtRoom);
-        AddLabel(lk, "呼号", 220, 78);
-        _txtIdentity.SetBounds(220, 98, 228, 24);
-        lk.Controls.Add(_txtIdentity);
-        AddLabel(lk, "房间口令", 14, 130);
-        _txtKey.SetBounds(14, 150, 434, 24);
+
+        AddLabel(lk, "房间口令", 220, 76);
+        _txtKey.SetBounds(220, 96, 204, 24);
         _txtKey.UseSystemPasswordChar = true;
         lk.Controls.Add(_txtKey);
-        _chkAuto.Text = "启动时自动连接（用口令现取 Token）";
-        _chkAuto.SetBounds(14, 180, 380, 22);
+
+        _chkAuto.Text = "启动时自动连接";
+        _chkAuto.SetBounds(12, 128, 220, 22);
         _chkAuto.Checked = true;
         lk.Controls.Add(_chkAuto);
-        _txtToken.Visible = false;
+
         _btnConnect.Text = "连接";
-        _btnConnect.SetBounds(14, 206, 100, 28);
+        _btnConnect.SetBounds(12, 154, 120, 30);
         lk.Controls.Add(_btnConnect);
+
         _btnDisconnect.Text = "断开";
-        _btnDisconnect.SetBounds(122, 206, 100, 28);
+        _btnDisconnect.SetBounds(140, 154, 120, 30);
         _btnDisconnect.Enabled = false;
         lk.Controls.Add(_btnDisconnect);
 
-        var au = Group("音频设备", 12, 258, 462, 126);
+        _txtToken.Visible = false;
+        lk.Controls.Add(_txtToken);
+
+        // 音频
+        var au = Group("音频", 0, 202, 436, 158);
         left.Controls.Add(au);
-        AddLabel(au, "麦克风", 14, 26);
-        _cbInput.SetBounds(80, 22, 368, 24);
+
+        AddLabel(au, "麦克风", 12, 26);
+        _cbInput.SetBounds(72, 22, 352, 24);
         _cbInput.DropDownStyle = ComboBoxStyle.DropDownList;
         au.Controls.Add(_cbInput);
-        AddLabel(au, "扬声器", 14, 58);
-        _cbOutput.SetBounds(80, 54, 368, 24);
+
+        AddLabel(au, "扬声器", 12, 58);
+        _cbOutput.SetBounds(72, 54, 352, 24);
         _cbOutput.DropDownStyle = ComboBoxStyle.DropDownList;
         au.Controls.Add(_cbOutput);
-        var btnRefresh = new Button { Text = "刷新设备", Bounds = new Rectangle(14, 88, 100, 26) };
-        btnRefresh.Click += (_, _) => LoadDevices();
-        au.Controls.Add(btnRefresh);
-        var btnTone = new Button { Text = "测试扬声器", Bounds = new Rectangle(122, 88, 110, 26) };
-        btnTone.Click += (_, _) =>
-        {
-            if (!_audio.PlayTestTone())
-                Log.Warn("测试音播放失败：播放链路没起来（看上面的扬声器日志）");
-            else
-                Log.Info("已播放 440Hz 测试音 0.8 秒 —— 听不到就是设备/音量问题，不是 VTR 的语音链路");
-        };
+
+        var btnTone = new Button { Text = "测试播放", Bounds = new Rectangle(12, 90, 120, 30) };
+        btnTone.Click += async (_, _) => await RunSpeakerTestAsync();
         au.Controls.Add(btnTone);
 
-        var pt = Group("空间 PTT", 12, 394, 462, 158);
+        var btnRefresh = new Button { Text = "刷新设备", Bounds = new Rectangle(140, 90, 100, 30) };
+        btnRefresh.Click += (_, _) => LoadDevices();
+        au.Controls.Add(btnRefresh);
+
+        _lblTest.Font = Theme.MonoSmall;
+        _lblTest.ForeColor = Theme.TextDim;
+        _lblTest.SetBounds(12, 126, 412, 20);
+        _lblTest.Text = "";
+        au.Controls.Add(_lblTest);
+
+        // 空间 PTT
+        var pt = Group("空间 PTT", 0, 370, 436, 156);
         left.Controls.Add(pt);
-        _chkPtt.Text = "启用空间手势 PTT";
-        _chkPtt.SetBounds(14, 24, 200, 24);
+
+        _chkPtt.Text = "启用手柄靠近头显发射";
+        _chkPtt.SetBounds(12, 22, 300, 22);
         pt.Controls.Add(_chkPtt);
-        AddLabel(pt, "进入阈值(cm)", 14, 58);
-        _numOn.SetBounds(120, 54, 70, 24);
+
+        AddLabel(pt, "进入 (cm)", 12, 54);
+        _numOn.SetBounds(100, 50, 70, 24);
         _numOn.Minimum = 2; _numOn.Maximum = 100; _numOn.DecimalPlaces = 0; _numOn.Increment = 1;
         pt.Controls.Add(_numOn);
-        AddLabel(pt, "退出阈值(cm)", 210, 58);
-        _numOff.SetBounds(320, 54, 70, 24);
+
+        AddLabel(pt, "退出 (cm)", 200, 54);
+        _numOff.SetBounds(290, 50, 70, 24);
         _numOff.Minimum = 3; _numOff.Maximum = 150; _numOff.DecimalPlaces = 0; _numOff.Increment = 1;
         pt.Controls.Add(_numOff);
-        AddLabel(pt, "去抖(ms)", 14, 92);
-        _numDebounce.SetBounds(120, 88, 70, 24);
+
+        AddLabel(pt, "去抖 (ms)", 12, 86);
+        _numDebounce.SetBounds(100, 82, 70, 24);
         _numDebounce.Minimum = 0; _numDebounce.Maximum = 1000; _numDebounce.Increment = 10;
         pt.Controls.Add(_numDebounce);
+
         _btnManual.Text = "按住手动发射";
-        _btnManual.SetBounds(14, 120, 200, 30);
+        _btnManual.SetBounds(12, 114, 200, 30);
         pt.Controls.Add(_btnManual);
+    }
 
-        // 右侧状态区
-        var right = new Panel { Dock = DockStyle.Fill, Padding = new Padding(0, 12, 12, 12) };
-        Controls.Add(right);
-        right.BringToFront();
-
-        _lamp.SetBounds(14, 12, 210, 120);
+    private void BuildRightPanel(Panel right)
+    {
         right.Controls.Add(_lamp);
-
-        _lblReason.SetBounds(238, 30, 260, 24);
-        _lblReason.ForeColor = Theme.TextDim;
         right.Controls.Add(_lblReason);
-
-        _lblElevate.Text = "SteamVR 以管理员权限运行，VTR 权限不足。\n需要以管理员身份重启 VTR。";
-        _lblElevate.SetBounds(238, 58, 300, 44);
-        _lblElevate.ForeColor = Theme.Warn;
-        _lblElevate.Visible = false;
         right.Controls.Add(_lblElevate);
-
-        _btnElevate.Text = "以管理员身份重启";
-        _btnElevate.SetBounds(238, 106, 160, 28);
-        _btnElevate.Visible = false;
         right.Controls.Add(_btnElevate);
-
-        _btnRetry.Text = "重试连接";
-        _btnRetry.SetBounds(406, 106, 100, 28);
-        _btnRetry.Visible = false;
         right.Controls.Add(_btnRetry);
 
-        AddStatus(right, "SteamVR / HMD", 14, 150, out _lblHmd);
-        AddStatus(right, "左手距离", 14, 184, out _lblLeft);
-        AddStatus(right, "右手距离", 14, 218, out _lblRight);
-        AddStatus(right, "按键（扳机/握持）", 14, 252, out _lblButtons);
-        AddStatus(right, "房间人数", 14, 286, out _lblPeers);
-        AddStatus(right, "已推帧", 14, 320, out _lblFrames);
+        _lblReason.ForeColor = Theme.TextDim;
+        _lblElevate.ForeColor = Theme.Warn;
 
-        right.Controls.Add(new Label
-        {
-            Text = "OpenXR 运行时", AutoSize = true, ForeColor = Theme.TextDim, Location = new Point(14, 356),
-        });
-        _lblRuntime.Text = "检测中…";
-        _lblRuntime.SetBounds(170, 354, 380, 20);
-        _lblRuntime.ForeColor = Theme.Text;
-        _lblRuntime.Font = Theme.Mono;
-        right.Controls.Add(_lblRuntime);
+        _btnElevate.Text = "以管理员身份重启";
+        _btnElevate.Visible = false;
 
-        var levelLabel = new Label { Text = "麦克风电平", AutoSize = true, ForeColor = Theme.TextDim, Location = new Point(14, 388) };
-        right.Controls.Add(levelLabel);
+        _btnRetry.Text = "重试连接";
+        _btnRetry.Visible = false;
 
-        var members = Group("频道成员", 14, 412, 486, 232);
+        var members = Group("频道成员（▲ 正在发射）", 0, 0, 400, 300);
         right.Controls.Add(members);
 
-        _lstMembers.SetBounds(12, 20, 460, 130);
-        _lstMembers.BorderStyle = BorderStyle.FixedSingle;
+        _lstMembers.BorderStyle = BorderStyle.None;
+        _lstMembers.BackColor = Theme.Panel;
+        _lstMembers.ForeColor = Theme.Text;
         _lstMembers.Font = Theme.Mono;
+        _lstMembers.IntegralHeight = false;
         members.Controls.Add(_lstMembers);
 
-        _lblMemberErr.SetBounds(12, 156, 460, 64);
         _lblMemberErr.ForeColor = Theme.Bad;
         _lblMemberErr.Text = "";
         members.Controls.Add(_lblMemberErr);
 
-        Theme.Darken(this);
-        _lamp.BackColor = Theme.Panel;
+        right.Controls.Add(_lblRuntime);
+        right.Controls.Add(_lblTrack);
+        right.Controls.Add(_lblFrames);
+
+        _lblTrack.ForeColor = Theme.TextDim;
+        _lblTrack.Font = Theme.MonoSmall;
+        _lblTrack.Text = "";
+
+        _lblRuntime.ForeColor = Theme.TextDim;
+        _lblRuntime.Font = Theme.MonoSmall;
+        _lblRuntime.Text = "OpenXR 运行时：检测中…";
+
+        _lblFrames.ForeColor = Theme.TextDim;
+        _lblFrames.Font = Theme.MonoSmall;
+        _lblFrames.Text = "";
+    }
+
+    /// <summary>右侧用代码排版，避免窗口尺寸变化时控件重叠或被裁掉。</summary>
+    private void LayoutRight(Panel right)
+    {
+        int w = right.ClientSize.Width;
+        int h = right.ClientSize.Height;
+
+        _lamp.SetBounds(0, 0, 170, 104);
+
+        _lblReason.SetBounds(182, 6, Math.Max(180, w - 194), 22);
+
+        var hint = _lblElevate;
+        hint.SetBounds(182, 30, Math.Max(180, w - 194), 52);
+
+        _btnElevate.SetBounds(182, 84, 150, 28);
+        _btnRetry.SetBounds(340, 84, 100, 28);
+
+        int membersTop = 112;
+        int footerH = 76;
+        int membersH = Math.Max(180, h - membersTop - footerH - 6);
+
+        var members = right.Controls.OfType<GroupBox>().FirstOrDefault();
+        if (members is not null)
+        {
+            members.SetBounds(0, membersTop, w, membersH);
+            _lstMembers.SetBounds(10, 24, Math.Max(160, w - 24), Math.Max(80, membersH - 92));
+            _lblMemberErr.SetBounds(10, membersH - 62, Math.Max(160, w - 24), 52);
+        }
+
+        _lblRuntime.SetBounds(0, membersTop + membersH + 6, w, 18);
+        _lblTrack.SetBounds(0, membersTop + membersH + 26, w, 18);
+        _lblFrames.SetBounds(0, membersTop + membersH + 46, w, 18);
     }
 
     private static GroupBox Group(string text, int x, int y, int w, int h) =>
@@ -304,7 +368,7 @@ public sealed class MainForm : Form
         _txtServer.Text = _cfg.ServerUrl;
         _txtRoom.Text = _cfg.Room;
         _txtToken.Text = _cfg.Token;
-        _txtIdentity.Text = _cfg.Identity;
+        _cfg.Identity = _identity;
         _txtKey.Text = _cfg.RoomKey;
         _chkAuto.Checked = _cfg.AutoConnect;
         _chkPtt.Checked = _cfg.PttEnabled;
@@ -353,8 +417,16 @@ public sealed class MainForm : Form
         _audio.MicLevel += v => _micLevel = v;
         _voice.RemoteAudio += (id, samples) =>
         {
-            _lastVoice[id] = DateTime.UtcNow;
             _audio.PushRemote(id, samples);
+
+            // 只有真的有声才点亮 ▲ —— 静音帧也走这条回调，不能拿它当"在说话"
+            float peak = 0f;
+            for (int i = 0; i < samples.Length; i++)
+            {
+                float a = Math.Abs(samples[i]) / 32768f;
+                if (a > peak) peak = a;
+            }
+            if (peak > 0.004f) _lastVoice[id] = (DateTime.UtcNow, peak);
         };
         _voice.RemoteTrackStarted += id => _audio.AddRemote(id);
         _voice.RemoteTrackEnded += id => _audio.RemoveRemote(id);
@@ -397,6 +469,48 @@ public sealed class MainForm : Form
         _cbOutput.SelectedIndexChanged += (_, _) => RestartAudio();
     }
 
+    private static string NewCallsign()
+    {
+        const string alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+        var chars = new char[4];
+        for (int i = 0; i < 4; i++) chars[i] = alphabet[Random.Shared.Next(alphabet.Length)];
+        return "VTR-" + new string(chars);
+    }
+
+    private async Task RunSpeakerTestAsync()
+    {
+        _lblTest.ForeColor = Theme.TextDim;
+        _lblTest.Text = "正在测试播放…";
+        Log.Info("开始播放测试音（440Hz）");
+
+        var (ok, peak) = await _audio.PlayTestToneVerifiedAsync();
+        if (!ok)
+        {
+            _lblTest.ForeColor = Theme.Bad;
+            _lblTest.Text = "播放链路没起来（看日志里的扬声器报错）";
+            return;
+        }
+        if (peak < 0)
+        {
+            _lblTest.ForeColor = Theme.Warn;
+            _lblTest.Text = "已播放，但无法回环验证（输出不是系统默认设备）";
+            Log.Info("测试音已播放；回环验证只覆盖系统默认输出设备");
+            return;
+        }
+        if (peak > 0.005f)
+        {
+            _lblTest.ForeColor = Theme.Ok;
+            _lblTest.Text = $"播放正常 · 检测到输出电平 {peak:P0}";
+            Log.Info($"测试音回环检测通过，输出电平 {peak:P0}");
+        }
+        else
+        {
+            _lblTest.ForeColor = Theme.Bad;
+            _lblTest.Text = "没有检测到输出电平：设备静音/虚拟声卡/音量为 0";
+            Log.Warn("测试音已播放，但系统输出回环没有测到电平");
+        }
+    }
+
     private void SetMemberError(string? msg)
     {
         // 可能在 SDK 的回调线程上调用，统一切回 UI 线程
@@ -435,21 +549,17 @@ public sealed class MainForm : Form
     private void RefreshMembers()
     {
         var sb = new System.Text.StringBuilder();
-        string me = _txtIdentity.Text.Trim();
-        if (me.Length == 0) me = "（未命名）";
 
-        bool selfTx = _ptt.IsOn;
-        sb.Append(selfTx ? "▲ " : "· ").Append(me).Append("（你）");
-        if (selfTx) sb.Append("  发射中");
-        sb.Append('\n');
+        bool selfTx = _ptt.IsOn && _micLevel > 0.004f;
+        int selfLevel = selfTx ? (int)Math.Round(Math.Min(1f, _micLevel) * 100) : 0;
+        sb.AppendFormat("{0} {1,-14} {2,3}%（你）\n", selfTx ? "▲" : "·", _identity, selfLevel);
 
         foreach (var id in _voice.RemoteIdentities().OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
         {
-            bool tx = _lastVoice.TryGetValue(id, out var t)
-                      && (DateTime.UtcNow - t).TotalMilliseconds < 700;
-            sb.Append(tx ? "▲ " : "· ").Append(id);
-            if (tx) sb.Append("  发射中");
-            sb.Append('\n');
+            bool seen = _lastVoice.TryGetValue(id, out var act);
+            bool tx = seen && act.Peak > 0.004f && (DateTime.UtcNow - act.At).TotalMilliseconds < 700;
+            int level = tx ? (int)Math.Round(Math.Min(1f, act.Peak) * 100) : 0;
+            sb.AppendFormat("{0} {1,-14} {2,3}%\n", tx ? "▲" : "·", id, level);
         }
 
         string text = sb.ToString();
@@ -482,16 +592,13 @@ public sealed class MainForm : Form
 
     private async Task ConnectAsync()
     {
+        if (_connecting) return;      // 自动连接和手动点击可能撞在一起
+        _connecting = true;
+
         string serverUrl = _txtServer.Text.Trim();
         string room = _txtRoom.Text.Trim();
-        string identity = _txtIdentity.Text.Trim();
+        string identity = _identity;
         string key = _txtKey.Text.Trim();
-
-        if (identity.Length == 0)
-        {
-            identity = Environment.UserName;
-            _txtIdentity.Text = identity;
-        }
 
         _btnConnect.Enabled = false;
         try
@@ -518,7 +625,7 @@ public sealed class MainForm : Form
                         MessageBoxDefaultButton.Button2);
                     if (answer != DialogResult.Yes)
                     {
-                        SetMemberError("呼号冲突，已取消连接。换一个呼号再试。");
+                        SetMemberError("呼号冲突，已取消连接。重开程序会拿到新呼号。");
                         _btnConnect.Enabled = true;
                         return;
                     }
@@ -559,7 +666,12 @@ public sealed class MainForm : Form
             Log.Error("连接失败: " + ex.Message);
             _lblLk.Text = "连接失败";
             _lblLk.ForeColor = Theme.Bad;
+            SetMemberError("连接失败：" + ex.Message);
             _btnConnect.Enabled = true;
+        }
+        finally
+        {
+            _connecting = false;
         }
     }
 
@@ -573,6 +685,9 @@ public sealed class MainForm : Form
         _lblLk.Text = "未连接";
         _lblLk.ForeColor = Theme.TextDim;
         SetMemberError(null);
+        _memberSnapshot = "";
+        _lastVoice.Clear();
+        RefreshMembers();
         _manualDisconnect = false;
     }
 
@@ -580,7 +695,7 @@ public sealed class MainForm : Form
     {
         _cfg.ServerUrl = _txtServer.Text.Trim();
         _cfg.Room = _txtRoom.Text.Trim();
-        _cfg.Identity = _txtIdentity.Text.Trim();
+        _cfg.Identity = _identity;
         _cfg.RoomKey = _txtKey.Text.Trim();
         _cfg.AutoConnect = _chkAuto.Checked;
         _cfg.OnThresholdM = (double)_numOn.Value / 100.0;
@@ -643,10 +758,10 @@ public sealed class MainForm : Form
                 : "已连接 · " + (string.IsNullOrEmpty(s.Status) ? "无位姿" : s.Status);
             _lblHmd.ForeColor = s.HmdValid ? Theme.Ok : Theme.Warn;
         }
-        _lblLeft.Text = float.IsNaN(s.LeftDist) ? "无姿态" : $"{s.LeftDist * 100:F1} cm";
-        _lblRight.Text = float.IsNaN(s.RightDist) ? "无姿态" : $"{s.RightDist * 100:F1} cm";
-        _lblButtons.Text = $"L:{(s.LeftTrigger ? "T" : "-")}{(s.LeftGrip ? "G" : "-")}  R:{(s.RightTrigger ? "T" : "-")}{(s.RightGrip ? "G" : "-")}";
-        _lblPeers.Text = _voice.ParticipantCount.ToString();
+        string left = float.IsNaN(s.LeftDist) ? "—" : $"{s.LeftDist * 100:F0}cm";
+        string right = float.IsNaN(s.RightDist) ? "—" : $"{s.RightDist * 100:F0}cm";
+        string keys = $"{(s.LeftTrigger ? "T" : "-")}{(s.LeftGrip ? "G" : "-")}/{(s.RightTrigger ? "T" : "-")}{(s.RightGrip ? "G" : "-")}";
+        _lblTrack.Text = $"追踪 {_lblHmd.Text} · 左 {left} 右 {right} · 键 {keys} · 房间 {_voice.ParticipantCount} 人";
         _lblFrames.Text = string.Format(
             "↑{0} 有声{1} 峰{2:P0} ｜ ↓{3} 有声{4} 丢{5}",
             _voice.FramesSent, _voice.VoiceFramesSent, _voice.TxPeak,

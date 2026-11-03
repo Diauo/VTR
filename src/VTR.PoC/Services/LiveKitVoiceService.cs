@@ -108,6 +108,9 @@ public sealed class LiveKitVoiceService : IAsyncDisposable
         Log?.Invoke($"正在连接 {url} …");
         await room.ConnectAsync(url, token, new RoomOptions { AutoSubscribe = true });
 
+        // 丢掉上一次连接残留在队列里的旧音频，避免重连时先播一段"过去的声音"
+        while (_micQueue.Reader.TryRead(out _)) { }
+
         _source = new AudioSource(AudioService.SampleRate, 1);
         _track = LocalAudioTrack.Create("mic", _source);
         await room.LocalParticipant!.PublishTrackAsync(_track);
@@ -120,6 +123,7 @@ public sealed class LiveKitVoiceService : IAsyncDisposable
     public async Task DisconnectAsync()
     {
         try { _cts?.Cancel(); } catch { }
+        while (_micQueue.Reader.TryRead(out _)) { }
         var room = _room;
         _room = null;
         _source = null;
