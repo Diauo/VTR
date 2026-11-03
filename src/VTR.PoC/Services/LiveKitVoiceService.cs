@@ -35,6 +35,12 @@ public sealed class LiveKitVoiceService : IAsyncDisposable
     public long FramesSent => Interlocked.Read(ref _framesSent);
     private long _framesSent;
 
+    // 诊断：真正带声音的帧有多少（Muted 时推的是静音帧，那条链路照样在跑）
+    private long _framesVoice;
+    public long VoiceFramesSent => Interlocked.Read(ref _framesVoice);
+    private float _txPeak;
+    public float TxPeak => _txPeak;
+
     public event Action<string>? Log;
     public event Action<string, short[]>? RemoteAudio;
     public event Action<string>? RemoteTrackStarted;
@@ -120,7 +126,25 @@ public sealed class LiveKitVoiceService : IAsyncDisposable
     public void PushMicFrame(short[] frame)
     {
         if (_room is null || _source is null) return;
-        var payload = Muted ? new short[frame.Length] : frame;
+
+        short[] payload;
+        if (Muted)
+        {
+            payload = new short[frame.Length];
+        }
+        else
+        {
+            payload = frame;
+            float peak = 0f;
+            for (int i = 0; i < frame.Length; i++)
+            {
+                float a = Math.Abs(frame[i]) / 32768f;
+                if (a > peak) peak = a;
+            }
+            if (peak > 0.005f) Interlocked.Increment(ref _framesVoice);
+            if (peak > _txPeak) _txPeak = peak;
+        }
+
         _micQueue.Writer.TryWrite(payload);
     }
 

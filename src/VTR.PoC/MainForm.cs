@@ -173,6 +173,15 @@ public sealed class MainForm : Form
         var btnRefresh = new Button { Text = "刷新设备", Bounds = new Rectangle(14, 88, 100, 26) };
         btnRefresh.Click += (_, _) => LoadDevices();
         au.Controls.Add(btnRefresh);
+        var btnTone = new Button { Text = "测试扬声器", Bounds = new Rectangle(122, 88, 110, 26) };
+        btnTone.Click += (_, _) =>
+        {
+            if (!_audio.PlayTestTone())
+                Log.Warn("测试音播放失败：播放链路没起来（看上面的扬声器日志）");
+            else
+                Log.Info("已播放 440Hz 测试音 0.8 秒 —— 听不到就是设备/音量问题，不是 VTR 的语音链路");
+        };
+        au.Controls.Add(btnTone);
 
         var pt = Group("空间 PTT", 12, 394, 462, 158);
         left.Controls.Add(pt);
@@ -515,7 +524,10 @@ public sealed class MainForm : Form
         _lblRight.Text = float.IsNaN(s.RightDist) ? "无姿态" : $"{s.RightDist * 100:F1} cm";
         _lblButtons.Text = $"L:{(s.LeftTrigger ? "T" : "-")}{(s.LeftGrip ? "G" : "-")}  R:{(s.RightTrigger ? "T" : "-")}{(s.RightGrip ? "G" : "-")}";
         _lblPeers.Text = _voice.ParticipantCount.ToString();
-        _lblFrames.Text = _voice.FramesSent.ToString("N0");
+        _lblFrames.Text = string.Format(
+            "↑{0} 有声{1} 峰{2:P0} ｜ ↓{3} 有声{4} 丢{5}",
+            _voice.FramesSent, _voice.VoiceFramesSent, _voice.TxPeak,
+            _audio.RxFrames, _audio.RxVoiceFrames, _audio.RxDropped);
         _lblReason.Text = _ptt.IsOn ? "发射中 · " + _ptt.Reason : _ptt.Reason;
         _lamp.Active = _ptt.IsOn;
         _lamp.Level = _micLevel;

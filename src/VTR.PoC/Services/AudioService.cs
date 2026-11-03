@@ -18,7 +18,26 @@ public sealed class AudioService : IDisposable
     private WaveInEvent? _capture;
     private WaveOutEvent? _output;
     private MixingSampleProvider? _mixer;
-    private readonly ConcurrentDictionary<string, BufferedWaveProvider> _remote = new();
+    private readonly ConcurrentDictionary<string, RemoteChannel> _remote = new();
+    private readonly HashSet<string> _known = new();
+    private readonly object _mixGate = new();
+
+    private sealed class RemoteChannel
+    {
+        public required BufferedWaveProvider Buffer;
+        public required ISampleProvider Provider;
+    }
+
+    // 诊断计数：界面上直接看得到，省得每次靠猜
+    private long _rxFrames;
+    private long _rxVoice;
+    private float _rxPeak;
+    private long _rxDropped;
+
+    public long RxFrames => Interlocked.Read(ref _rxFrames);
+    public long RxVoiceFrames => Interlocked.Read(ref _rxVoice);
+    public long RxDropped => Interlocked.Read(ref _rxDropped);
+    public float RxPeak => _rxPeak;
     private readonly List<short> _pending = new(FrameSamples * 4);
     private readonly object _pendingGate = new();
 
@@ -131,6 +150,9 @@ public sealed class AudioService : IDisposable
         wo.Init(_mixer);
         wo.Play();
         _output = wo;
+
+        // 重建 mixer 后把已知的远端流接回来
+        foreach (var id in _known.ToArray()) EnsureRemote(id);
         UI.Log.Info($"扬声器已启动: {Name(WaveOut.DeviceCount, deviceNumber, n => WaveOut.GetCapabilities(n).ProductName)}");
     }
 
@@ -145,13 +167,35 @@ public sealed class AudioService : IDisposable
         }
         _remote.Clear();
         _mixer = null;
+        _rxPeak = 0f;
     }
 
-    /// <summary>为某个远端参与者建立播放缓冲。</summary>
+    /// <summary>
+    /// 为某个远端参与者建立播放缓冲。
+    /// 记住这个 id —— 换输出设备会重建 mixer，重建时必须把它们接回去，
+    /// 否则"换了个扬声器就再也听不到"（TrackSubscribed 不会再触发一次）。
+    /// </summary>
     public void AddRemote(string id)
     {
-        if (_mixer is null) return;
-        _remote.GetOrAdd(id, key =>
+        lock (_mixGate) _known.Add(id);
+        EnsureRemote(id);
+    }
+
+    public void RemoveRemote(string id)
+    {
+        lock (_mixGate) _known.Remove(id);
+        if (_remote.TryRemove(id, out var ch))
+        {
+            try { _mixer?.RemoveMixerInput(ch.Provider); } catch { }
+        }
+    }
+
+    private RemoteChannel? EnsureRemote(string id)
+    {
+        var mixer = _mixer;
+        if (mixer is null) return null;
+
+        return _remote.GetOrAdd(id, key =>
         {
             var buf = new BufferedWaveProvider(new WaveFormat(SampleRate, 16, 1))
             {
@@ -159,27 +203,77 @@ public sealed class AudioService : IDisposable
                 DiscardOnBufferOverflow = true,
                 ReadFully = true,
             };
-            _mixer.AddMixerInput(buf.ToSampleProvider());
+            var prov = buf.ToSampleProvider();
+            lock (_mixGate) mixer.AddMixerInput(prov);
             UI.Log.Info($"开始播放远端音频: {key}");
-            return buf;
+            return new RemoteChannel { Buffer = buf, Provider = prov };
         });
-    }
-
-    public void RemoveRemote(string id)
-    {
-        if (_remote.TryRemove(id, out var buf))
-        {
-            try { _mixer?.RemoveMixerInput(buf.ToSampleProvider()); } catch { }
-        }
     }
 
     public void PushRemote(string id, short[] samples)
     {
         if (samples.Length == 0) return;
-        if (!_remote.TryGetValue(id, out var buf)) return;
+
+        var ch = EnsureRemote(id);
+        if (ch is null)
+        {
+            Interlocked.Increment(ref _rxDropped);
+            return;
+        }
+
         var bytes = new byte[samples.Length * 2];
         Buffer.BlockCopy(samples, 0, bytes, 0, bytes.Length);
-        try { buf.AddSamples(bytes, 0, bytes.Length); } catch { }
+        try { ch.Buffer.AddSamples(bytes, 0, bytes.Length); } catch { }
+
+        float peak = 0f;
+        for (int i = 0; i < samples.Length; i++)
+        {
+            float a = Math.Abs(samples[i]) / 32768f;
+            if (a > peak) peak = a;
+        }
+        Interlocked.Increment(ref _rxFrames);
+        if (peak > 0.005f) Interlocked.Increment(ref _rxVoice);
+        if (peak > _rxPeak) _rxPeak = peak;
+    }
+
+    public void ResetStats()
+    {
+        Interlocked.Exchange(ref _rxFrames, 0);
+        Interlocked.Exchange(ref _rxVoice, 0);
+        Interlocked.Exchange(ref _rxDropped, 0);
+        _rxPeak = 0f;
+    }
+
+    /// <summary>用当前输出链路放一段测试音：确认"设备选对了、音量开了"。</summary>
+    public bool PlayTestTone(int ms = 800)
+    {
+        var mixer = _mixer;
+        if (mixer is null) return false;
+
+        var provider = new BufferedWaveProvider(new WaveFormat(SampleRate, 16, 1))
+        {
+            ReadFully = true,
+            DiscardOnBufferOverflow = true,
+        };
+        int samples = SampleRate * ms / 1000;
+        var bytes = new byte[samples * 2];
+        for (int i = 0; i < samples; i++)
+        {
+            short v = (short)(Math.Sin(2 * Math.PI * 440 * i / SampleRate) * 6000);
+            bytes[i * 2] = (byte)(v & 0xFF);
+            bytes[i * 2 + 1] = (byte)((v >> 8) & 0xFF);
+        }
+        provider.AddSamples(bytes, 0, bytes.Length);
+
+        var sampleProvider = provider.ToSampleProvider();
+        mixer.AddMixerInput(sampleProvider);
+
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(ms + 400);
+            try { mixer.RemoveMixerInput(sampleProvider); } catch { }
+        });
+        return true;
     }
 
     private void OnData(object? sender, WaveInEventArgs e)
