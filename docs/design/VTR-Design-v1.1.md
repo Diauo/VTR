@@ -44,8 +44,8 @@ VTR 是通用、轻量、可独立部署的战术无线电：不预设社团编�
 |---|---|
 | `User` | 用户 ID、显示名、状态（启用/禁用） |
 | `Credential` | 挂在 `user_id` 上：固定 Token 或密码哈希。**同一用户可同时有两种凭证，指向同一身份** |
-| `Channel` | `channelId`（不可变，用作通话 Room 名）、名称、描述、标签、访问类型、软人数上限、**绑定列表 `bindings[]`** |
-| `BroadcastSource` | 广播源：ID、显示名、Room（**一个源一个 Room**）、优先级、发布权限。BGM 类源无 Room |
+| `Channel` | `channelId`（不可变，用作 Room 名）、名称、描述、标签、访问类型、`kind`、优先级、软人数上限、**绑定列表 `bindings[]`（仅 voice 频道有）** |
+
 | `ChannelPermission` | (user, channel) → `listen` / `transmit` / `manage` |
 | `SystemPermission` | (user) → `channel.create` / `broadcast.publish` / `broadcast.emergency` / `bgm.control` / `member.kick` / `member.manage` |
 | `ServerSettings` | 启用的认证方式、软上限默认值、BGM 素材表 |
@@ -122,29 +122,30 @@ Token 只向 VTR 服务端证明身份，**绝不直接当 LiveKit 凭证**。�
 
 ## 5. 媒体拓扑
 
-### 5.1 频道 = 通话 Room + 一份绑定配方（recipe）
+### 5.1 频道 = 一个 Room + 一份绑定配方（recipe）
 
 **频道是唯一的配置单元，玩家只选频道，听什么由频道的绑定决定。**
 
 ```jsonc
-// 广播源（服务器定义，与频道解耦）
-"DIR_ALL":    { "room": "bc-all",    "track": "dir-all",    "priority": 90 },
-"CMD_PLAYER": { "room": "bc-players","track": "cmd-player", "priority": 80 },
-"DIR_NPC":    { "room": "bc-npcs",   "track": "dir-npc",    "priority": 80 },
-"BGM_BATTLE": { "room": null,        "priority": 30 }   // BGM 走数据指令，不占媒体
+// 所有东西都是频道，只有 kind 不同
+"bc-dir-all":    { "kind": "broadcast", "priority": 90 },        // 全体导演广播
+"bc-cmd-player": { "kind": "broadcast", "priority": 80 },        // 玩家指挥部广播
+"bc-dir-npc":    { "kind": "broadcast", "priority": 80 },        // NPC 导演广播
+"bgm-battle":    { "kind": "bgm",       "priority": 30 },        // BGM（数据指令，不占媒体）
 
-// 频道
-"player-alpha": { "talk": "ch-alpha", "bindings": ["DIR_ALL", "CMD_PLAYER", "BGM_BATTLE"] },
-"npc-main":     { "talk": "ch-npc",   "bindings": ["DIR_ALL", "DIR_NPC",    "BGM_AMBIENT"] }
+// 普通频道：绑定它要听的广播
+"player-alpha":  { "kind": "voice", "bindings": ["bc-dir-all", "bc-cmd-player", "bgm-battle"] },
+"npc-main":      { "kind": "voice", "bindings": ["bc-dir-all", "bc-dir-npc",   "bgm-ambient"] }
 ```
 
-玩家切频道 → 服务端返回该频道的**完整配方**（通话 Room + 绑定源 + 各自 token + 配方版本号），
-客户端照着连接、订阅、混音。客户端不持有"该听谁"的判断逻辑。
+玩家切到某个频道 → 服务端返回该频道的**完整配方**（通话 Room + 绑定的广播频道 + 各自 token + 版本号），
+客户端照着连接、混音。客户端不持有"该听谁"的判断逻辑。
 
-**监听别的频道** = 在配方里绑定对方通话 Room（room 级源），不再需要"同时加入多个战术频道"的隐式规则。
+**绑定只能从 `voice` 指向 `broadcast` / `bgm`** —— 这是一张单向二分图，
+广播频道自己 `bindings` 恒为空，所以**结构上不可能出现环或传递**，不需要额外规则去防。
 
-**连接预算：** 通话 Room 1 条 + 每个绑定的语音源 1 条 = 常态 2~4 条，
-与频道数量无关（频道再多也不增加连接，只与绑定源个数有关）。
+**连接预算：** 通话 Room 1 条 + 每个绑定的 `broadcast` 频道 1 条 = 常态 2~4 条，
+与频道总数无关（只与绑定个数有关）。`bgm` 频道不占连接。
 
 ### 5.2 发布策略：有 transmit 才发布，PTT 用 mute
 
@@ -175,19 +176,20 @@ Token 只向 VTR 服务端证明身份，**绝不直接当 LiveKit 凭证**。�
 | 全体导演 | `bc-dir-all` | 主持、导演 | 所有绑定了它的频道 |
 | 玩家指挥 | `bc-cmd-player` | 玩家指挥 | 玩家方频道 |
 | NPC 导演 | `bc-dir-npc` | NPC 导演 | NPC 方频道 |
-| BGM_* | 无 Room | — | 绑定了它的频道收数据指令，本地播放 |
+| BGM（`kind=bgm`） | 无 Room | — | 绑定了它的频道收数据指令，本地播放 |
 
 **四条必须写死的规则，否则实现时会走偏：**
 
-1. **只有 `kind=broadcast` 的频道可以被绑定。** 普通频道不能被别人监听，
-   否则"小队频道被别的队偷听"就成了合法的配置项。
-2. **绑定是单向、一层的授权传递，不传递。** A 绑 B ⇒ A 的人能听到 B；
-   B 再绑 C，A **听不到** C。否则一圈绑定就能让全服串成一片。
+1. **只有 `voice` 频道能绑定，且只能绑 `broadcast` / `bgm`；广播频道不绑定任何东西。**
+   于是绑定关系是一张单向二分图，环和链式传递在结构上就不存在，不需要运行期检查。
+2. **普通频道不能被别人绑定。** 否则"小队频道被别队偷听"会变成合法的配置项。
 3. **"收听"不等于"属于"。** 逻辑上玩家属于他自己的频道，权限按他自己的频道算；
-   传输上客户端必须加入 B 的 Room 才能收到媒体（LiveKit 的要求），但成员列表、
-   权限判断、管理操作仍以他所属频道为准 —— 不要在广播频道的成员表里把他当成成员。
-4. **受众不需要在广播频道上有 `listen` 权限**，这个访问是由"所在频道绑定了它"推导出来的；
-   广播频道自己的 `listen` 权限只用于"以成员身份主动进入"的场景（比如主持人在里面）。
+   传输上客户端必须加入广播频道的 Room 才能收到媒体（LiveKit 的要求），但成员列表、
+   权限判断、管理操作仍以他所属频道为准 —— 不要把听众当成广播频道的成员。
+4. **受众不需要在广播频道上有 `listen` 权限**，这个访问由"所在频道绑定了它"推导；
+   广播频道自己的 `listen` 只用于"以成员身份主动进入"（比如主持人）。
+5. **广播频道内部按普通频道行为处理**：在里面的人彼此听得见。指挥之间要能对话，
+   同时他们的声音又外播给所有绑定的频道 —— 这是预期行为，不做门控。
 
 **"谁能收到"是推论，不是配置项**：你在哪个频道 + 那个频道绑了哪些广播频道 + 你有没有 `listen`。
 没绑定的频道，服务端不签那个 Room 的 token，改客户端也进不去 —— **不需要白名单**。
