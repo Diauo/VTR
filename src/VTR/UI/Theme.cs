@@ -45,6 +45,15 @@ internal static class Theme
     public const string NumFont = "Cascadia Mono";
 
     private static bool _locked;
+    private static readonly Dictionary<float, Font[]> Fonts = new();
+    private static readonly Dictionary<(string, float, FontStyle), Font> LogicalFonts = new();
+    public static Font LogicalFont(Font scaled)
+    {
+        var key = (scaled.FontFamily.Name, scaled.Size / S, scaled.Style);
+        if (!LogicalFonts.TryGetValue(key, out var font))
+            LogicalFonts[key] = font = new Font(key.Item1, key.Item2, key.Item3, GraphicsUnit.Pixel);
+        return font;
+    }
 
     public static void Init(float dpi)
     {
@@ -62,21 +71,29 @@ internal static class Theme
     /// <summary>真正设置缩放并重建字体（不改变锁定状态）。</summary>
     private static void Apply(float s)
     {
-        S = s;
+        if (Body is not null && Math.Abs(S - s) < .001f) return;
+        S = Math.Clamp(s, .5f, 4f);
+        if (Fonts.TryGetValue(S, out var cached))
+        {
+            Body = cached[0]; BodyBold = cached[1]; Small = cached[2]; Tiny = cached[3];
+            Num = cached[4]; NumSmall = cached[5]; H1 = cached[6]; H2 = cached[7]; Brand = cached[8]; Ptt = cached[9];
+            return;
+        }
         Body = F(12.5f);
         BodyBold = F(12.5f, FontStyle.Bold);
         Small = F(11f);
         Tiny = F(10f);
-        Num = new Font(NumFont, 12f, FontStyle.Regular, GraphicsUnit.Point);
-        NumSmall = new Font(NumFont, 9f, FontStyle.Regular, GraphicsUnit.Point);
+        Num = new Font(NumFont, 12f * S, FontStyle.Regular, GraphicsUnit.Pixel);
+        NumSmall = new Font(NumFont, 10f * S, FontStyle.Regular, GraphicsUnit.Pixel);
         H1 = F(30f, FontStyle.Bold);
         H2 = F(15f, FontStyle.Bold);
         Brand = F(15f);
         Ptt = F(16.5f, FontStyle.Bold);
+        Fonts[S] = new[] { Body, BodyBold, Small, Tiny, Num, NumSmall, H1, H2, Brand, Ptt };
     }
 
     private static Font F(float px, FontStyle style = FontStyle.Regular)
-        => new(UiFont, px * 0.75f * S, style, GraphicsUnit.Point);
+        => new(UiFont, px * S, style, GraphicsUnit.Pixel);
 
     public static Color FromHex(string hex)
     {

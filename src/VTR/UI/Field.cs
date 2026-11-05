@@ -2,121 +2,112 @@ using System.Drawing.Drawing2D;
 
 namespace VTR.UI;
 
-/// <summary>圆角输入框：自绘外壳 + 无边框 TextBox（保留 IME 输入中文）。</summary>
-internal sealed class TextField : Control
+// All interactive surfaces share capture, keyboard activation and focus rendering.
+internal abstract class VtrControl : Control
 {
-    private readonly TextBox _tb = new();
-    private bool _focus;
+    protected bool Hovered, Pressed;
+    protected VtrControl()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer |
+                 ControlStyles.AllPaintingInWmPaint | ControlStyles.Selectable, true);
+        BackColor = Theme.Side;
+        TabStop = true;
+    }
+    protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); Hovered = true; Invalidate(); }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); Hovered = false; Invalidate(); }
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button != MouseButtons.Left) return;
+        Focus(); Pressed = true; Capture = true; Invalidate();
+    }
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        bool activate = Pressed && e.Button == MouseButtons.Left && ClientRectangle.Contains(e.Location);
+        Pressed = false; Capture = false; Invalidate();
+        // Control generates Click itself; StandardClick is disabled to keep exactly one activation.
+        base.OnMouseUp(e);
+        if (activate) OnClick(EventArgs.Empty);
+    }
+    protected override void OnMouseCaptureChanged(EventArgs e) { base.OnMouseCaptureChanged(e); Pressed = false; Invalidate(); }
+    protected override bool ProcessDialogKey(Keys keyData)
+    {
+        if (keyData is Keys.Space or Keys.Enter) { OnClick(EventArgs.Empty); return true; }
+        return base.ProcessDialogKey(keyData);
+    }
+    protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+    protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Theme.Init(DeviceDpi);
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        PaintSurface(e.Graphics, new RectangleF(Theme.Fx(1), Theme.Fx(1), Width - Theme.Fx(2), Height - Theme.Fx(2)));
+        if (Focused) Draw.Stroke(e.Graphics, new RectangleF(Theme.Fx(3), Theme.Fx(3), Width - Theme.Fx(6), Height - Theme.Fx(6)), Theme.TextMuted, Theme.Fx(8));
+    }
+    protected abstract void PaintSurface(Graphics g, RectangleF bounds);
+    protected void DisableStandardClick() => SetStyle(ControlStyles.StandardClick | ControlStyles.StandardDoubleClick, false);
+}
 
-    public string Value { get => _tb.Text; set => _tb.Text = value; }
-    public bool Password { get => _tb.UseSystemPasswordChar; set => _tb.UseSystemPasswordChar = value; }
-    public string Placeholder { get; set; } = "";
-
+internal sealed class TextField : VtrControl
+{
+    private readonly TextBox _input = new() { BorderStyle = BorderStyle.None, AutoSize = false };
+    public string Value { get => _input.Text; set => _input.Text = value; }
+    public bool Password { get => _input.UseSystemPasswordChar; set => _input.UseSystemPasswordChar = value; }
+    public string Placeholder { get => _input.PlaceholderText; set => _input.PlaceholderText = value; }
     public TextField()
     {
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
-        BackColor = Theme.Side;
-        _tb.BorderStyle = BorderStyle.None;
-        _tb.BackColor = Theme.PanelAlt;
-        _tb.ForeColor = Theme.Text;
-        _tb.Font = Theme.Body;
-        _tb.AutoSize = false;
-        _tb.GotFocus += (_, _) => { _focus = true; Invalidate(); };
-        _tb.LostFocus += (_, _) => { _focus = false; Invalidate(); };
-        _tb.TextChanged += (_, _) => { if (string.IsNullOrEmpty(_tb.Text)) Invalidate(); };
-        Controls.Add(_tb);
+        TabStop = false;
+        _input.BackColor = Theme.Panel;
+        _input.ForeColor = Theme.Text;
+        _input.GotFocus += (_, _) => Invalidate();
+        _input.LostFocus += (_, _) => Invalidate();
+        Controls.Add(_input);
     }
-
     protected override void OnResize(EventArgs e)
     {
         base.OnResize(e);
-        int h = Theme.Px(20);
-        _tb.SetBounds(Theme.Px(14), (Height - h) / 2, Math.Max(Theme.Px(20), Width - Theme.Px(28)), h);
+        _input.Font = Theme.Body;
+        int h = Math.Max(Theme.Px(22), _input.PreferredHeight);
+        _input.SetBounds(Theme.Px(12), (Height - h) / 2, Math.Max(1, Width - Theme.Px(24)), h);
     }
-
-    protected override void OnPaint(PaintEventArgs e)
+    protected override void PaintSurface(Graphics g, RectangleF r)
     {
-        var g = e.Graphics;
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        var r = new RectangleF(0.5f, 0.5f, Width - 1, Height - 1);
-        Draw.Fill(g, r, Theme.PanelAlt, Theme.Fx(8));
-        Draw.Stroke(g, r, _focus ? Theme.AccentDim : Theme.Stroke, Theme.Fx(8));
-        if (_tb.TextLength == 0 && !string.IsNullOrEmpty(Placeholder))
-            Draw.TextMid(g, Placeholder, Theme.Body, Theme.TextFaint, new RectangleF(Theme.Fx(14), 0, Width - Theme.Fx(28), Height));
+        Draw.Fill(g, r, Theme.Panel, Theme.Fx(8));
+        Draw.Stroke(g, r, _input.Focused ? Theme.TextMuted : Theme.Stroke, Theme.Fx(8));
     }
 }
 
-/// <summary>自绘按钮：主按钮（亮底）与次按钮（描边）两种。</summary>
-internal sealed class FlatButton : Control
+internal sealed class FlatButton : VtrControl
 {
-    private bool _hover, _down;
     public bool Primary { get; set; }
-    public Color? Accent { get; set; }
-
     public FlatButton(string text)
     {
-        Text = text;
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
-        BackColor = Theme.Side;
-        ForeColor = Theme.Text;
-        Font = Theme.BodyBold;
-        Cursor = Cursors.Hand;
+        Text = text; Cursor = Cursors.Hand; DisableStandardClick();
+        AccessibleName = text; AccessibleRole = AccessibleRole.PushButton;
     }
-
-    protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); }
-    protected override void OnMouseLeave(EventArgs e) { _hover = false; _down = false; Invalidate(); }
-    protected override void OnMouseDown(MouseEventArgs e) { _down = true; Invalidate(); }
-    protected override void OnMouseUp(MouseEventArgs e) { _down = false; Invalidate(); OnClick(EventArgs.Empty); }
-
-    protected override void OnPaint(PaintEventArgs e)
+    protected override void PaintSurface(Graphics g, RectangleF r)
     {
-        var g = e.Graphics;
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        var r = new RectangleF(0.5f, 0.5f, Width - 1, Height - 1);
-        var accent = Accent ?? Theme.Accent;
-
-        if (Primary)
-        {
-            var fill = _down ? Theme.Alpha(accent, 200) : _hover ? accent : Theme.Alpha(accent, 235);
-            Draw.Fill(g, r, fill, Theme.Fx(10));
-            Draw.TextMid(g, Text, Font, Theme.Bg, r, StringAlignment.Center);
-        }
-        else
-        {
-            Draw.Fill(g, r, _down ? Theme.PanelAlt : _hover ? Theme.Panel : Color.Transparent, Theme.Fx(10));
-            Draw.Stroke(g, r, _hover ? Theme.Alpha(Theme.Text, 60) : Theme.Stroke, Theme.Fx(10));
-            Draw.TextMid(g, Text, Font, _hover ? Theme.Text : Theme.TextDim, r, StringAlignment.Center);
-        }
+        Draw.Fill(g, r, Primary ? (Pressed ? Theme.TextDim : Theme.Text) : (Hovered ? Theme.PanelAlt : Theme.Panel), Theme.Fx(8));
+        Draw.Stroke(g, r, Theme.Stroke, Theme.Fx(8));
+        Draw.TextMid(g, Text, Theme.BodyBold, !Enabled ? Theme.TextFaint : Primary ? Theme.Bg : Theme.TextDim, r, StringAlignment.Center);
     }
 }
 
-/// <summary>可点击的设置行：左边标题，右边当前值 + 循环切换。</summary>
-internal sealed class OptionRow : Control
+internal sealed class OptionRow : VtrControl
 {
-    private bool _hover;
     public string Label { get; set; } = "";
     public string Value { get; set; } = "";
     public event Action? Clicked;
-
     public OptionRow()
     {
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
-        BackColor = Theme.Side;
-        Height = Theme.Px(46);
-        Cursor = Cursors.Hand;
+        Height = Theme.Px(48); Cursor = Cursors.Hand; DisableStandardClick();
+        Click += (_, _) => Clicked?.Invoke();
     }
-
-    protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); }
-    protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); }
-    protected override void OnMouseUp(MouseEventArgs e) { Clicked?.Invoke(); Invalidate(); }
-
-    protected override void OnPaint(PaintEventArgs e)
+    protected override void PaintSurface(Graphics g, RectangleF r)
     {
-        var g = e.Graphics;
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        if (_hover) Draw.Fill(g, new RectangleF(0, 0, Width, Height), Theme.PanelAlt, Theme.Fx(8));
-        Draw.TextMid(g, Label, Theme.Body, Theme.TextDim, new RectangleF(Theme.Fx(10), 0, Width * 0.5f, Height));
-        Draw.TextMid(g, Value, Theme.Small, _hover ? Theme.Text : Theme.TextMuted,
-            new RectangleF(0, 0, Width - Theme.Fx(12), Height), StringAlignment.Far);
+        if (Hovered) Draw.Fill(g, r, Theme.Panel, Theme.Fx(8));
+        float split = r.Width * .36f;
+        Draw.TextMid(g, Label, Theme.Body, Theme.TextDim, new RectangleF(r.X + Theme.Fx(12), r.Y, split - Theme.Fx(16), r.Height));
+        Draw.TextMid(g, Value + "  ›", Theme.Small, Theme.TextMuted, new RectangleF(r.X + split, r.Y, r.Width - split - Theme.Fx(12), r.Height), StringAlignment.Far);
     }
 }

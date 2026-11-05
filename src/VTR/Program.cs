@@ -20,38 +20,58 @@ internal static class Program
             return;
         }
 
-        // --render <png> <WxH> <scale> [api]：离屏渲染主界面（不依赖桌面分辨率）
-        if (args.Length >= 4 && args[0] == "--render")
+        // One renderer for the live console and diagnostic fixtures. Failures are visible to CI.
+        if (args.Length > 0 && args[0] == "--render")
         {
             try
             {
+                if (args.Length < 4) throw new ArgumentException("Usage: --render <png> <WxH> <scale> [demo|dialog|connect|playlist]");
                 var wh = args[2].Split('x');
-                int W = int.Parse(wh[0]), H = int.Parse(wh[1]);
-                Theme.OverrideScale(float.Parse(args[3]));
-                MainForm.RenderOnly = true;
+                if (wh.Length != 2) throw new ArgumentException("Canvas must be WxH");
+                int width = int.Parse(wh[0]), height = int.Parse(wh[1]);
+                float scale = float.Parse(args[3], System.Globalization.CultureInfo.InvariantCulture);
+                if (width <= 0 || height <= 0 || width > 8192 || height > 8192 || !float.IsFinite(scale) || scale < .5f || scale > 4)
+                    throw new ArgumentException("Invalid canvas or scale");
+                Theme.OverrideScale(scale); MainForm.RenderOnly = true;
+                string fixture = args.Length > 4 ? args[4] : "";
                 using var form = new MainForm();
-                if (args.Length >= 5 && args[4] == "dialog")
+                using var audio = new AudioService();
+                using var vr = new VrInputService();
+                using var bgm = new BgmService();
+                var cfg = VTR.Config.AppConfig.Load();
+                if (fixture == "playlist")
                 {
-                    using var audio = new AudioService();
-                    using var vr = new VrInputService();
-                    var cfg = VTR.Config.AppConfig.Load();
-                    using var dlg = new SettingsDialog(cfg, audio, new PttController(), vr, new BgmService());
-                    using var db = new Bitmap(dlg.Width, dlg.Height);
-                    dlg.DrawToBitmap(db, new Rectangle(0, 0, dlg.Width, dlg.Height));
-                    db.Save(args[1], System.Drawing.Imaging.ImageFormat.Png);
-                    Console.WriteLine("DIALOG_OK " + args[1] + " " + dlg.Width + "x" + dlg.Height);
-                    form.Dispose();
-                    return;
+                    bgm.ChannelId = "preview";
+                    bgm.Assets.AddRange(Enumerable.Range(1, 10).Select(i => new BgmAsset("preview" + i, $"广播音频 {i:00}.mp3", "preview" + i, 5500000)));
+                    bgm.PlaybackOverride(new BgmPlayback("preview1", DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 134, 0, false, "导演"));
                 }
-                if (args.Length >= 5 && args[4] == "demo") form.DemoPopulate();
-                else if (args.Length >= 5) form.AutoConnectAsync(args[4]).GetAwaiter().GetResult();
-                using var bmp = new Bitmap(W, H);
-                using (var g = Graphics.FromImage(bmp)) form.PaintCore(g, new Size(W, H));
-                bmp.Save(args[1], System.Drawing.Imaging.ImageFormat.Png);
-                Console.Out.Flush();
-                Console.WriteLine($"RENDER_OK {args[1]} {W}x{H} S={Theme.S:0.00} font={Theme.Body.Height}");
+                Form? dialog = fixture switch
+                {
+                    "dialog" => new SettingsDialog(cfg, audio, new PttController(), vr, bgm),
+                    "connect" => new ConnectDialog(cfg),
+                    "playlist" => new BgmForm(bgm, new() { ("preview", "全体广播") }),
+                    _ => null
+                };
+                using (dialog)
+                {
+                    if (dialog != null)
+                    {
+                        using var bitmap = new Bitmap(dialog.Width, dialog.Height);
+                        dialog.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
+                        bitmap.Save(args[1], System.Drawing.Imaging.ImageFormat.Png);
+                    }
+                    else
+                    {
+                        if (fixture.StartsWith("demo")) form.DemoPopulate(fixture);
+                        else if (fixture.Length > 0) throw new ArgumentException("Unknown render fixture: " + fixture);
+                        using var bitmap = new Bitmap(width, height);
+                        using (var g = Graphics.FromImage(bitmap)) form.PaintCore(g, bitmap.Size);
+                        bitmap.Save(args[1], System.Drawing.Imaging.ImageFormat.Png);
+                    }
+                }
+                Console.WriteLine($"RENDER_OK {args[1]} {width}x{height} S={scale:0.00} fixture={fixture}");
             }
-            catch (Exception ex) { Console.WriteLine("RENDER_FAIL " + ex); }
+            catch (Exception ex) { Console.Error.WriteLine("RENDER_FAIL " + ex); Environment.ExitCode = 1; }
             return;
         }
 
