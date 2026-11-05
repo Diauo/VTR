@@ -23,7 +23,10 @@ public sealed class RoomVoice : IAsyncDisposable
     }
 
     private readonly Dictionary<string, Entry> _rooms = new();
+    private readonly Dictionary<string, CancellationTokenSource> _retry = new();
     private readonly object _gate = new();
+    private Dictionary<string, (string ChannelId, string Name, int Priority, string Token, bool CanPublish)> _specs = new();
+    private string _url = "";
 
     public event Action<string, short[]>? RemoteAudio;     // key, pcm
     public event Action<string, string>? RemoteStarted;    // key, display
@@ -53,6 +56,8 @@ public sealed class RoomVoice : IAsyncDisposable
     {
         _identity = identity;
         var wanted = specs.ToDictionary(s => s.ChannelId, s => s);
+        _url = url;
+        lock (_gate) _specs = wanted;
 
         // 1) 移除配方里没有的房间
         List<Entry> toRemove;
@@ -84,7 +89,11 @@ public sealed class RoomVoice : IAsyncDisposable
             room.ParticipantDisconnected += (_, _) => { e.Subscriptions = Math.Max(0, e.Subscriptions); Changed?.Invoke(); };
             room.Disconnected += (_, _) =>
             {
-                Log?.Invoke($"[{e.Name}] 连接断开");
+                Log?.Invoke($"[{e.Name}] 连接断开，准备重连");
+                e.Room = null;
+                e.Track = null;
+                e.Source = null;
+                ScheduleRetry(e.ChannelId);
                 Changed?.Invoke();
             };
 
@@ -92,8 +101,10 @@ public sealed class RoomVoice : IAsyncDisposable
             var done = await Task.WhenAny(connect, Task.Delay(ConnectTimeoutMs));
             if (done != connect)
             {
-                Log?.Invoke($"[{e.Name}] 连接超时（{ConnectTimeoutMs} ms），稍后重试");
+                Log?.Invoke($"[{e.Name}] 连接超时（{ConnectTimeoutMs} ms），进入重连");
                 try { room.Disconnect(); } catch { }
+                ScheduleRetry(e.ChannelId);
+                Changed?.Invoke();
                 return;
             }
             await connect;
@@ -116,6 +127,7 @@ public sealed class RoomVoice : IAsyncDisposable
         {
             Log?.Invoke($"[{e.Name}] 连接失败：{ex.Message}");
             try { room.Disconnect(); } catch { }
+            ScheduleRetry(e.ChannelId);
         }
         Changed?.Invoke();
     }
@@ -149,9 +161,52 @@ public sealed class RoomVoice : IAsyncDisposable
         Changed?.Invoke();
     }
 
+    /// <summary>单房失败后的指数退避重连（1/2/4/8/15 s），不影响其他频道。</summary>
+    private void ScheduleRetry(string channelId)
+    {
+        CancellationTokenSource cts;
+        lock (_gate)
+        {
+            if (_retry.ContainsKey(channelId)) return;
+            cts = new CancellationTokenSource();
+            _retry[channelId] = cts;
+        }
+        _ = Task.Run(async () =>
+        {
+            var delays = new[] { 1000, 2000, 4000, 8000, 15000 };
+            try
+            {
+                for (int i = 0; i < delays.Length && !cts.IsCancellationRequested; i++)
+                {
+                    await Task.Delay(delays[i], cts.Token);
+                    (string ChannelId, string Name, int Priority, string Token, bool CanPublish) spec;
+                    Entry? entry;
+                    lock (_gate)
+                    {
+                        if (!_specs.TryGetValue(channelId, out spec)) return;
+                        if (!_rooms.TryGetValue(channelId, out entry)) return;
+                        if (entry.Room is not null) return;
+                    }
+                    Log?.Invoke($"[{spec.Name}] 重连第 {i + 1} 次…");
+                    await ConnectAsync(entry!, _url, spec.Token);
+                    if (entry!.Room is not null) return;
+                }
+            }
+            catch (OperationCanceledException) { }
+            finally
+            {
+                lock (_gate) _retry.Remove(channelId);
+            }
+        });
+    }
+
     private async Task RemoveAsync(Entry e)
     {
-        lock (_gate) _rooms.Remove(e.ChannelId);
+        lock (_gate)
+        {
+            if (_retry.TryGetValue(e.ChannelId, out var cts)) { cts.Cancel(); _retry.Remove(e.ChannelId); }
+            _rooms.Remove(e.ChannelId);
+        }
         foreach (var v in new[] { e.ChannelId })
             RemoteEnded?.Invoke(v + "|*");
         try { if (e.Room is not null) await e.Room.DisconnectAsync(); } catch { }
