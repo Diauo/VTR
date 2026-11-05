@@ -20,6 +20,31 @@ internal static class Program
             return;
         }
 
+        // --shot <png>：截一张主窗口图（用于远程核对 UI）
+        if (args.Length >= 2 && args[0] == "--shot")
+        {
+            var f = new MainForm();
+            if (args.Length >= 3) _ = f.AutoConnectAsync(args[2]);
+            var t = new System.Windows.Forms.Timer { Interval = args.Length >= 3 ? 4200 : 1200 };
+            t.Tick += (_, _) =>
+            {
+                t.Stop();
+                try
+                {
+                    using var bmp = new Bitmap(f.Width, f.Height);
+                    f.DrawToBitmap(bmp, new Rectangle(0, 0, f.Width, f.Height));
+                    bmp.Save(args[1], System.Drawing.Imaging.ImageFormat.Png);
+                    Console.WriteLine("SHOT_OK " + args[1]);
+                }
+                catch (Exception ex) { Console.WriteLine("SHOT_FAIL " + ex.Message); }
+                f.Close();
+                Application.Exit();
+            };
+            f.Shown += (_, _) => t.Start();
+            Application.Run(f);
+            return;
+        }
+
         Application.Run(new MainForm());
     }
 }

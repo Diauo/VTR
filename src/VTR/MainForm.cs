@@ -1,13 +1,18 @@
 using System.Diagnostics;
+using System.Drawing.Drawing2D;
 using VTR.Config;
 using VTR.Services;
 using VTR.UI;
 
 namespace VTR;
 
-/// <summary>VTR 1.0 主窗口：认证 → 选频道 → 配方 → 多 Room 语音 → PTT。</summary>
+/// <summary>
+/// VTR 1.0 主窗口（方案 A · 极简控制台）。
+/// 全部自绘：左侧频道栏 + 中间频道上下文 + 底部 PTT 坞 + 右侧事件抽屉。
+/// </summary>
 public sealed class MainForm : Form
 {
+    // ---------------- 服务 ----------------
     private readonly AppConfig _cfg = AppConfig.Load();
     private readonly ControlClient _ctl = new();
     private readonly RoomVoice _voice = new();
@@ -16,307 +21,64 @@ public sealed class MainForm : Form
     private readonly PttController _ptt = new();
     private readonly BgmService _bgm = new();
 
-    private readonly System.Windows.Forms.Timer _ui = new() { Interval = 100 };
-
-    // ---- 控件 ----
-    private readonly TextBox _txtServer = new();
-    private readonly ComboBox _cbMode = new();
-    private readonly TextBox _txtCallsign = new();
-    private readonly TextBox _txtCred = new();
-    private readonly Button _btnConnect = new();
-    private readonly Button _btnDisconnect = new();
-    private readonly Label _lblState = new();
-
-    private readonly ListBox _lstChannels = new();
-    private readonly Button _btnJoinChannel = new();
-    private readonly Button _btnRefresh = new();
-    private readonly Button _btnBgm = new();
-    private readonly Label _lblChannelHint = new();
-
-    private readonly ComboBox _cbInput = new();
-    private readonly ComboBox _cbOutput = new();
-    private readonly Button _btnTest = new();
-    private readonly Label _lblTest = new();
-
-    private readonly ComboBox _cbPttMode = new();
-    private readonly NumericUpDown _numOn = new();
-    private readonly NumericUpDown _numOff = new();
-    private readonly Label _lblVr = new();
-
-    private readonly Label _lblCurrent = new();
-    private readonly Label _lblRooms = new();
-    private readonly Label _lblStats = new();
-    private readonly Label _lblPtt = new();
-    private readonly ListBox _lstMembers = new();
-    private readonly TextBox _txtLog = new();
-
+    private readonly System.Windows.Forms.Timer _tick = new() { Interval = 60 };
     private readonly Dictionary<string, DateTime> _lastAudio = new();
-    private readonly ContextMenuStrip _memberMenu = new();
+    private readonly List<string> _events = new();
     private List<ControlClient.Member> _members = new();
-    private DateTime _nextMembersPoll = DateTime.MinValue;
-    private ControlClient.Member? _menuTarget;
-    private string? _currentChannelId;
-    private bool _busy;
+
+    // ---------------- 状态 ----------------
+    private string? _channelId;
+    private string _channelName = "";
+    private int _channelNo;
+    private List<BindingTarget> _bindings = new();
+    private string _state = "未连接";
+    private Color _stateColor = Theme.TextFaint;
+    private bool _connecting;
+    private bool _drawerOpen;
+    private bool _pttDown;
+    private DateTime _txSince = DateTime.MinValue;
+    private float _micLevel;
+    private float _micPeak = 0.5f;
+    private DateTime _lastMembersPoll = DateTime.MinValue;
+    private DateTime _lastBgmPoll = DateTime.MinValue;
+    private string _toast = "";
+    private DateTime _toastUntil = DateTime.MinValue;
+
+    // ---------------- 布局缓存（供命中测试）----------------
+    private RectangleF _pttRect, _drawerBtn, _connectBtn, _settingsBtn, _bgmBtn;
+    private readonly List<(RectangleF Rect, ChannelInfo Ch)> _rows = new();
+    private readonly List<(RectangleF Rect, ControlClient.Member M)> _chips = new();
+    private string _hover = "";
+    private float _anim;
 
     public MainForm()
     {
-        Text = "VTR 虚拟战术无线电 1.0";
-        ClientSize = new Size(1120, 760);
-        MinimumSize = new Size(1000, 700);
+        Text = "VTR 虚拟战术无线电";
+        FormBorderStyle = FormBorderStyle.None;
         BackColor = Theme.Bg;
-        ForeColor = Theme.Text;
-        Font = Theme.Body;
+        ClientSize = new Size(1120, 760);
+        MinimumSize = new Size(940, 640);
         DoubleBuffered = true;
-        BuildUi();
-        WireServices();
-        LoadConfigToUi();
-        _ui.Start();
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        StartPosition = FormStartPosition.CenterScreen;
+        Theme.Init(DeviceDpi);
+
+        Wire();
+        _tick.Start();
     }
 
-    // ------------------------------------------------------------ UI
-    private void BuildUi()
+    protected override void OnHandleCreated(EventArgs e)
     {
-        var header = new Panel { Dock = DockStyle.Top, Height = 62, BackColor = Theme.Panel };
-        header.Paint += (_, e) =>
-        {
-            using var b = new SolidBrush(Theme.Text);
-            e.Graphics.DrawString("VTR 虚拟战术无线电", Theme.Title, b, 18, 12);
-            using var dim = new SolidBrush(Theme.TextDim);
-            e.Graphics.DrawString("1.0", Theme.Mono, dim, 214, 21);
-        };
-        Controls.Add(header);
-
-        _lblState.SetBounds(header.Width - 420, 18, 400, 26);
-        _lblState.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-        _lblState.TextAlign = ContentAlignment.MiddleRight;
-        _lblState.ForeColor = Theme.TextDim;
-        header.Controls.Add(_lblState);
-
-        var left = new Panel { Dock = DockStyle.Left, Width = 440, AutoScroll = true, Padding = new Padding(14) };
-        Controls.Add(left);
-
-        // ---- 服务器 ----
-        var pConn = Section(left, "服务器与身份", 14, 14, 412, 208);
-        AddLabel(pConn, "控制服务地址", 12, 26);
-        _txtServer.SetBounds(12, 46, 388, 24);
-        pConn.Controls.Add(_txtServer);
-
-        AddLabel(pConn, "认证方式", 12, 78);
-        _cbMode.SetBounds(12, 98, 150, 24);
-        _cbMode.DropDownStyle = ComboBoxStyle.DropDownList;
-        _cbMode.Items.AddRange(new object[] { "匿名（呼号即用）", "固定 Token", "账号密码" });
-        _cbMode.SelectedIndex = 0;
-        pConn.Controls.Add(_cbMode);
-
-        AddLabel(pConn, "呼号", 176, 78);
-        _txtCallsign.SetBounds(176, 98, 224, 24);
-        pConn.Controls.Add(_txtCallsign);
-
-        AddLabel(pConn, "Token / 账号:密码", 12, 128);
-        _txtCred.SetBounds(12, 148, 388, 24);
-        pConn.Controls.Add(_txtCred);
-
-        _btnConnect.Text = "连接";
-        _btnConnect.SetBounds(12, 178, 96, 26);
-        pConn.Controls.Add(_btnConnect);
-        _btnDisconnect.Text = "断开";
-        _btnDisconnect.SetBounds(116, 178, 96, 26);
-        _btnDisconnect.Enabled = false;
-        pConn.Controls.Add(_btnDisconnect);
-
-        // ---- 频道 ----
-        var pCh = Section(left, "频道", 14, 236, 412, 250);
-        _lstChannels.SetBounds(12, 26, 388, 150);
-        _lstChannels.IntegralHeight = false;
-        pCh.Controls.Add(_lstChannels);
-
-        _btnJoinChannel.Text = "加入 / 切换到此频道";
-        _btnJoinChannel.SetBounds(12, 184, 200, 26);
-        pCh.Controls.Add(_btnJoinChannel);
-        _btnRefresh.Text = "刷新";
-        _btnRefresh.SetBounds(220, 184, 80, 26);
-        pCh.Controls.Add(_btnRefresh);
-        _btnBgm.Text = "播放列表";
-        _btnBgm.SetBounds(308, 184, 92, 26);
-        pCh.Controls.Add(_btnBgm);
-        _lblChannelHint.SetBounds(12, 214, 388, 20);
-        _lblChannelHint.ForeColor = Theme.TextDim;
-        pCh.Controls.Add(_lblChannelHint);
-
-        // ---- 音频 ----
-        var pAudio = Section(left, "音频", 14, 500, 412, 150);
-        AddLabel(pAudio, "麦克风", 12, 26);
-        _cbInput.SetBounds(12, 46, 388, 24);
-        _cbInput.DropDownStyle = ComboBoxStyle.DropDownList;
-        pAudio.Controls.Add(_cbInput);
-
-        AddLabel(pAudio, "输出", 12, 78);
-        _cbOutput.SetBounds(12, 98, 280, 24);
-        _cbOutput.DropDownStyle = ComboBoxStyle.DropDownList;
-        pAudio.Controls.Add(_cbOutput);
-        _btnTest.Text = "测试";
-        _btnTest.SetBounds(300, 98, 100, 24);
-        pAudio.Controls.Add(_btnTest);
-        _lblTest.SetBounds(12, 124, 388, 18);
-        _lblTest.ForeColor = Theme.TextDim;
-        pAudio.Controls.Add(_lblTest);
-
-        // ---- PTT ----
-        var pPtt = Section(left, "PTT", 14, 664, 412, 156);
-        AddLabel(pPtt, "触发方式", 12, 26);
-        _cbPttMode.SetBounds(12, 46, 180, 24);
-        _cbPttMode.DropDownStyle = ComboBoxStyle.DropDownList;
-        _cbPttMode.Items.AddRange(new object[] { "靠近头显", "靠近+按住扳机", "按住扳机", "按住握持" });
-        pPtt.Controls.Add(_cbPttMode);
-
-        AddLabel(pPtt, "进入(cm)", 208, 26);
-        _numOn.SetBounds(208, 46, 70, 24); _numOn.Minimum = 5; _numOn.Maximum = 100; _numOn.Value = 20;
-        pPtt.Controls.Add(_numOn);
-        AddLabel(pPtt, "退出(cm)", 292, 26);
-        _numOff.SetBounds(292, 46, 70, 24); _numOff.Minimum = 5; _numOff.Maximum = 150; _numOff.Value = 28;
-        pPtt.Controls.Add(_numOff);
-
-        _lblVr.SetBounds(12, 80, 388, 60);
-        _lblVr.ForeColor = Theme.TextDim;
-        pPtt.Controls.Add(_lblVr);
-
-        // ---- 右侧 ----
-        var right = new Panel { Dock = DockStyle.Fill, Padding = new Padding(0, 14, 14, 14) };
-        Controls.Add(right);
-
-        var card = new Panel { Dock = DockStyle.Top, Height = 96, BackColor = Theme.Panel };
-        right.Controls.Add(card);
-        _lblCurrent.SetBounds(16, 14, 620, 26);
-        _lblCurrent.Font = new Font("Segoe UI", 12f, FontStyle.Bold);
-        card.Controls.Add(_lblCurrent);
-        _lblRooms.SetBounds(16, 44, 620, 20);
-        _lblRooms.ForeColor = Theme.TextDim;
-        card.Controls.Add(_lblRooms);
-        _lblStats.SetBounds(16, 66, 620, 20);
-        _lblStats.ForeColor = Theme.TextDim;
-        card.Controls.Add(_lblStats);
-        _lblPtt.SetBounds(650, 14, 200, 40);
-        _lblPtt.Font = new Font("Segoe UI", 18f, FontStyle.Bold);
-        _lblPtt.TextAlign = ContentAlignment.MiddleRight;
-        _lblPtt.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-        card.Controls.Add(_lblPtt);
-
-        var mid = new Panel { Dock = DockStyle.Top, Height = 210, BackColor = Theme.Panel, Padding = new Padding(12) };
-        right.Controls.Add(mid);
-        var lblMembers = new Label { Text = "在线成员", Dock = DockStyle.Top, Height = 22, ForeColor = Theme.TextDim };
-        mid.Controls.Add(lblMembers);
-        _lstMembers.Dock = DockStyle.Fill;
-        _lstMembers.IntegralHeight = false;
-        mid.Controls.Add(_lstMembers);
-        BuildMemberMenu();
-
-        var logHost = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Panel, Padding = new Padding(12) };
-        right.Controls.Add(logHost);
-        _txtLog.Dock = DockStyle.Fill;
-        _txtLog.Multiline = true;
-        _txtLog.ReadOnly = true;
-        _txtLog.ScrollBars = ScrollBars.Vertical;
-        _txtLog.BackColor = Theme.PanelAlt;
-        _txtLog.ForeColor = Theme.TextDim;
-        _txtLog.Font = Theme.MonoSmall;
-        logHost.Controls.Add(_txtLog);
-
-        foreach (Control c in AllControls(this)) Theme.Darken(c);
-        _txtLog.BackColor = Theme.PanelAlt;
+        base.OnHandleCreated(e);
+        Theme.Init(DeviceDpi);
     }
 
-    private void BuildMemberMenu()
-    {
-        var mute = new ToolStripMenuItem("禁言（当前频道）");
-        mute.Click += async (_, _) => await MemberOpAsync("mute");
-        var unmute = new ToolStripMenuItem("解除禁言");
-        unmute.Click += async (_, _) => await MemberOpAsync("unmute");
-        var move = new ToolStripMenuItem("移到我的频道");
-        move.Click += async (_, _) => await MemberOpAsync("move");
-        var kick = new ToolStripMenuItem("踢出（24 小时）");
-        kick.Click += async (_, _) => await MemberOpAsync("kick");
-        _memberMenu.Items.AddRange(new ToolStripItem[] { mute, unmute, new ToolStripSeparator(), move, kick });
-        _lstMembers.ContextMenuStrip = _memberMenu;
-        _lstMembers.MouseDown += (_, e) =>
-        {
-            if (e.Button != MouseButtons.Right) return;
-            int i = _lstMembers.IndexFromPoint(e.Location);
-            if (i < 0) { _menuTarget = null; return; }
-            _lstMembers.SelectedIndex = i;
-            _menuTarget = (_lstMembers.Items[i] as MemberRow)?.Member;
-        };
-    }
-
-    private async Task MemberOpAsync(string op)
-    {
-        var target = _menuTarget;
-        if (target is null) return;
-        try
-        {
-            switch (op)
-            {
-                case "mute":
-                    await _ctl.MuteAsync(target.Identity, target.ChannelId, true);
-                    Log($"已禁言 {target.Name}（{target.ChannelName}）");
-                    break;
-                case "unmute":
-                    await _ctl.MuteAsync(target.Identity, target.ChannelId, false);
-                    Log($"已解除 {target.Name} 的禁言");
-                    break;
-                case "move":
-                    if (_currentChannelId is null) { Log("先加入一个频道"); return; }
-                    await _ctl.MoveAsync(target.Identity, _currentChannelId);
-                    Log($"已把 {target.Name} 移出频道，他需要重新选频道");
-                    break;
-                case "kick":
-                    if (MessageBox.Show(this, $"确认把 {target.Name} 踢出并封禁 24 小时？", "踢出",
-                            MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
-                    await _ctl.KickAsync(target.Identity, 24, "管理员操作");
-                    Log($"已踢出 {target.Name}");
-                    break;
-            }
-        }
-        catch (Exception ex) { Log($"{op} 失败：{ex.Message}"); }
-    }
-
-    private sealed record MemberRow(ControlClient.Member Member, string Text)
-    {
-        public override string ToString() => Text;
-    }
-
-    private static IEnumerable<Control> AllControls(Control root)
-    {
-        foreach (Control c in root.Controls)
-        {
-            yield return c;
-            foreach (var d in AllControls(c)) yield return d;
-        }
-    }
-
-    private static Panel Section(Control parent, string title, int x, int y, int w, int h)
-    {
-        var p = new Panel { Left = x, Top = y, Width = w, Height = h, BackColor = Theme.Panel };
-        p.Paint += (_, e) =>
-        {
-            using var b = new SolidBrush(Theme.TextDim);
-            e.Graphics.DrawString(title, Theme.MonoSmall, b, 12, 6);
-        };
-        parent.Controls.Add(p);
-        return p;
-    }
-
-    private static void AddLabel(Control parent, string text, int x, int y)
-    {
-        var l = new Label { Text = text, Left = x, Top = y, AutoSize = true, ForeColor = Theme.TextDim };
-        parent.Controls.Add(l);
-    }
-
-    // ------------------------------------------------------------ 装配
-    private void WireServices()
+    // ================================================================ 服务装配
+    private void Wire()
     {
         _ctl.BaseUrl = _cfg.ServerApi;
 
-        _voice.Log += m => Ui(() => Log(m));
+        _voice.Log += m => Ui(() => { Push(m); Invalidate(); });
         _voice.RemoteAudio += (key, pcm) =>
         {
             _audio.TouchRemote(key);
@@ -324,338 +86,655 @@ public sealed class MainForm : Form
             _lastAudio[key] = DateTime.UtcNow;
         };
         _voice.RemoteStarted += (key, _) => _audio.TouchRemote(key);
-        _voice.RemoteEnded += key => _audio.RemoveRemote(key);
-        _voice.Changed += () => Ui(RefreshMembers);
+        _voice.RemoteEnded += key => { _audio.RemoveRemote(key); _lastAudio.Remove(key); };
+        _voice.Changed += () => Ui(Invalidate);
 
-        _audio.FrameReady += frame => _voice.PushMicFrame(frame);
-        _ptt.Changed += on =>
+        _audio.FrameReady += f => _voice.PushMicFrame(f);
+        _audio.MicLevel += lv => _micLevel = lv;
+
+        _ptt.Changed += on => Ui(() =>
         {
             _voice.SetTalking(on);
             _bgm.SetDucked(on);
-            Ui(() =>
-            {
-                _lblPtt.Text = on ? "发射" : "待机";
-                _lblPtt.ForeColor = on ? Theme.PttOn : Theme.TextDim;
-            });
-        };
+            if (on) _txSince = DateTime.UtcNow;
+            Invalidate();
+        });
 
         _vr.Updated += s => _ptt.Update(s);
 
-        _btnConnect.Click += async (_, _) => await ConnectAsync();
-        _btnDisconnect.Click += async (_, _) => await DisconnectAsync();
-        _btnJoinChannel.Click += async (_, _) => await JoinSelectedChannelAsync();
-        _btnRefresh.Click += async (_, _) => await RefreshChannelsAsync();
-        _btnTest.Click += async (_, _) => await TestAudioAsync();
-        _btnBgm.Click += (_, _) => OpenBgm();
-        _cbInput.SelectedIndexChanged += (_, _) => SwitchInput();
-        _cbOutput.SelectedIndexChanged += (_, _) => SwitchOutput();
-        _cbPttMode.SelectedIndexChanged += (_, _) =>
-        {
-            _ptt.TriggerMode = (PttTrigger)_cbPttMode.SelectedIndex;
-            _cfg.PttMode = _cbPttMode.SelectedIndex;
-            _cfg.Save();
-        };
-        _numOn.ValueChanged += (_, _) =>
-        {
-            _ptt.OnThresholdM = (double)_numOn.Value / 100;
-            _cfg.OnM = (double)_numOn.Value / 100; _cfg.Save();
-        };
-        _numOff.ValueChanged += (_, _) =>
-        {
-            _ptt.OffThresholdM = (double)_numOff.Value / 100;
-            _cfg.OffM = (double)_numOff.Value / 100; _cfg.Save();
-        };
+        _bgm.Changed += () => Ui(Invalidate);
+        _bgm.Log += m => Ui(() => Push("BGM " + m));
 
-        _ui.Tick += (_, _) => Tick();
         _audio.StartPlayback();
         _vr.Start();
     }
 
-    private void LoadConfigToUi()
+    private void Ui(Action a)
     {
-        _txtServer.Text = _cfg.ServerApi;
-        _txtCallsign.Text = string.IsNullOrWhiteSpace(_cfg.Callsign) ? NewCallsign() : _cfg.Callsign;
-        _cbMode.SelectedIndex = Math.Clamp(_cfg.AuthMode, 0, 2);
-        _txtCred.Text = _cfg.AuthSecret;
-        _cbPttMode.SelectedIndex = Math.Clamp(_cfg.PttMode, 0, 3);
-        _ptt.TriggerMode = (PttTrigger)_cbPttMode.SelectedIndex;
-        _numOn.Value = (decimal)(_cfg.OnM * 100);
-        _numOff.Value = (decimal)(_cfg.OffM * 100);
-        _ptt.OnThresholdM = _cfg.OnM;
-        _ptt.OffThresholdM = _cfg.OffM;
-
-        _cbInput.Items.Clear();
-        _cbInput.Items.Add("系统默认");
-        foreach (var d in AudioService.InputDevices()) _cbInput.Items.Add(d);
-        _cbInput.SelectedIndex = 0;
-        _cbOutput.Items.Clear();
-        _cbOutput.Items.Add("系统默认");
-        foreach (var d in AudioService.OutputDevices()) _cbOutput.Items.Add(d);
-        _cbOutput.SelectedIndex = 0;
-
-        Log("VTR 1.0 启动。呼号：" + _txtCallsign.Text);
+        if (IsDisposed) return;
+        if (InvokeRequired) { try { BeginInvoke(a); } catch { } } else a();
     }
 
-    private static string NewCallsign()
+    private void Push(string line)
     {
-        const string alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-        var rnd = Random.Shared;
-        return "VTR-" + new string(Enumerable.Range(0, 4).Select(_ => alphabet[rnd.Next(alphabet.Length)]).ToArray());
+        _events.Add($"{DateTime.Now:HH:mm:ss}|{line}");
+        if (_events.Count > 200) _events.RemoveRange(0, 100);
     }
 
-    // ------------------------------------------------------------ 连接
+    private void Toast(string s)
+    {
+        _toast = s; _toastUntil = DateTime.UtcNow.AddSeconds(2.4); Invalidate();
+    }
+
+    // ================================================================ 连接
     private async Task ConnectAsync()
     {
-        if (_busy) return;
-        _busy = true;
-        _btnConnect.Enabled = false;
+        if (_connecting) return;
+        using var dlg = new ConnectDialog(_cfg);
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+
+        _connecting = true;
+        _state = "连接中…"; _stateColor = Theme.Warn; Invalidate();
         try
         {
-            _cfg.ServerApi = _txtServer.Text.Trim();
-            _cfg.Callsign = _txtCallsign.Text.Trim();
-            _cfg.AuthMode = _cbMode.SelectedIndex;
-            _cfg.AuthSecret = _txtCred.Text;
-            _cfg.Save();
-            _ctl.BaseUrl = _cfg.ServerApi;
+            _cfg.ServerApi = dlg.Server; _cfg.Callsign = dlg.Callsign;
+            _cfg.AuthMode = dlg.AuthMode; _cfg.AuthSecret = dlg.Secret; _cfg.Save();
+            _ctl.BaseUrl = dlg.Server;
 
-            SetState("连接中…", Theme.Warn);
-            var mode = _cbMode.SelectedIndex;
-            JoinResult r;
-            if (mode == 0)
-                r = await _ctl.JoinAnonAsync(_cfg.Callsign);
-            else if (mode == 1)
-                r = await _ctl.JoinTokenAsync(_txtCred.Text.Trim(), _cfg.Callsign);
-            else
+            var r = dlg.AuthMode switch
             {
-                var parts = _txtCred.Text.Split(':', 2);
-                if (parts.Length != 2) throw new ControlClient.ApiException("账号密码请写成 用户名:密码");
-                r = await _ctl.JoinAccountAsync(parts[0], parts[1], _cfg.Callsign);
-            }
-
-            _txtCallsign.Text = r.Callsign;
-            _voice.SetTalking(false);
-            ApplyChannels(r.Channels);
-            _btnDisconnect.Enabled = true;
-            SetState($"已连接 · {r.Callsign}", Theme.Ok);
-            Log($"已加入服务器，身份 {r.Identity}，可见频道 {r.Channels.Count} 个");
-            if (r.Channels.Count > 0) await JoinChannelAsync(r.Channels[0].Id);
+                1 => await _ctl.JoinTokenAsync(dlg.Secret, dlg.Callsign),
+                2 => await _ctl.JoinAccountAsync(dlg.User, dlg.Password, dlg.Callsign),
+                _ => await _ctl.JoinAnonAsync(dlg.Callsign)
+            };
+            _state = "已连接"; _stateColor = Theme.Accent;
+            Push($"已加入服务器 · {r.Callsign}");
+            if (r.Channels.Count > 0) await JoinChannelAsync(r.Channels[0]);
         }
         catch (Exception ex)
         {
-            SetState("连接失败", Theme.Bad);
-            Log("连接失败：" + ex.Message);
-            MessageBox.Show(this, ex.Message, "连接失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            _state = "连接失败"; _stateColor = Theme.Bad;
+            Push("连接失败：" + ex.Message);
+            Toast(ex.Message);
         }
-        finally
-        {
-            _busy = false;
-            _btnConnect.Enabled = true;
-        }
+        finally { _connecting = false; Invalidate(); }
     }
 
-    private async Task DisconnectAsync()
-    {
-        _ptt.ForceOff("断开");
-        _voice.SetTalking(false);
-        await _voice.LeaveAllAsync();
-        await _ctl.LeaveAsync();
-        _currentChannelId = null;
-        _btnDisconnect.Enabled = false;
-        SetState("未连接", Theme.TextDim);
-        _lblCurrent.Text = "未加入频道";
-        _lblRooms.Text = "";
-        _lstMembers.Items.Clear();
-        Log("已断开");
-    }
-
-    private void ApplyChannels(List<ChannelInfo> channels)
-    {
-        _lstChannels.Items.Clear();
-        foreach (var c in channels)
-        {
-            var tag = c.Kind == "broadcast" ? "广播" : c.Access == "restricted" ? "受限" : "公开";
-            var flags = (c.CanListen ? "听" : "—") + (c.CanTransmit ? " 说" : "");
-            _lstChannels.Items.Add(new ChannelRow(c, $"[{tag}] {c.Name}   {flags}"));
-        }
-        _lblChannelHint.Text = channels.Count == 0 ? "没有可见频道" : "选择频道后点“加入 / 切换”";
-    }
-
-    private sealed record ChannelRow(ChannelInfo Info, string Text)
-    {
-        public override string ToString() => Text;
-    }
-
-    private async Task JoinSelectedChannelAsync()
-    {
-        if (_lstChannels.SelectedItem is ChannelRow row) await JoinChannelAsync(row.Info.Id);
-    }
-
-    private async Task JoinChannelAsync(string channelId)
+    private async Task JoinChannelAsync(ChannelInfo ch)
     {
         try
         {
             _ptt.ForceOff("切换频道");
             _voice.SetTalking(false);
-            var recipe = await _ctl.SelectChannelAsync(channelId);
+            var recipe = await _ctl.SelectChannelAsync(ch.Id);
             await _voice.ApplyRecipeAsync(recipe.Rooms(), _ctl.Identity ?? "", _ctl.ServerWs ?? "");
-            _currentChannelId = channelId;
+
+            _channelId = ch.Id;
+            _channelName = ch.Name;
+            _bindings = recipe.Bindings;
+            _channelNo = Math.Max(1, _ctl.Channels.FindIndex(c => c.Id == ch.Id) + 1);
+            _lastAudio.Clear();
+
             _bgm.ApiBase = _ctl.BaseUrl;
             _bgm.Sid = _ctl.Sid ?? "";
             _bgm.ChannelId = recipe.Bindings.FirstOrDefault()?.ChannelId ?? "";
-            _bgmChannels = recipe.Bindings.Select(b => (b.ChannelId, b.Name)).ToList();
-            _bgmLoadedFor = _bgm.ChannelId;
-            if (!string.IsNullOrEmpty(_bgm.ChannelId)) await _bgm.LoadAsync(_bgm.ChannelId!);
-            _lblCurrent.Text = "当前频道：" + recipe.Talk.Name +
-                (recipe.Bindings.Count > 0 ? $"（绑定 {string.Join("、", recipe.Bindings.Select(b => b.Name))}）" : "");
-            _lastAudio.Clear();
-            RefreshMembers();
-            Log($"已切换到 {recipe.Talk.Name}，房间 {recipe.Rooms().Count()} 条");
+            _bgm.SetDucked(_ptt.IsOn);
+            if (!string.IsNullOrEmpty(_bgm.ChannelId)) _ = _bgm.LoadAsync(_bgm.ChannelId);
+
+            Push($"切换到 {ch.Name}（{recipe.Bindings.Count} 个广播）");
         }
-        catch (Exception ex)
+        catch (Exception ex) { Push("切换频道失败：" + ex.Message); Toast(ex.Message); }
+        Invalidate();
+    }
+
+    private async Task PollAsync()
+    {
+        if (_ctl.Sid is null) return;
+        try
         {
-            Log("切换频道失败：" + ex.Message);
-            MessageBox.Show(this, ex.Message, "切换频道失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            if (DateTime.UtcNow - _lastMembersPoll > TimeSpan.FromSeconds(3))
+            {
+                _lastMembersPoll = DateTime.UtcNow;
+                _members = await _ctl.MembersAsync();
+                Invalidate();
+            }
+            if (DateTime.UtcNow - _lastBgmPoll > TimeSpan.FromSeconds(2) && !string.IsNullOrEmpty(_bgm.ChannelId))
+            {
+                _lastBgmPoll = DateTime.UtcNow;
+                await _bgm.LoadAsync(_bgm.ChannelId);
+            }
+        }
+        catch { }
+    }
+
+    // ================================================================ 绘制
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+        g.Clear(Theme.Bg);
+
+        int W = ClientSize.Width, H = ClientSize.Height;
+        float sideW = Theme.Fx(252);
+        var side = new RectangleF(0, 0, sideW, H);
+        var main = new RectangleF(sideW, 0, W - sideW, H);
+
+        DrawSidebar(g, side);
+        DrawMain(g, main);
+
+        if (_drawerOpen) DrawDrawer(g, new RectangleF(W - Theme.Fx(320), 0, Theme.Fx(320), H));
+
+        if (_toastUntil > DateTime.UtcNow) DrawToast(g, W, H);
+
+        // 细边框，让窗口和桌面分开
+        using var p = new Pen(Theme.Stroke);
+        g.DrawRectangle(p, 0, 0, W - 1, H - 1);
+    }
+
+    private void DrawSidebar(Graphics g, RectangleF r)
+    {
+        Draw.Fill(g, r, Theme.Side);
+        using (var pen = new Pen(Theme.Line)) g.DrawLine(pen, r.Right - 1, 0, r.Right - 1, r.Height);
+
+        float x = Theme.Fx(18), y = Theme.Fx(24), w = r.Width - Theme.Fx(32);
+
+        Draw.Text(g, "VTR", Theme.Brand, Theme.Text, x, y);
+        Draw.Text(g, "/ 1.0", Theme.Small, Theme.Accent, x + Theme.Fx(40), y + Theme.Fx(4));
+
+        // 状态点 + 呼号
+        float cy = y + Theme.Fx(40);
+        Draw.Circle(g, x + Theme.Fx(4), cy + Theme.Fx(6), Theme.Fx(3.2f), _stateColor);
+        Draw.Text(g, string.IsNullOrEmpty(_ctl.Callsign) ? "未登录" : _ctl.Callsign, Theme.Body, Theme.TextDim, x + Theme.Fx(16), cy);
+        Draw.Text(g, $"{_state} · {_voice.RoomCount} 个房间", Theme.Tiny, Theme.TextFaint, x + Theme.Fx(16), cy + Theme.Fx(18));
+
+        y = cy + Theme.Fx(52);
+
+        // 频道分组
+        var voice = _ctl.Channels.Where(c => c.Kind != "broadcast").ToList();
+        var bc = _ctl.Channels.Where(c => c.Kind == "broadcast").ToList();
+        _rows.Clear();
+
+        y = DrawGroup(g, "小队频道", voice, x, y, w);
+        y = DrawGroup(g, "广播（只收）", bc, x, y, w);
+
+        // 底部状态
+        float fy = r.Height - Theme.Fx(86);
+        using (var pen = new Pen(Theme.Line)) g.DrawLine(pen, x - Theme.Fx(4), fy, r.Right - Theme.Fx(14), fy);
+        fy += Theme.Fx(12);
+        var vrOk = _vr.IsInitialized;
+        var vrColor = vrOk ? Theme.Accent : (string.IsNullOrEmpty(_vr.LastError) ? Theme.TextFaint : Theme.Bad);
+        Draw.Circle(g, x + Theme.Fx(4), fy + Theme.Fx(7), Theme.Fx(3), vrColor);
+        Draw.Text(g, vrOk ? "SteamVR 已连接" : "SteamVR 未连接", Theme.Small, Theme.TextMuted, x + Theme.Fx(16), fy);
+        fy += Theme.Fx(19);
+        Draw.Text(g, $"上行 {_voice.FramesSent * 480 * 2 / 1024 / 1024} MB · {_voice.RoomCount} 个房间", Theme.Tiny, Theme.TextMuted, x + Theme.Fx(16), fy);
+        fy += Theme.Fx(17);
+        Draw.Text(g, $"VTR 1.0 · {Environment.WorkingSet / 1024 / 1024} MB", Theme.Tiny, Theme.TextFaint, x + Theme.Fx(16), fy);
+    }
+
+    private float DrawGroup(Graphics g, string title, List<ChannelInfo> list, float x, float y, float w)
+    {
+        title = title.Replace("(只收)", "（只收）");
+        Draw.Text(g, title, Theme.Tiny, Theme.TextMuted, x, y);
+        y += Theme.Fx(22);
+        foreach (var ch in list)
+        {
+            var row = new RectangleF(x - Theme.Fx(6), y, w + Theme.Fx(8), Theme.Fx(36));
+            bool on = ch.Id == _channelId;
+            bool hover = _hover == "ch:" + ch.Id;
+            if (on) Draw.Fill(g, row, Theme.Panel, Theme.Fx(8));
+            else if (hover) Draw.Fill(g, row, Theme.PanelAlt, Theme.Fx(8));
+            if (on) Draw.Fill(g, new RectangleF(row.X + Theme.Fx(3), row.Y + Theme.Fx(9), Theme.Fx(2.5f), row.Height - Theme.Fx(18)), Theme.Text, Theme.Fx(1.2f));
+
+            Draw.TextMid(g, ch.Name, Theme.Body, on ? Theme.Text : Theme.TextDim, row, StringAlignment.Near, Theme.Fx(16));
+
+            string tag = ch.Kind == "broadcast" ? "RX" : (_members.Count(m => m.ChannelId == ch.Id) is int n && n > 0 ? n.ToString() : "");
+            if (tag.Length > 0)
+            {
+                var sz = g.MeasureString(tag, Theme.NumSmall);
+                var box = new RectangleF(row.Right - Theme.Fx(12) - sz.Width - Theme.Fx(10), row.Y + Theme.Fx(10), sz.Width + Theme.Fx(10), Theme.Fx(17));
+                Draw.Fill(g, box, Color.Transparent, Theme.Fx(4));
+                Draw.Stroke(g, box, on ? Theme.AccentDim : Theme.Stroke, Theme.Fx(4));
+                Draw.TextMid(g, tag, Theme.NumSmall, on ? Theme.Accent : Theme.TextMuted, box, StringAlignment.Center);
+            }
+            _rows.Add((row, ch));
+            y += Theme.Fx(38);
+        }
+        return y + Theme.Fx(12);
+    }
+
+    private void DrawMain(Graphics g, RectangleF r)
+    {
+        float x = r.X + Theme.Fx(34), y = r.Y + Theme.Fx(28);
+        float right = r.Right - Theme.Fx(34);
+
+        // 右上角图标按钮
+        _drawerBtn = new RectangleF(right - Theme.Fx(34), y - Theme.Fx(2), Theme.Fx(34), Theme.Fx(30));
+        _settingsBtn = new RectangleF(right - Theme.Fx(76), y - Theme.Fx(2), Theme.Fx(34), Theme.Fx(30));
+        DrawIconButton(g, _drawerBtn, _drawerOpen, "menu");
+        DrawIconButton(g, _settingsBtn, _hover == "settings", "gear");
+
+        if (_ctl.Sid is null)
+        {
+            DrawDisconnected(g, r, x, y);
+            return;
+        }
+
+        // 标题区
+        Draw.Text(g, $"CH {_channelNo:00} · {(_bindings.Count > 0 ? "VOICE" : "VOICE")}", Theme.Tiny, Theme.TextMuted, x, y);
+        Draw.Text(g, _channelName, Theme.H1, Theme.Text, x, y + Theme.Fx(20));
+
+        var people = ChannelMembers();
+        Draw.Text(g, $"{people.Count} 人在线" + (_bindings.Count > 0 ? $" · 绑定 {_bindings.Count} 个广播" : ""),
+            Theme.Small, Theme.TextMuted, x, y + Theme.Fx(62));
+
+        // 发射计时（右上，紧贴图标左侧）
+        if (_ptt.IsOn)
+        {
+            var el = DateTime.UtcNow - _txSince;
+            Draw.Text(g, $"发射中 {el.Minutes:00}:{el.Seconds:00}", Theme.Small, Theme.Accent,
+                right - Theme.Fx(300), y + Theme.Fx(4), StringAlignment.Near);
+        }
+
+        // 成员
+        Draw.Text(g, "成员", Theme.Tiny, Theme.TextMuted, x, y + Theme.Fx(94));
+        DrawMembers(g, x, y + Theme.Fx(114), right - x);
+
+        // 底部坞
+        float dockH = Theme.Fx(162);
+        var dock = new RectangleF(r.X, r.Bottom - dockH, r.Width, dockH);
+        Draw.Fill(g, dock, Theme.Side);
+        using (var pen = new Pen(Theme.Line)) g.DrawLine(pen, r.X, dock.Y, r.Right, dock.Y);
+
+        _pttRect = new RectangleF(x, dock.Y + Theme.Fx(28), Theme.Fx(272), Theme.Fx(104));
+        DrawPtt(g);
+
+        // 电平与延迟
+        float mx = _pttRect.Right + Theme.Fx(26);
+        float mw = Math.Min(Theme.Fx(300), right - mx - Theme.Fx(300));
+        if (mw < Theme.Fx(120)) mw = Theme.Fx(120);
+        DrawMeter(g, mx, dock.Y + Theme.Fx(26), mw);
+        using (var sep = new Pen(Theme.Stroke))
+        {
+            g.DrawLine(sep, mx - Theme.Fx(16), dock.Y + Theme.Fx(30), mx - Theme.Fx(16), dock.Bottom - Theme.Fx(30));
+            g.DrawLine(sep, right - Theme.Fx(300), dock.Y + Theme.Fx(30), right - Theme.Fx(300), dock.Bottom - Theme.Fx(30));
+        }
+
+        // BGM
+        _bgmBtn = new RectangleF(right - Theme.Fx(280), dock.Y + Theme.Fx(26), Theme.Fx(280), Theme.Fx(64));
+        DrawBgm(g);
+
+    }
+
+    private void DrawDisconnected(Graphics g, RectangleF r, float x, float y)
+    {
+        Draw.Text(g, "未连接", Theme.Tiny, Theme.TextMuted, x, y);
+        Draw.Text(g, "选择身份，加入这场行动", Theme.H1, Theme.Text, x, y + Theme.Fx(22));
+        Draw.Text(g, "呼号会被同频道的人看到；匿名模式无需账号，进入后由管理员分配频道。",
+            Theme.Small, Theme.TextMuted, x, y + Theme.Fx(70));
+
+        _connectBtn = new RectangleF(x, y + Theme.Fx(110), Theme.Fx(168), Theme.Fx(46));
+        bool hover = _hover == "connect";
+        Draw.Fill(g, _connectBtn, hover ? Theme.Alpha(Theme.Text, 235) : Theme.Text, Theme.Fx(10));
+        Draw.TextMid(g, "连接服务器", Theme.BodyBold, Theme.Bg, _connectBtn, StringAlignment.Center);
+
+        Draw.Text(g, _cfg.ServerApi, Theme.Tiny, Theme.TextFaint, x, _connectBtn.Bottom + Theme.Fx(16));
+    }
+
+    private List<ControlClient.Member> ChannelMembers()
+    {
+        var list = _members.Where(m => m.ChannelId == _channelId).ToList();
+        if (_ctl.Sid is not null && !string.IsNullOrEmpty(_channelId) && list.All(m => m.Identity != _ctl.Identity))
+            list.Insert(0, new ControlClient.Member(_ctl.Identity ?? "", _ctl.Callsign, _channelId!, _channelName));
+        return list;
+    }
+
+    private void DrawMembers(Graphics g, float x, float y, float width)
+    {
+        _chips.Clear();
+        var list = ChannelMembers();
+        if (list.Count == 0)
+        {
+            Draw.Text(g, "正在获取成员…", Theme.Small, Theme.TextFaint, x, y);
+            return;
+        }
+
+        float cx = x, cy = y, chipH = Theme.Fx(40);
+        int shown = 0;
+        foreach (var m in list)
+        {
+            bool talking = IsTalking(m);
+            bool self = m.Identity == _ctl.Identity;
+            string label = self ? m.Name + " · 你" : m.Name;
+            var f = Theme.Body;
+            float w = g.MeasureString(label, f).Width + Theme.Fx(16) + Theme.Fx(24) + Theme.Fx(16);
+            if (cx + w > x + width) { cx = x; cy += chipH + Theme.Fx(8); }
+            if (cy > y + Theme.Fx(150) && shown >= 6) break;
+
+            var chip = new RectangleF(cx, cy, w, chipH);
+            Draw.Fill(g, chip, talking ? Theme.Alpha(Theme.Accent, 14) : Color.Transparent, Theme.Fx(10));
+            Draw.Stroke(g, chip, talking ? Theme.AccentDim : Theme.Line, Theme.Fx(10));
+
+            var av = new RectangleF(chip.X + Theme.Fx(8), chip.Y + Theme.Fx(8), Theme.Fx(24), Theme.Fx(24));
+            Draw.Fill(g, av, talking ? Theme.Accent : Theme.Stroke, Theme.Fx(12));
+            Draw.TextMid(g, First(m.Name), Theme.Body, talking ? Theme.Bg : Theme.TextDim, av, StringAlignment.Center);
+
+            Draw.TextMid(g, label, f, talking ? Theme.Text : Theme.TextDim, chip, StringAlignment.Near, Theme.Fx(40));
+
+            if (talking)
+                Draw.Text(g, "TX", Theme.Tiny, Theme.Accent, chip.Right - Theme.Fx(26), chip.Y + Theme.Fx(12));
+
+            _chips.Add((chip, m));
+            cx += w + Theme.Fx(8);
+            shown++;
+        }
+
+        int rest = list.Count - shown;
+        if (rest > 0)
+        {
+            var more = new RectangleF(cx, cy, Theme.Fx(78), chipH);
+            Draw.Stroke(g, more, Theme.Line, Theme.Fx(10));
+            Draw.TextMid(g, $"+ {rest} 人", Theme.Small, Theme.TextMuted, more, StringAlignment.Center);
         }
     }
 
-    private List<(string Id, string Name)> _bgmChannels = new();
-    private string? _bgmLoadedFor;
+    private void DrawPtt(Graphics g)
+    {
+        bool on = _ptt.IsOn;
+        var r = _pttRect;
+        var fill = on ? Theme.AccentBg : Theme.Panel;
+        var border = on ? Theme.AccentDim : Theme.Stroke;
+        Draw.Fill(g, r, fill, Theme.Fx(14));
+        Draw.Stroke(g, r, border, Theme.Fx(14), on ? 1.6f : 1f);
+
+        if (on)
+        {
+            // 外发光
+            using var glow = new Pen(Theme.Alpha(Theme.Accent, (int)(20 + 18 * Math.Sin(_anim * 2))), 3f);
+            using var path = Draw.Round(r, Theme.Fx(14));
+            g.DrawPath(glow, path);
+        }
+
+        string big = on ? $"正在发射 {(DateTime.UtcNow - _txSince).Minutes:00}:{(DateTime.UtcNow - _txSince).Seconds:00}" : "按住说话";
+        string small = on ? "松开结束 · 扳机" : (IsVrReady() ? "扳机 / 空格" : "SteamVR 未连接 · 空格可用");
+
+        var bf = Theme.Ptt;
+        var bs = g.MeasureString(big, bf);
+        Draw.Text(g, big, bf, on ? Theme.Accent : Theme.Text, r.X + (r.Width - bs.Width) / 2, r.Y + Theme.Fx(24));
+        var ss = g.MeasureString(small, Theme.Tiny);
+        Draw.Text(g, small, Theme.Tiny, on ? Theme.AccentDim : Theme.TextMuted, r.X + (r.Width - ss.Width) / 2, r.Y + Theme.Fx(56));
+
+    }
+
+    private void DrawMeter(Graphics g, float x, float y, float w)
+    {
+        float level = Math.Clamp(_micLevel * 6f, 0, 1);
+        _micPeak = Math.Max(level, _micPeak * 0.92f);
+
+        Draw.Text(g, "麦克风", Theme.Tiny, Theme.TextMuted, x, y);
+        string db = _micLevel <= 0.0001f ? "无输入" : $"{(int)(20 * Math.Log10(Math.Max(_micLevel, 1e-4f)))} dB";
+        Draw.Text(g, db, Theme.NumSmall, Theme.TextMuted, x, y, StringAlignment.Far, StringAlignment.Near, w);
+        Draw.Bar(g, new RectangleF(x, y + Theme.Fx(20), w, Theme.Fx(5)), _micPeak, _ptt.IsOn ? Theme.Accent : Theme.Stroke, Theme.Stroke);
+
+        Draw.Text(g, "房间", Theme.Tiny, Theme.TextMuted, x, y + Theme.Fx(38));
+        Draw.Text(g, $"{_voice.RoomCount} 个", Theme.NumSmall, Theme.TextMuted, x, y + Theme.Fx(38), StringAlignment.Far, StringAlignment.Near, w);
+        Draw.Bar(g, new RectangleF(x, y + Theme.Fx(58), w, Theme.Fx(5)),
+            Math.Clamp(_voice.SubscriptionCount / 8f, 0.04f, 1f), Theme.Stroke, Theme.Stroke);
+    }
+
+    private void DrawBgm(Graphics g)
+    {
+        var now = _bgm.Playback;
+        var r = _bgmBtn;
+        if (now?.AssetId is null)
+        {
+            Draw.Text(g, "BGM", Theme.Tiny, Theme.TextFaint, r.Right - Theme.Fx(240), r.Y, StringAlignment.Far, StringAlignment.Near, Theme.Fx(240));
+            Draw.Text(g, _bindings.Count > 0 ? "未播放" : "无广播", Theme.Small, Theme.TextMuted, r.Right - Theme.Fx(240), r.Y + Theme.Fx(16), StringAlignment.Far, StringAlignment.Near, Theme.Fx(240));
+            return;
+        }
+
+        var name = _bgm.Assets.FirstOrDefault(a => a.Id == now.AssetId)?.Name ?? "音频";
+        var elapsed = TimeSpan.FromSeconds(Math.Max(0, (DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds - now.StartedAt) + now.OffsetMs / 1000.0);
+
+        // 三根跳动小条
+        float ex = r.Right - Theme.Fx(240);
+        for (int i = 0; i < 3; i++)
+        {
+            float h = Theme.Fx(4) + Theme.Fx(7) * (float)Math.Abs(Math.Sin(_anim * 2 + i * 0.7));
+            Draw.Fill(g, new RectangleF(ex + i * Theme.Fx(4), r.Y + Theme.Fx(20) - h, Theme.Fx(2), h), Theme.Accent, Theme.Fx(1));
+        }
+
+        Draw.Text(g, name, Theme.Body, Theme.TextDim, ex + Theme.Fx(18), r.Y, StringAlignment.Near, StringAlignment.Near, Theme.Fx(210));
+        Draw.Text(g, $"{elapsed.Minutes:00}:{elapsed.Seconds:00}" + (now.By is null ? "" : $" · {now.By}"),
+            Theme.NumSmall, Theme.TextMuted, ex + Theme.Fx(18), r.Y + Theme.Fx(20));
+    }
+
+    private void DrawIconButton(Graphics g, RectangleF r, bool active, string kind)
+    {
+        bool hover = _hover == (active ? "drawer" : "settings");
+        if (hover || active) Draw.Fill(g, r, Theme.Panel, Theme.Fx(8));
+        var c = active || hover ? Theme.Text : Theme.TextMuted;
+        float cx = r.X + r.Width / 2, cy = r.Y + r.Height / 2;
+        using var pen = new Pen(c, Math.Max(1.2f, Theme.Fx(1.3f))) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+
+        if (kind == "menu")
+        {
+            float w = Theme.Fx(13);
+            for (int i = -1; i <= 1; i++)
+                g.DrawLine(pen, cx - w / 2, cy + i * Theme.Fx(4.2f), cx + w / 2, cy + i * Theme.Fx(4.2f));
+        }
+        else
+        {
+            // 三条滑块，比齿轮更直观
+            float w = Theme.Fx(14);
+            float[] offsets = { -0.28f, 0.22f, -0.05f };
+            for (int i = 0; i < 3; i++)
+            {
+                float ly = cy + (i - 1) * Theme.Fx(5f);
+                g.DrawLine(pen, cx - w / 2, ly, cx + w / 2, ly);
+                var knob = cx + offsets[i] * w;
+                using var kb = new SolidBrush(active || hover ? Theme.Text : Theme.TextMuted);
+                g.FillEllipse(kb, knob - Theme.Fx(2), ly - Theme.Fx(2), Theme.Fx(4), Theme.Fx(4));
+            }
+        }
+    }
+
+    private void DrawDrawer(Graphics g, RectangleF r)
+    {
+        Draw.Fill(g, r, Theme.Side);
+        using (var pen = new Pen(Theme.Line)) g.DrawLine(pen, r.X, 0, r.X, r.Height);
+
+        float x = r.X + Theme.Fx(20), y = Theme.Fx(26);
+        Draw.Text(g, "事件", Theme.H2, Theme.Text, x, y);
+        y += Theme.Fx(34);
+
+        var items = _events.ToList();
+        items.Reverse();
+        foreach (var it in items.Take(18))
+        {
+            var parts = it.Split('|', 2);
+            if (parts.Length < 2) continue;
+            Draw.Text(g, parts[0], Theme.NumSmall, Theme.TextFaint, x, y);
+            Draw.Text(g, parts[1], Theme.Small, Theme.TextDim, x + Theme.Fx(66), y - Theme.Fx(1), StringAlignment.Near, StringAlignment.Near, r.Width - Theme.Fx(96));
+            y += Theme.Fx(26);
+        }
+    }
+
+    private void DrawToast(Graphics g, int W, int H)
+    {
+        var sz = g.MeasureString(_toast, Theme.Small);
+        var r = new RectangleF((W - sz.Width - Theme.Fx(28)) / 2, H - Theme.Fx(58), sz.Width + Theme.Fx(28), Theme.Fx(34));
+        Draw.Fill(g, r, Theme.Panel, Theme.Fx(8));
+        Draw.Stroke(g, r, Theme.Stroke, Theme.Fx(8));
+        Draw.TextMid(g, _toast, Theme.Small, Theme.Text, r, StringAlignment.Center);
+    }
+
+    // ================================================================ 交互
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        string h = Hit(e.Location);
+        if (h != _hover)
+        {
+            _hover = h;
+            Cursor = h is "ptt" or "connect" or "bgm" or "drawer" or "settings" ? Cursors.Hand : Cursors.Default;
+            Invalidate();
+        }
+    }
+
+    private string Hit(Point p)
+    {
+        var pt = new PointF(p.X, p.Y);
+        if (_pttRect.Contains(pt) && _ctl.Sid is not null) return "ptt";
+        if (_connectBtn.Contains(pt) && _ctl.Sid is null) return "connect";
+        if (_drawerBtn.Contains(pt)) return "drawer";
+        if (_settingsBtn.Contains(pt)) return "settings";
+        if (_bgmBtn.Contains(pt) && _bindings.Count > 0) return "bgm";
+        foreach (var (rect, ch) in _rows) if (rect.Contains(pt)) return "ch:" + ch.Id;
+        foreach (var (rect, m) in _chips) if (rect.Contains(pt)) return "m:" + m.Identity;
+        return "";
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button == MouseButtons.Right)
+        {
+            var pt = new PointF(e.X, e.Y);
+            foreach (var (rect, m) in _chips)
+                if (rect.Contains(pt)) { ShowMemberMenu(m, e.Location); return; }
+        }
+    }
+
+    protected override async void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        var pt = new PointF(e.X, e.Y);
+
+        if (_pttDown) { _pttDown = false; _ptt.ManualPtt = false; Invalidate(); }
+
+        if (e.Button != MouseButtons.Left) return;
+
+        if (_pttRect.Contains(pt) && _ctl.Sid is not null)
+        {
+            _pttDown = true; _ptt.ManualPtt = true; Invalidate();
+            return;
+        }
+        if (_connectBtn.Contains(pt) && _ctl.Sid is null) { await ConnectAsync(); return; }
+        if (_drawerBtn.Contains(pt)) { _drawerOpen = !_drawerOpen; Invalidate(); return; }
+        if (_settingsBtn.Contains(pt)) { OpenSettings(); return; }
+        if (_bgmBtn.Contains(pt) && _bindings.Count > 0) { OpenBgm(); return; }
+
+        foreach (var (rect, ch) in _rows)
+            if (rect.Contains(pt)) { await JoinChannelAsync(ch); return; }
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        _hover = ""; Invalidate();
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (keyData == Keys.Space && _ctl.Sid is not null)
+        {
+            if (!_pttDown) { _pttDown = true; _ptt.ManualPtt = true; Invalidate(); }
+            return true;
+        }
+        if (keyData == Keys.Escape && _drawerOpen) { _drawerOpen = false; Invalidate(); return true; }
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    protected override void OnKeyUp(KeyEventArgs e)
+    {
+        base.OnKeyUp(e);
+        if (e.KeyCode == Keys.Space && _pttDown) { _pttDown = false; _ptt.ManualPtt = false; Invalidate(); }
+    }
+
+    private void ShowMemberMenu(ControlClient.Member m, Point at)
+    {
+        var menu = new ContextMenuStrip { BackColor = Theme.Panel, ForeColor = Theme.Text, Renderer = new ToolStripProfessionalRenderer() };
+        var mute = new ToolStripMenuItem("禁言（当前频道）") { ForeColor = Theme.Text, BackColor = Theme.Panel };
+        mute.Click += async (_, _) => await OpAsync(() => _ctl.MuteAsync(m.Identity, m.ChannelId, true), $"已禁言 {m.Name}");
+        var unmute = new ToolStripMenuItem("解除禁言") { ForeColor = Theme.Text, BackColor = Theme.Panel };
+        unmute.Click += async (_, _) => await OpAsync(() => _ctl.MuteAsync(m.Identity, m.ChannelId, false), $"已解除 {m.Name}");
+        var move = new ToolStripMenuItem("移到我的频道") { ForeColor = Theme.Text, BackColor = Theme.Panel };
+        move.Click += async (_, _) => { if (_channelId is not null) await OpAsync(() => _ctl.MoveAsync(m.Identity, _channelId), $"已移动 {m.Name}"); };
+        var kick = new ToolStripMenuItem("踢出（24 小时）") { ForeColor = Theme.Bad, BackColor = Theme.Panel };
+        kick.Click += async (_, _) => await OpAsync(() => _ctl.KickAsync(m.Identity, 24, "管理员操作"), $"已踢出 {m.Name}");
+        menu.Items.AddRange(new ToolStripItem[] { mute, unmute, new ToolStripSeparator(), move, kick });
+        menu.Show(this, at);
+    }
+
+    private async Task OpAsync(Func<Task> op, string ok)
+    {
+        try { await op(); Push(ok); Toast(ok); }
+        catch (Exception ex) { Push("操作失败：" + ex.Message); Toast(ex.Message); }
+    }
 
     private void OpenBgm()
     {
-        if (_ctl.Sid is null) { Log("先连接服务器"); return; }
-        _bgm.ApiBase = _ctl.BaseUrl;
-        _bgm.Sid = _ctl.Sid;
-        if (_bgmChannels.Count == 0) { Log("当前频道没有绑定广播频道"); return; }
-        new BgmForm(_bgm, _bgmChannels).Show(this);
+        if (_bindings.Count == 0) { Toast("当前频道没有绑定广播频道"); return; }
+        var list = _bindings.Select(b => (b.ChannelId, b.Name)).ToList();
+        new BgmForm(_bgm, list).Show(this);
     }
 
-    private async Task RefreshChannelsAsync()
+    private void OpenSettings()
     {
-        try { ApplyChannels(await _ctl.RefreshChannelsAsync()); }
-        catch (Exception ex) { Log("刷新频道失败：" + ex.Message); }
-    }
-
-    // ------------------------------------------------------------ 音频
-    private async Task TestAudioAsync()
-    {
-        _lblTest.Text = "测试中…";
-        var (ok, peak) = await _audio.PlayTestToneVerifiedAsync();
-        _lblTest.Text = ok ? $"输出正常（回环峰值 {peak:P0}）" : "无法验证输出（非默认设备或无回环）";
-        _lblTest.ForeColor = ok ? Theme.Ok : Theme.Warn;
-    }
-
-    private void SwitchInput()
-    {
-        _cfg.Input = _cbInput.SelectedIndex - 1;
+        using var dlg = new SettingsDialog(_cfg, _audio, _ptt, _vr, _bgm);
+        dlg.ShowDialog(this);
         _cfg.Save();
-        _audio.InputDeviceNumber = _cfg.Input;
-        _audio.StopCapture();
-        _audio.StartCapture();
-        Log("麦克风：" + _cbInput.Text);
+        _bgm.SetDucked(_ptt.IsOn);
+        Invalidate();
     }
 
-    private void SwitchOutput()
-    {
-        _cfg.Output = _cbOutput.SelectedIndex - 1;
-        _cfg.Save();
-        _audio.OutputDeviceNumber = _cfg.Output;
-        _audio.StopPlayback();
-        _audio.StartPlayback();
-        Log("输出：" + _cbOutput.Text);
-    }
+    // ================================================================ 状态辅助
+    private bool IsTalking(ControlClient.Member m)
+        => _lastAudio.Any(kv => kv.Key.EndsWith("|" + m.Identity, StringComparison.Ordinal)
+                                && DateTime.UtcNow - kv.Value < TimeSpan.FromMilliseconds(600));
 
-    // ------------------------------------------------------------ 界面刷新
-    private void Tick()
-    {
-        RefreshVr();
-        if (_ctl.Sid is not null && DateTime.UtcNow >= _nextMembersPoll)
-        {
-            _nextMembersPoll = DateTime.UtcNow.AddSeconds(3);
-            _ = PollMembersAsync();
-        }
-        _lblStats.Text = $"房间 {_voice.RoomCount} · 订阅 {_voice.SubscriptionCount} · 上行帧 {_voice.FramesSent} " +
-                         $"· 有声 {_voice.VoiceFramesSent} · 峰 {_voice.TxPeak:P0}";
-        if (!_ptt.IsOn)
-        {
-            _lblPtt.Text = "待机";
-            _lblPtt.ForeColor = Theme.TextDim;
-        }
-    }
+    private bool IsVrReady() => _vr.IsInitialized;
 
-    private void RefreshVr()
-    {
-        var state = _vr.IsInitialized ? "已连接 SteamVR" : _vr.Paused ? "已暂停（等待重试）" : "未连接";
-        _lblVr.Text = string.IsNullOrEmpty(_vr.LastError)
-            ? $"VR：{state}"
-            : $"VR：{state}\n{_vr.LastError}";
-    }
+    private static string First(string s) => string.IsNullOrEmpty(s) ? "?" : s[..1];
 
-    private async Task PollMembersAsync()
+    /// <summary>自检/截图用：直接把窗口连上服务器并进入第一个频道。</summary>
+    public async Task AutoConnectAsync(string api)
     {
         try
         {
-            var list = await _ctl.MembersAsync();
-            _members = list;
-            Ui(RefreshMembers);
-            if (!string.IsNullOrEmpty(_bgm.ChannelId) && _bgmLoadedFor == _bgm.ChannelId)
-                await _bgm.LoadAsync(_bgm.ChannelId);
+            _cfg.ServerApi = api; _ctl.BaseUrl = api;
+            _cfg.Callsign = string.IsNullOrWhiteSpace(_cfg.Callsign) ? "测试" + Random.Shared.Next(10, 99) : _cfg.Callsign;
+            var r = await _ctl.JoinAnonAsync(_cfg.Callsign);
+            _state = "已连接"; _stateColor = Theme.Accent;
+            Push($"已加入服务器 · {r.Callsign}");
+            if (r.Channels.Count > 0) await JoinChannelAsync(r.Channels[0]);
+            await PollAsync();
         }
-        catch { /* 轮询失败不影响语音 */ }
+        catch (Exception ex) { Push("自检连接失败：" + ex.Message); }
+        Invalidate();
     }
 
-    private void RefreshMembers()
+    protected override void OnShown(EventArgs e)
     {
-        Ui(() =>
+        base.OnShown(e);
+        _tick.Tick += async (_, _) =>
         {
-            var connected = string.Join("、", _voice.ConnectedNames);
-            _lblRooms.Text = string.IsNullOrEmpty(connected) ? "未连接任何房间" : "已连接：" + connected;
-
-            var selected = (_lstMembers.SelectedItem as MemberRow)?.Member.Identity;
-            _lstMembers.BeginUpdate();
-            _lstMembers.Items.Clear();
-            foreach (var m in _members.OrderBy(x => x.ChannelName).ThenBy(x => x.Name))
-            {
-                bool active = _lastAudio.Any(kv => kv.Key.EndsWith("|" + m.Identity, StringComparison.Ordinal)
-                                                   && DateTime.UtcNow - kv.Value < TimeSpan.FromMilliseconds(600));
-                _lstMembers.Items.Add(new MemberRow(m, $"{(active ? "▲ " : "   ")}{m.ChannelName} · {m.Name}"));
-            }
-            if (selected is not null)
-                for (int i = 0; i < _lstMembers.Items.Count; i++)
-                    if ((_lstMembers.Items[i] as MemberRow)?.Member.Identity == selected) { _lstMembers.SelectedIndex = i; break; }
-            _lstMembers.EndUpdate();
-        });
-    }
-
-    private void SetState(string text, Color color)
-    {
-        _lblState.Text = text;
-        _lblState.ForeColor = color;
-    }
-
-    private void Log(string msg)
-    {
-        var line = $"{DateTime.Now:HH:mm:ss} {msg}";
-        VTR.UI.Log.Info(msg);
-        if (_txtLog.Lines.Length > 800)
-            _txtLog.Text = string.Join(Environment.NewLine, _txtLog.Lines.TakeLast(400));
-        _txtLog.AppendText((_txtLog.TextLength > 0 ? Environment.NewLine : "") + line);
-    }
-
-    private void Ui(Action action)
-    {
-        if (IsDisposed) return;
-        if (InvokeRequired) { try { BeginInvoke(action); } catch { } }
-        else action();
+            _anim += 0.06f;
+            await PollAsync();
+            if (_ptt.IsOn || _drawerOpen || _toastUntil > DateTime.UtcNow) Invalidate();
+            else Invalidate(new Rectangle(0, ClientSize.Height - Theme.Px(160), ClientSize.Width, Theme.Px(160)));
+        };
     }
 
     protected override async void OnFormClosing(FormClosingEventArgs e)
     {
         base.OnFormClosing(e);
-        _ui.Stop();
+        _tick.Stop();
         _ptt.ForceOff("退出");
         try { await _voice.DisposeAsync(); } catch { }
-        await _ctl.LeaveAsync();
+        try { await _ctl.LeaveAsync(); } catch { }
+        _bgm.Dispose();
         _audio.Dispose();
         _vr.Dispose();
     }
