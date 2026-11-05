@@ -631,30 +631,65 @@ def admin_page():
 
 ADMIN_HTML = """<!doctype html><html lang="zh"><head><meta charset="utf-8">
 <title>VTR 管理</title><style>
-body{background:#111;color:#ddd;font:14px/1.5 system-ui;margin:0;padding:24px}
-h2{font-weight:500;margin:24px 0 8px}table{border-collapse:collapse;width:100%;margin-top:8px}
+body{background:#111;color:#ddd;font:14px/1.5 system-ui;margin:0;padding:24px;max-width:1000px}
+h1,h2{font-weight:500;margin:24px 0 8px}
+table{border-collapse:collapse;width:100%;margin-top:8px}
 td,th{border-bottom:1px solid #262626;padding:6px 8px;text-align:left;font-weight:400}
 button{background:#222;color:#eee;border:1px solid #3a3a3a;border-radius:6px;padding:6px 12px;cursor:pointer}
-input{background:#1a1a1a;border:1px solid #3a3a3a;color:#eee;border-radius:6px;padding:6px 10px}
-.muted{color:#888}a{color:#7aa2ff}</style></head><body>
-<h1 style="font-weight:500">VTR 管理后台</h1>
+button.danger{border-color:#5a2626;color:#ff9b9b}
+input,select{background:#1a1a1a;border:1px solid #3a3a3a;color:#eee;border-radius:6px;padding:6px 10px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}
+.muted{color:#888}</style></head><body>
+<h1>VTR 管理后台</h1>
 <div id="login"><input id="pw" type="password" placeholder="管理员口令"><button onclick="login()">登录</button></div>
-<div id="panel" style="display:none"><div id="content"></div></div>
+<div id="panel" style="display:none">
+  <h2>新建频道</h2>
+  <div class="row">
+    <input id="cname" placeholder="频道名">
+    <select id="ckind"><option value="voice">通话频道</option><option value="broadcast">广播频道</option></select>
+    <select id="caccess"><option value="public">公开</option><option value="restricted">受限</option></select>
+    <input id="cprio" type="number" value="50" style="width:80px" title="优先级">
+    <button onclick="createChannel()">创建</button>
+  </div>
+  <div class="row muted">通话频道可绑定多个广播频道；广播频道不绑定任何东西。</div>
+  <h2>频道</h2><div id="channels"></div>
+  <h2>用户</h2><div id="users"></div>
+  <h2>在线</h2><div id="online"></div>
+</div>
 <script>
 let A=localStorage.getItem('vtr_admin')||'';
+const H=()=>({'content-type':'application/json','x-vtr-admin':A});
 async function login(){const r=await fetch('/api/admin/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({password:pw.value})});
- if(!r.ok){alert('口令错误');return} const j=await r.json();A=j.admin;localStorage.setItem('vtr_admin',A);load()}
-async function load(){const r=await fetch('/api/admin/state',{headers:{'x-vtr-admin':A}});
+ if(!r.ok){alert('口令错误');return} A=(await r.json()).admin; localStorage.setItem('vtr_admin',A); load()}
+async function createChannel(){
+ const name=cname.value.trim(); if(!name){alert('填频道名');return}
+ const body={name,kind:ckind.value,access:caccess.value,priority:parseInt(cprio.value||'50')};
+ const r=await fetch('/api/admin/channels',{method:'POST',headers:H(),body:JSON.stringify(body)});
+ if(!r.ok){alert('创建失败: '+await r.text());return} cname.value=''; load()}
+async function delChannel(id,name){ if(!confirm('删除频道 '+name+'？')) return;
+ const r=await fetch('/api/admin/channels/'+id,{method:'DELETE',headers:H()}); if(!r.ok) alert(await r.text()); load()}
+async function bind(voiceId){
+ const sel=[...document.querySelectorAll('.bind-'+voiceId+':checked')].map(x=>x.value);
+ const r=await fetch('/api/admin/channels/'+voiceId,{method:'PATCH',headers:H(),body:JSON.stringify({bindings:sel})});
+ if(!r.ok) alert(await r.text()); load()}
+async function load(){const r=await fetch('/api/admin/state',{headers:H()});
  if(!r.ok){document.getElementById('login').style.display='block';return}
  document.getElementById('login').style.display='none';document.getElementById('panel').style.display='block';
- const s=await r.json();
- let h='<h2>频道</h2><table><tr><th>名称</th><th>类型</th><th>访问</th><th>绑定</th></tr>';
- for(const c of s.channels) h+=`<tr><td>${c.name}</td><td>${c.kind}</td><td>${c.access}</td><td>${c.bindings}</td></tr>`;
- h+='</table><h2>用户</h2><table><tr><th>名称</th><th>状态</th></tr>';
- for(const u of s.users) h+=`<tr><td>${u.name}</td><td>${u.status}</td></tr>`;
- h+='</table><h2>在线</h2><table><tr><th>呼号</th><th>身份</th><th>频道</th></tr>';
- for(const o of s.online) h+=`<tr><td>${o.callsign}</td><td>${o.identity}</td><td>${o.channel_id||'-'}</td></tr>`;
- h+='</table>';document.getElementById('content').innerHTML=h}
+ const s=await r.json(); const bcs=s.channels.filter(c=>c.kind==='broadcast');
+ let h='<table><tr><th>名称</th><th>类型</th><th>访问</th><th>绑定</th><th></th></tr>';
+ for(const c of s.channels){
+   const bound=JSON.parse(c.bindings||'[]');
+   let bindHtml='—';
+   if(c.kind==='voice'){ bindHtml=bcs.map(b=>`<label style="margin-right:8px"><input type="checkbox" class="bind-${c.id}" value="${b.id}" ${bound.includes(b.id)?'checked':''}>${b.name}</label>`).join('')+` <button onclick="bind('${c.id}')">保存绑定</button>` }
+   h+=`<tr><td>${c.name}</td><td>${c.kind}</td><td>${c.access}</td><td>${bindHtml}</td>
+       <td><button class="danger" onclick="delChannel('${c.id}','${c.name}')">删除</button></td></tr>`}
+ h+='</table>'; document.getElementById('channels').innerHTML=h;
+ let u='<table><tr><th>名称</th><th>状态</th></tr>';
+ for(const x of s.users) u+=`<tr><td>${x.name}</td><td>${x.status}</td></tr>`;
+ document.getElementById('users').innerHTML=u+'</table>';
+ let o='<table><tr><th>呼号</th><th>身份</th><th>频道</th></tr>';
+ for(const x of s.online) o+=`<tr><td>${x.callsign}</td><td>${x.identity}</td><td>${x.channel_id||'-'}</td></tr>`;
+ document.getElementById('online').innerHTML=o+'</table>'}
 if(A)load();
 </script></body></html>"""
 
@@ -662,7 +697,6 @@ if(A)load();
 @app.on_event("startup")
 def _startup():
     init_db()
-
 
 if __name__ == "__main__":
     import uvicorn
