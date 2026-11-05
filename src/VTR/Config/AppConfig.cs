@@ -1,0 +1,87 @@
+using System.Globalization;
+using System.Text;
+
+namespace VTR.Config;
+
+/// <summary>vtr.cfg：极简 key=value，放在 exe 同目录。所有权限/频道都由服务器决定，这里只存本地偏好。</summary>
+public sealed class AppConfig
+{
+    /// <summary>控制服务地址（REST）。媒体地址由服务器在 join 时下发。</summary>
+    public string ServerApi { get; set; } = "http://211.136.195.100:49091";
+
+    /// <summary>呼号：首次使用自动生成，允许中文与符号，仅用于显示。</summary>
+    public string Callsign { get; set; } = "";
+
+    /// <summary>0=匿名 1=固定 Token 2=账号密码</summary>
+    public int AuthMode { get; set; } = 0;
+
+    /// <summary>Token 或 "用户名:密码"（本地保存，生产环境建议只在必要时保留）</summary>
+    public string AuthSecret { get; set; } = "";
+
+    /// <summary>0=靠近头显 1=靠近+扳机 2=按住扳机 3=按住握持</summary>
+    public int PttMode { get; set; } = 0;
+
+    public double OnM { get; set; } = 0.20;
+    public double OffM { get; set; } = 0.28;
+    public int DebounceMs { get; set; } = 80;
+
+    /// <summary>-1 = 系统默认</summary>
+    public int Input { get; set; } = -1;
+    public int Output { get; set; } = -1;
+
+    private static string FilePath => Path.Combine(AppContext.BaseDirectory, "vtr.cfg");
+
+    public static AppConfig Load()
+    {
+        var cfg = new AppConfig();
+        try
+        {
+            if (!File.Exists(FilePath)) return cfg;
+            foreach (var raw in File.ReadAllLines(FilePath, Encoding.UTF8))
+            {
+                var line = raw.Trim();
+                if (line.Length == 0 || line.StartsWith('#')) continue;
+                int i = line.IndexOf('=');
+                if (i <= 0) continue;
+                var k = line[..i].Trim();
+                var v = line[(i + 1)..].Trim();
+                switch (k)
+                {
+                    case "api": cfg.ServerApi = v; break;
+                    case "callsign": cfg.Callsign = v; break;
+                    case "auth_mode": if (int.TryParse(v, out var am)) cfg.AuthMode = am; break;
+                    case "auth_secret": cfg.AuthSecret = v; break;
+                    case "ptt_mode": if (int.TryParse(v, out var pm)) cfg.PttMode = pm; break;
+                    case "on_m": if (double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out var on)) cfg.OnM = on; break;
+                    case "off_m": if (double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out var off)) cfg.OffM = off; break;
+                    case "debounce_ms": if (int.TryParse(v, out var db)) cfg.DebounceMs = db; break;
+                    case "input": if (int.TryParse(v, out var inp)) cfg.Input = inp; break;
+                    case "output": if (int.TryParse(v, out var outp)) cfg.Output = outp; break;
+                }
+            }
+        }
+        catch { /* 配置损坏时用默认值，不阻塞启动 */ }
+        return cfg;
+    }
+
+    public void Save()
+    {
+        try
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("# VTR 本地配置（权限与频道由服务器决定）");
+            sb.AppendLine("api=" + ServerApi);
+            sb.AppendLine("callsign=" + Callsign);
+            sb.AppendLine("auth_mode=" + AuthMode);
+            sb.AppendLine("auth_secret=" + AuthSecret);
+            sb.AppendLine("ptt_mode=" + PttMode);
+            sb.AppendLine("on_m=" + OnM.ToString("0.00", CultureInfo.InvariantCulture));
+            sb.AppendLine("off_m=" + OffM.ToString("0.00", CultureInfo.InvariantCulture));
+            sb.AppendLine("debounce_ms=" + DebounceMs);
+            sb.AppendLine("input=" + Input);
+            sb.AppendLine("output=" + Output);
+            File.WriteAllText(FilePath, sb.ToString(), Encoding.UTF8);
+        }
+        catch { }
+    }
+}

@@ -1,0 +1,222 @@
+using LiveKit.Rtc;
+
+namespace VTR.Services;
+
+/// <summary>
+/// 多 Room 语音层：通话频道 1 条 + 每个绑定的广播频道 1 条。
+/// - 只发布"有 transmit 权限"的房间（服务端 token 里 canPublish 决定）
+/// - PTT 用 Mute/Unmute 控制，不做重新协商
+/// - 远端音频按 "频道ID|身份" 键送进 AudioService
+/// </summary>
+public sealed class RoomVoice : IAsyncDisposable
+{
+    private sealed class Entry
+    {
+        public required string ChannelId;
+        public required string Name;
+        public bool CanPublish;
+        public Room? Room;
+        public AudioSource? Source;
+        public LocalAudioTrack? Track;
+        public LocalTrackPublication? Publication;
+        public int Subscriptions;
+    }
+
+    private readonly Dictionary<string, Entry> _rooms = new();
+    private readonly object _gate = new();
+
+    public event Action<string, short[]>? RemoteAudio;     // key, pcm
+    public event Action<string, string>? RemoteStarted;    // key, display
+    public event Action<string>? RemoteEnded;              // key
+    public event Action<string>? Log;
+    public event Action? Changed;
+
+    public long FramesSent => Interlocked.Read(ref _framesSent);
+    public long VoiceFramesSent => Interlocked.Read(ref _framesVoice);
+    public float TxPeak => _txPeak;
+    public int RoomCount { get { lock (_gate) return _rooms.Count; } }
+    public int SubscriptionCount { get { lock (_gate) return _rooms.Values.Sum(r => r.Subscriptions); } }
+    public IReadOnlyList<string> RoomNames { get { lock (_gate) return _rooms.Values.Select(r => r.Name).ToList(); } }
+    public IReadOnlyList<string> ConnectedNames { get { lock (_gate) return _rooms.Values.Where(r => r.Room is not null).Select(r => r.Name).ToList(); } }
+
+    private long _framesSent;
+    private long _framesVoice;
+    private float _txPeak;
+    private volatile bool _talking;
+    private string _identity = "";
+    private volatile bool _disposed;
+
+    private const int ConnectTimeoutMs = 8000;   // 单房超时：端口耗尽/网络异常时不得拖累其他频道
+
+    public async Task ApplyRecipeAsync(IEnumerable<(string ChannelId, string Name, int Priority, string Token, bool CanPublish)> specs,
+                                       string identity, string url)
+    {
+        _identity = identity;
+        var wanted = specs.ToDictionary(s => s.ChannelId, s => s);
+
+        // 1) 移除配方里没有的房间
+        List<Entry> toRemove;
+        lock (_gate) toRemove = _rooms.Values.Where(r => !wanted.ContainsKey(r.ChannelId)).ToList();
+        foreach (var e in toRemove) await RemoveAsync(e);
+
+        // 2) 并发加入新房间（每个独立超时）
+        var adds = new List<Task>();
+        foreach (var (cid, spec) in wanted)
+        {
+            bool exists;
+            lock (_gate) exists = _rooms.ContainsKey(cid);
+            if (exists) continue;
+            var e = new Entry { ChannelId = cid, Name = spec.Name, CanPublish = spec.CanPublish };
+            lock (_gate) _rooms[cid] = e;
+            adds.Add(Task.Run(() => ConnectAsync(e, url, spec.Token)));
+        }
+        await Task.WhenAll(adds);
+        Changed?.Invoke();
+    }
+
+    private async Task ConnectAsync(Entry e, string url, string token)
+    {
+        var room = new Room();
+        try
+        {
+            room.TrackSubscribed += (_, args) => OnSubscribed(e, args);
+            room.TrackUnsubscribed += (_, args) => Interlocked.Decrement(ref e.Subscriptions);
+            room.ParticipantDisconnected += (_, _) => { e.Subscriptions = Math.Max(0, e.Subscriptions); Changed?.Invoke(); };
+            room.Disconnected += (_, _) =>
+            {
+                Log?.Invoke($"[{e.Name}] 连接断开");
+                Changed?.Invoke();
+            };
+
+            var connect = room.ConnectAsync(url, token, new RoomOptions { AutoSubscribe = true });
+            var done = await Task.WhenAny(connect, Task.Delay(ConnectTimeoutMs));
+            if (done != connect)
+            {
+                Log?.Invoke($"[{e.Name}] 连接超时（{ConnectTimeoutMs} ms），稍后重试");
+                try { room.Disconnect(); } catch { }
+                return;
+            }
+            await connect;
+
+            e.Room = room;
+            Log?.Invoke($"[{e.Name}] 已连接（{room.RemoteParticipants.Count} 人）");
+
+            if (e.CanPublish)
+            {
+                var src = new AudioSource(AudioService.SampleRate, 1);
+                var track = LocalAudioTrack.Create("mic", src);
+                e.Publication = await room.LocalParticipant!.PublishTrackAsync(track);
+                e.Source = src;
+                e.Track = track;
+                try { track.Mute(); } catch { }   // 默认静音，PTT 才开
+                Log?.Invoke($"[{e.Name}] 已发布麦克风（静音待发）");
+            }
+        }
+        catch (Exception ex)
+        {
+            Log?.Invoke($"[{e.Name}] 连接失败：{ex.Message}");
+            try { room.Disconnect(); } catch { }
+        }
+        Changed?.Invoke();
+    }
+
+    private void OnSubscribed(Entry e, TrackSubscribedEventArgs args)
+    {
+        var identity = args.Participant.Identity;
+        var key = e.ChannelId + "|" + identity;
+        Interlocked.Increment(ref e.Subscriptions);
+        if (args.Track is not RemoteAudioTrack audio)
+        {
+            Changed?.Invoke();
+            return;
+        }
+        RemoteStarted?.Invoke(key, $"{e.Name} · {identity}");
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var stream = new AudioStream(audio, AudioService.SampleRate, 1);
+                await foreach (var ev in stream)
+                {
+                    if (_disposed) break;
+                    var data = ev.Frame.DataArray;
+                    if (data is { Length: > 0 }) RemoteAudio?.Invoke(key, data);
+                }
+            }
+            catch { /* 房间销毁/退订时的正常中断 */ }
+            finally { RemoteEnded?.Invoke(key); }
+        });
+        Changed?.Invoke();
+    }
+
+    private async Task RemoveAsync(Entry e)
+    {
+        lock (_gate) _rooms.Remove(e.ChannelId);
+        foreach (var v in new[] { e.ChannelId })
+            RemoteEnded?.Invoke(v + "|*");
+        try { if (e.Room is not null) await e.Room.DisconnectAsync(); } catch { }
+        try { e.Room?.Disconnect(); } catch { }
+        Log?.Invoke($"[{e.Name}] 已离开");
+    }
+
+    /// <summary>PTT 开关：对所有已发布轨道做 Mute/Unmute。</summary>
+    public void SetTalking(bool on)
+    {
+        if (_talking == on) return;
+        _talking = on;
+        List<Entry> list;
+        lock (_gate) list = _rooms.Values.Where(r => r.Track is not null).ToList();
+        foreach (var e in list)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    if (on) e.Track!.Unmute();
+                    else e.Track!.Mute();
+                    await Task.CompletedTask;
+                }
+                catch (Exception ex) { Log?.Invoke($"[{e.Name}] 静音切换失败：{ex.Message}"); }
+            });
+        }
+    }
+
+    /// <summary>把一帧麦克风音频推给所有已发布房间。</summary>
+    public void PushMicFrame(short[] frame)
+    {
+        float peak = 0;
+        for (int i = 0; i < frame.Length; i++) peak = Math.Max(peak, Math.Abs((int)frame[i]) / 32768f);
+        Interlocked.Exchange(ref _txPeak, peak);
+        if (!_talking) return;
+
+        List<Entry> targets;
+        lock (_gate) targets = _rooms.Values.Where(r => r.Room is not null).ToList();
+        foreach (var e in targets)
+        {
+            if (e.Source is null) continue;
+            _ = PushOne(e, frame, peak);
+        }
+        Interlocked.Increment(ref _framesSent);
+        if (peak > 0.01f) Interlocked.Increment(ref _framesVoice);
+    }
+
+    private static async Task PushOne(Entry e, short[] frame, float peak)
+    {
+        try { await e.Source!.CaptureFrameAsync(new AudioFrame(frame, AudioService.SampleRate, 1, frame.Length)); }
+        catch { }
+    }
+
+    public async Task LeaveAllAsync()
+    {
+        List<Entry> list;
+        lock (_gate) list = _rooms.Values.ToList();
+        foreach (var e in list) await RemoveAsync(e);
+        Changed?.Invoke();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _disposed = true;
+        await LeaveAllAsync();
+    }
+}
