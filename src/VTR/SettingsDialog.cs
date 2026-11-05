@@ -27,12 +27,13 @@ public sealed class SettingsDialog : Form
         _inputs = new[] { "系统默认" }.Concat(AudioService.InputDevices()).ToArray();
         _outputs = new[] { "系统默认" }.Concat(AudioService.OutputDevices()).ToArray();
 
+        AutoScaleMode = AutoScaleMode.None;
+        Theme.Init(DeviceDpi);
         FormBorderStyle = FormBorderStyle.None;
         ClientSize = new Size(Theme.Px(520), Theme.Px(560));
         BackColor = Theme.Side;
         StartPosition = FormStartPosition.CenterParent;
         DoubleBuffered = true;
-        Theme.Init(DeviceDpi);
 
         int y = Theme.Px(72);
         Add("麦克风", () => _inputs[Math.Clamp(_cfg.Input + 1, 0, _inputs.Length - 1)], CycleInput, ref y);

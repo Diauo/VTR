@@ -30,6 +30,9 @@ public sealed class BgmService : IDisposable
     public BgmPlayback? Playback { get; private set; }
     public int CacheLimitMb { get; private set; } = 200;
     public bool Playing => _out is not null && _out.PlaybackState == PlaybackState.Playing;
+
+    /// <summary>仅用于界面预览：直接设定播放状态，不发网络请求。</summary>
+    public void PlaybackOverride(BgmPlayback pb) { Playback = pb; Changed?.Invoke(); }
     public string? PlayingName => Assets.FirstOrDefault(a => a.Id == _playingAsset)?.Name;
 
     public event Action<string>? Log;

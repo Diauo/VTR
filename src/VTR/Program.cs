@@ -20,21 +20,62 @@ internal static class Program
             return;
         }
 
+        // --render <png> <WxH> <scale> [api]：离屏渲染主界面（不依赖桌面分辨率）
+        if (args.Length >= 4 && args[0] == "--render")
+        {
+            try
+            {
+                var wh = args[2].Split('x');
+                int W = int.Parse(wh[0]), H = int.Parse(wh[1]);
+                Theme.OverrideScale(float.Parse(args[3]));
+                MainForm.RenderOnly = true;
+                using var form = new MainForm();
+                if (args.Length >= 5 && args[4] == "demo") form.DemoPopulate();
+                else if (args.Length >= 5) form.AutoConnectAsync(args[4]).GetAwaiter().GetResult();
+                using var bmp = new Bitmap(W, H);
+                using (var g = Graphics.FromImage(bmp)) form.PaintCore(g, new Size(W, H));
+                bmp.Save(args[1], System.Drawing.Imaging.ImageFormat.Png);
+                Console.Out.Flush();
+                Console.WriteLine($"RENDER_OK {args[1]} {W}x{H} S={Theme.S:0.00} font={Theme.Body.Height}");
+            }
+            catch (Exception ex) { Console.WriteLine("RENDER_FAIL " + ex); }
+            return;
+        }
+
         // --shot <png>：截一张主窗口图（用于远程核对 UI）
         if (args.Length >= 2 && args[0] == "--shot")
         {
-            var f = new MainForm();
+            // 可选：--shot <png> <api> [scale] [workWxH]  用于模拟 125%/150% 缩放
+            if (args.Length >= 4 && float.TryParse(args[3], out var sc) && sc > 0.1f && sc < 4f)
+            {
+                Theme.OverrideScale(sc);
+                if (args.Length >= 5)
+                {
+                    var wh = args[4].Split('x');
+                    if (wh.Length == 2 && int.TryParse(wh[0], out var ww) && int.TryParse(wh[1], out var hh))
+                        MainForm.SimulatedWorkArea = new Size(ww, hh);
+                }
+            }
+            var f = new MainForm { TopMost = true, StartPosition = FormStartPosition.Manual };
+            f.Location = new Point(20, 20);
             if (args.Length >= 3) _ = f.AutoConnectAsync(args[2]);
-            var t = new System.Windows.Forms.Timer { Interval = args.Length >= 3 ? 4200 : 1200 };
+            var t = new System.Windows.Forms.Timer { Interval = args.Length >= 3 ? 4500 : 1500 };
             t.Tick += (_, _) =>
             {
                 t.Stop();
                 try
                 {
+                    f.Activate();
+                    Application.DoEvents();
+                    System.Threading.Thread.Sleep(180);
+                    var r = f.Bounds;
                     using var bmp = new Bitmap(f.Width, f.Height);
                     f.DrawToBitmap(bmp, new Rectangle(0, 0, f.Width, f.Height));
                     bmp.Save(args[1], System.Drawing.Imaging.ImageFormat.Png);
-                    Console.WriteLine("SHOT_OK " + args[1]);
+                    var wa = Screen.PrimaryScreen!.WorkingArea;
+                    Console.WriteLine($"SHOT_OK {args[1]} dpi={f.DeviceDpi} S={Theme.S:0.00} " +
+                                      $"client={f.ClientSize.Width}x{f.ClientSize.Height} bounds={r.Width}x{r.Height} " +
+                                      $"work={wa.Width}x{wa.Height} font={Theme.Body.Height}");
                 }
                 catch (Exception ex) { Console.WriteLine("SHOT_FAIL " + ex.Message); }
                 f.Close();

@@ -35,6 +35,7 @@ public sealed class MainForm : Form
     private Color _stateColor = Theme.TextFaint;
     private bool _connecting;
     private bool _drawerOpen;
+    private bool _demo;
     private bool _pttDown;
     private DateTime _txSince = DateTime.MinValue;
     private float _micLevel;
@@ -51,26 +52,62 @@ public sealed class MainForm : Form
     private string _hover = "";
     private float _anim;
 
+    /// <summary>离屏渲染模式：不启动音频/VR/网络，只画界面。</summary>
+    public static bool RenderOnly { get; set; }
+
     public MainForm()
     {
         Text = "VTR 虚拟战术无线电";
+        AutoScaleMode = AutoScaleMode.None;      // 布局自己按 DPI 算，交给 WinForms 会双重缩放
         FormBorderStyle = FormBorderStyle.None;
         BackColor = Theme.Bg;
-        ClientSize = new Size(1120, 760);
-        MinimumSize = new Size(940, 640);
+        Theme.Init(DeviceDpi);                   // 先定缩放系数，再定窗口大小
+        ApplySize();
         DoubleBuffered = true;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
         StartPosition = FormStartPosition.CenterScreen;
-        Theme.Init(DeviceDpi);
 
-        Wire();
-        _tick.Start();
+        if (!RenderOnly)
+        {
+            Wire();
+            _tick.Start();
+        }
     }
 
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
+        var before = Theme.S;
         Theme.Init(DeviceDpi);
+        if (Math.Abs(before - Theme.S) > 0.01f)          // 句柄创建后拿到真实 DPI，重设窗口尺寸
+        {
+            ApplySize();
+            Invalidate();
+        }
+    }
+
+    /// <summary>按 DPI 取窗口尺寸，并保证不超出屏幕可用区（高缩放下 1120×760 会撑出屏幕）。</summary>
+    /// <summary>模拟渲染用：强制工作区尺寸，便于在固定分辨率下检查布局。</summary>
+    public static Size? SimulatedWorkArea { get; set; }
+
+    private void ApplySize()
+    {
+        var want = new Size(Theme.Px(1120), Theme.Px(760));
+        var wa = SimulatedWorkArea is { Width: > 0 } sim
+            ? new Rectangle(Point.Empty, sim)
+            : (Screen.FromPoint(Cursor.Position) ?? Screen.PrimaryScreen!).WorkingArea;
+        int w = Math.Min(want.Width, wa.Width - Theme.Px(32));
+        int h = Math.Min(want.Height, wa.Height - Theme.Px(32));
+        ClientSize = new Size(w, h);
+        MinimumSize = new Size(Math.Min(Theme.Px(940), w), Math.Min(Theme.Px(640), h));
+    }
+
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+        Theme.Init(e.DeviceDpiNew);
+        ApplySize();
+        Invalidate();
     }
 
     // ================================================================ 服务装配
@@ -167,7 +204,8 @@ public sealed class MainForm : Form
             _ptt.ForceOff("切换频道");
             _voice.SetTalking(false);
             var recipe = await _ctl.SelectChannelAsync(ch.Id);
-            await _voice.ApplyRecipeAsync(recipe.Rooms(), _ctl.Identity ?? "", _ctl.ServerWs ?? "");
+            if (!RenderOnly)                                  // 渲染模式只取配方，不建媒体连接
+                await _voice.ApplyRecipeAsync(recipe.Rooms(), _ctl.Identity ?? "", _ctl.ServerWs ?? "");
 
             _channelId = ch.Id;
             _channelName = ch.Name;
@@ -208,14 +246,16 @@ public sealed class MainForm : Form
     }
 
     // ================================================================ 绘制
-    protected override void OnPaint(PaintEventArgs e)
+    protected override void OnPaint(PaintEventArgs e) => PaintCore(e.Graphics, ClientSize);
+
+    /// <summary>把整个界面画到任意尺寸的画布上（截图 / 多 DPI 模拟都走这里）。</summary>
+    public void PaintCore(Graphics g, Size canvas)
     {
-        var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
         g.Clear(Theme.Bg);
 
-        int W = ClientSize.Width, H = ClientSize.Height;
+        int W = canvas.Width, H = canvas.Height;
         float sideW = Theme.Fx(252);
         var side = new RectangleF(0, 0, sideW, H);
         var main = new RectangleF(sideW, 0, W - sideW, H);
@@ -245,8 +285,8 @@ public sealed class MainForm : Form
         // 状态点 + 呼号
         float cy = y + Theme.Fx(40);
         Draw.Circle(g, x + Theme.Fx(4), cy + Theme.Fx(6), Theme.Fx(3.2f), _stateColor);
-        Draw.Text(g, string.IsNullOrEmpty(_ctl.Callsign) ? "未登录" : _ctl.Callsign, Theme.Body, Theme.TextDim, x + Theme.Fx(16), cy);
-        Draw.Text(g, $"{_state} · {_voice.RoomCount} 个房间", Theme.Tiny, Theme.TextFaint, x + Theme.Fx(16), cy + Theme.Fx(18));
+        Draw.Text(g, _demo ? "炎黄" : string.IsNullOrEmpty(_ctl.Callsign) ? "未登录" : _ctl.Callsign, Theme.Body, Theme.TextDim, x + Theme.Fx(16), cy);
+        Draw.Text(g, $"{_state} · {(_demo ? 3 : _voice.RoomCount)} 个房间", Theme.Tiny, Theme.TextFaint, x + Theme.Fx(16), cy + Theme.Fx(18));
 
         y = cy + Theme.Fx(52);
 
@@ -314,7 +354,7 @@ public sealed class MainForm : Form
         DrawIconButton(g, _drawerBtn, _drawerOpen, "menu");
         DrawIconButton(g, _settingsBtn, _hover == "settings", "gear");
 
-        if (_ctl.Sid is null)
+        if (_ctl.Sid is null && !_demo)
         {
             DrawDisconnected(g, r, x, y);
             return;
@@ -697,6 +737,37 @@ public sealed class MainForm : Form
     private bool IsVrReady() => _vr.IsInitialized;
 
     private static string First(string s) => string.IsNullOrEmpty(s) ? "?" : s[..1];
+
+    /// <summary>布局预览用：塞入一组假数据，不连网也能看到"已连接"的完整界面。</summary>
+    public void DemoPopulate()
+    {
+        _demo = true;
+        _state = "已连接"; _stateColor = Theme.Accent;
+        _channelId = "demo-ch"; _channelName = "公共频道"; _channelNo = 1;
+        _bindings = new List<BindingTarget>
+        {
+            new("demo-b1", "全体广播", 80, "t"),
+            new("demo-b2", "玩家指挥部", 60, "t")
+        };
+        _members = new List<ControlClient.Member>
+        {
+            new("me", "炎黄", "demo-ch", "公共频道"),
+            new("a", "栗子", "demo-ch", "公共频道"),
+            new("b", "雷子", "demo-ch", "公共频道"),
+            new("c", "Kestrel", "demo-ch", "公共频道"),
+            new("d", "阿岚", "demo-ch", "公共频道"),
+            new("e", "老鹰", "demo-ch", "公共频道"),
+            new("f", "小满", "demo-ch", "公共频道"),
+            new("g", "北风", "demo-ch", "公共频道")
+        };
+        _lastAudio["demo-ch|a"] = DateTime.UtcNow;
+        _bgm.ChannelId = "demo-b1";
+        _bgm.Assets.Add(new BgmAsset("demo1", "战斗 BGM.mp3", "h1", 5_500_000));
+        _bgm.PlaybackOverride(new BgmPlayback("demo1", DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 134, 0, false, "导演"));
+        _events.Add($"{DateTime.Now:HH:mm:ss}|已连接 · 3 个房间");
+        _events.Add($"{DateTime.Now:HH:mm:ss}|栗子 加入 公共频道");
+        _ptt.ManualPtt = false;
+    }
 
     /// <summary>自检/截图用：直接把窗口连上服务器并进入第一个频道。</summary>
     public async Task AutoConnectAsync(string api)

@@ -21,12 +21,13 @@ public sealed class BgmForm : Form
     {
         _bgm = bgm;
         _channels = channels;
+        AutoScaleMode = AutoScaleMode.None;
+        Theme.Init(DeviceDpi);
         FormBorderStyle = FormBorderStyle.None;
         ClientSize = new Size(Theme.Px(520), Theme.Px(480));
         BackColor = Theme.Side;
         StartPosition = FormStartPosition.CenterParent;
         DoubleBuffered = true;
-        Theme.Init(DeviceDpi);
 
         _upload.SetBounds(Theme.Px(26), Theme.Px(480 - 70), Theme.Px(130), Theme.Px(40));
         _stop.SetBounds(Theme.Px(166), Theme.Px(480 - 70), Theme.Px(120), Theme.Px(40));

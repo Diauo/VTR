@@ -28,12 +28,13 @@ public sealed class ConnectDialog : Form
 
     public ConnectDialog(AppConfig cfg)
     {
+        AutoScaleMode = AutoScaleMode.None;
+        Theme.Init(DeviceDpi);
         FormBorderStyle = FormBorderStyle.None;
         ClientSize = new Size(Theme.Px(520), Theme.Px(392));
         BackColor = Theme.Side;
         StartPosition = FormStartPosition.CenterParent;
         DoubleBuffered = true;
-        Theme.Init(DeviceDpi);
 
         _server.Value = cfg.ServerApi;
         _callsign.Value = string.IsNullOrWhiteSpace(cfg.Callsign) ? RandomCallsign() : cfg.Callsign;

@@ -44,9 +44,19 @@ internal static class Theme
     public const string UiFont = "Microsoft YaHei UI";
     public const string NumFont = "Cascadia Mono";
 
+    private static bool _locked;
+
     public static void Init(float dpi)
     {
-        S = dpi / 96f;
+        if (_locked) return;          // 模拟渲染时锁定缩放，不被真实 DPI 覆盖
+        OverrideScale(dpi / 96f);
+    }
+
+    /// <summary>强制缩放（用于在任意 DPI 下模拟渲染，验证 125% / 150% 不错位）。</summary>
+    public static void OverrideScale(float s)
+    {
+        _locked = true;
+        S = s;
         Body = F(12.5f);
         BodyBold = F(12.5f, FontStyle.Bold);
         Small = F(11f);
