@@ -45,7 +45,7 @@ VTR 是通用、轻量、可独立部署的战术无线电：不预设社团编�
 | `User` | 用户 ID、显示名、状态（启用/禁用） |
 | `Credential` | 挂在 `user_id` 上：固定 Token 或密码哈希。**同一用户可同时有两种凭证，指向同一身份** |
 | `Channel` | `channelId`（不可变，用作通话 Room 名）、名称、描述、标签、访问类型、软人数上限、**绑定列表 `bindings[]`** |
-| `BroadcastSource` | 广播源：ID、显示名、所在 Room、轨道名、优先级、发布权限。`bindings[]` 指向它 |
+| `BroadcastSource` | 广播源：ID、显示名、Room（**一个源一个 Room**）、优先级、发布权限。BGM 类源无 Room |
 | `ChannelPermission` | (user, channel) → `listen` / `transmit` / `manage` |
 | `SystemPermission` | (user) → `channel.create` / `broadcast.publish` / `broadcast.emergency` / `bgm.control` / `member.kick` / `member.manage` |
 | `ServerSettings` | 启用的认证方式、软上限默认值、BGM 素材表 |
@@ -143,8 +143,8 @@ Token 只向 VTR 服务端证明身份，**绝不直接当 LiveKit 凭证**。�
 
 **监听别的频道** = 在配方里绑定对方通话 Room（room 级源），不再需要"同时加入多个战术频道"的隐式规则。
 
-**连接预算：** 通话 Room 1 条 + 广播受众 Room 1~2 条 = 常态 2~3 条，
-与频道数量无关（频道再多也不增加连接）。
+**连接预算：** 通话 Room 1 条 + 每个绑定的语音源 1 条 = 常态 2~4 条，
+与频道数量无关（频道再多也不增加连接，只与绑定源个数有关）。
 
 ### 5.2 发布策略：有 transmit 才发布，PTT 用 mute
 
@@ -156,41 +156,37 @@ Token 只向 VTR 服务端证明身份，**绝不直接当 LiveKit 凭证**。�
 - 不使用 `unpublish` 做 PTT：省了 receiver 但要重新协商（200~400 ms），手感不可接受。
 - 发射中切换频道：**先结束旧发射**，必须松开再按才向新频道发，避免串台。
 
-### 5.3 广播层：源住在受众 Room 里，频道只是绑定
+### 5.3 广播层：一个源一条连接，绑定即授权
 
-**广播源与频道解耦。** 一个广播源 = 某条受众 Room 里的一条轨道（或整个 Room）；
-频道通过 `bindings[]` 决定"在这个频道里能听到哪些源"。
+域模型里**没有"受众"这个实体**。只有三样东西：
 
-**Room 的划分原则：受众边界用 Room，细分用轨道权限。**
-
-| 场景 | 做法 | 隔离强度 |
+| 关系 | 内容 | 谁配置 |
 |---|---|---|
-| 玩家 vs NPC 的指挥部广播 | 各自独立 Room（`bc-players` / `bc-npcs`） | **token 级**：拿不到 Room token 就进不来 |
-| 同一受众组里的多个广播源（全体、后勤、观察员…） | 同一 Room，多条轨道 | **服务端轨道授权**（见下） |
-| 必须绝对保密的源 | 单独一个 Room | token 级 |
+| 用户 → 频道 | `listen` / `transmit` / `manage`（按人员识别） | 管理员 |
+| 频道 → 广播源 | `bindings[]` | 管理员预先配置 |
+| 广播源 → 一条 LiveKit Room | 传播通道（BGM 类源除外，它是数据指令） | 服务器 |
 
-**同一 Room 内的轨道级隔离不是"客户端自觉"。**
-`Livekit.Rtc.Dotnet 0.1.4` 已提供发布方接口（本次已核对 SDK 元数据）：
+**"谁能收到某条广播"不是一个配置项，而是一个推论：**
+你在哪个频道 + 那个频道绑了哪些源 + 你有没有该频道的 `listen` 权限。
 
-```
-LocalParticipant.SetTrackSubscriptionPermissions(bool allParticipantsAllowed,
-                                                 ParticipantTrackPermission[] permissions)
-ParticipantTrackPermission { ParticipantIdentity, AllowAll, AllowedTrackSids[] }
-```
+**实现：一个广播源 = 一个独立 Room。** 客户端只连接"当前频道绑定的源"，
+服务端只给"有权限且频道绑定"的人签该 Room 的 token。
+**没绑定的源，连 token 都拿不到** —— 因此不需要白名单，也不需要轨道级订阅控制。
 
-发布者声明"哪些身份可以订阅我这条轨道"，由 SFU 执行 —— 改造过的客户端也收不到未授权的媒体。
-因此"同一阵营内多听一路"这个洞是可以堵上的，代价只是发布方要在成员变化时更新一次名单。
+| 源 | Room | 谁拿到 token |
+|---|---|---|
+| DIR_ALL 全体导演 | `bc-dir-all` | 所有绑定了它的频道成员 |
+| CMD_PLAYER 玩家指挥 | `bc-cmd-player` | 只有绑定了它的玩家频道成员 |
+| DIR_NPC NPC 导演 | `bc-dir-npc` | 只有绑定了它的 NPC 频道成员 |
+| BGM_* | 无 Room | 绑定了它的频道收数据指令，本地播放 |
 
-**默认策略（保持轻量）：**
-- 受众 Room 内的源用 `allParticipantsAllowed=true`（进得来就听得见），零名单维护
-- 需要区分"组内谁能听"的源，再切成 `allowedTrackSids` 模式
+**成本**：每多绑一个**语音**源就多一条连接。建议单频道绑定语音源 ≤3，
+即每客户端常态 ≤4 条连接（1 通话 + 3 广播）。BGM 源不计入连接。
 
-**这正好覆盖现有需求：** BGM 面向全体、玩家指挥部只给玩家、NPC 有自己导演广播，
-而且新增第四个受众组只是多建一个 Room + 一条配置，**不改代码**。
+**改绑定只影响订阅，不影响通话**：客户端 diff 配方，进/出对应 Room，通话 Room 不动。
 
-**"缴获电台"这类临时事件**：给频道配方临时加绑 `CMD_PLAYER`，
-服务端签发一张**限时 token**（到期或事件结束即 `RemoveParticipant`）。
-不需要为此改权限表，也不需要玩家重连 —— 配方热更新即可。
+**"缴获电台"**：给频道临时加绑 `CMD_PLAYER` → 服务端为该频道成员签发限时 token →
+客户端加入 → 事件结束 `RemoveParticipant` 并推回旧配方。权限表不动，玩家不重连。
 
 ### 5.4 权限变更的实时生效
 
@@ -221,7 +217,7 @@ ParticipantTrackPermission { ParticipantIdentity, AllowAll, AllowedTrackSids[] }
 | 频道改名/描述/标签/访问类型 | 该频道 `manage` | ✅ | ✅ |
 | 删除频道 | 该频道 `manage` | ✅ | ✅ |
 | 频道授权（listen/transmit/manage） | 该频道 `manage` + `member.manage` | ✅ | ✅ |
-| 广播频道授权（含受众组） | 该频道 `manage` + `member.manage` | ✅ | ✅ |
+| 广播源创建与绑定 | 该频道 `manage`（绑定）；源的创建需 `broadcast.publish` | ✅ | ✅ |
 | 用户/凭证/认证模式 | 管理员账号 | — | ✅ |
 | 全局广播 / BGM | `broadcast.*` / `bgm.control` | ✅ 发起 | ✅ 配置 |
 
@@ -338,8 +334,8 @@ TRANSMITTING --释放--> IDLE
 
 - **BGM 也是频道绑定的一项**：`bindings[]` 里的 `BGM_*` 是数据源，不是媒体源
 - 服务器存素材 + 时间戳，客户端下载缓存并按服务器时间本地播放（服务器零媒体出向）
-- **BGM 指令带受众**：可发给全体，也可只发给某个广播频道的受众（玩家专属 BGM / NPC 专属氛围乐）。
-  BGM 是控制指令 + 本地播放，**不占任何媒体连接**，受众字段零成本
+- **BGM 也是一种绑定源**：频道绑了哪个 BGM 源，就播哪个（玩家专属 BGM / NPC 专属氛围乐只是不同绑定）。
+  BGM 是数据指令 + 本地播放，**不占任何媒体连接**
 - 管理员 BGM 指令经服务端鉴权；素材按哈希/版本标识，不接受任意外部 URL
 - 广播语音出现 → BGM 自动压低（默认 12 dB），结束后平滑恢复，可关闭
 - 后续若需实时直播音乐，再加专门广播源，不预先引入 Ingress/转码
@@ -378,8 +374,8 @@ TRANSMITTING --释放--> IDLE
 | T13 | 1/2/3/5 Room 性能 | 体积、内存、CPU、延迟可复现记录 |
 | T14 | 干净 Windows 自包含 | 无需装 .NET，音频与 SteamVR 正常 |
 | T15 | 广播与 BGM | 广播优先级最高；BGM 自动压低；普通用户无法发起 |
-| T16 | 广播受众隔离 | NPC 客户端**无法**收到玩家指挥部广播（改客户端也收不到媒体）；未授权者拿不到该 Room token |
-| T17 | 多受众并存 | 全体 + 玩家 + NPC 各自只听到绑定的源 |
+| T16 | 广播隔离 | NPC 频道成员**拿不到** `bc-cmd-player` 的 token，改客户端也进不去 |
+| T17 | 多源绑定 | 频道绑定 3 个源即 3 条连接；没绑定的源收不到、也签不出 token |
 | T18 | 配方热更新 | 导演给某频道临时加绑/解绑，客户端 2 s 内增减订阅，**不重连、不中断通话** |
 | T19 | 缴获电台 | 限时 token 授权成功；到期后自动失效，被授权方回到原配方 |
 
