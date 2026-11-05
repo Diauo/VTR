@@ -14,6 +14,7 @@ public sealed class MainForm : Form
     private readonly AudioService _audio = new();
     private readonly VrInputService _vr = new();
     private readonly PttController _ptt = new();
+    private readonly BgmService _bgm = new();
 
     private readonly System.Windows.Forms.Timer _ui = new() { Interval = 100 };
 
@@ -29,6 +30,7 @@ public sealed class MainForm : Form
     private readonly ListBox _lstChannels = new();
     private readonly Button _btnJoinChannel = new();
     private readonly Button _btnRefresh = new();
+    private readonly Button _btnBgm = new();
     private readonly Label _lblChannelHint = new();
 
     private readonly ComboBox _cbInput = new();
@@ -134,6 +136,9 @@ public sealed class MainForm : Form
         _btnRefresh.Text = "刷新";
         _btnRefresh.SetBounds(220, 184, 80, 26);
         pCh.Controls.Add(_btnRefresh);
+        _btnBgm.Text = "播放列表";
+        _btnBgm.SetBounds(308, 184, 92, 26);
+        pCh.Controls.Add(_btnBgm);
         _lblChannelHint.SetBounds(12, 214, 388, 20);
         _lblChannelHint.ForeColor = Theme.TextDim;
         pCh.Controls.Add(_lblChannelHint);
@@ -326,6 +331,7 @@ public sealed class MainForm : Form
         _ptt.Changed += on =>
         {
             _voice.SetTalking(on);
+            _bgm.SetDucked(on);
             Ui(() =>
             {
                 _lblPtt.Text = on ? "发射" : "待机";
@@ -340,6 +346,7 @@ public sealed class MainForm : Form
         _btnJoinChannel.Click += async (_, _) => await JoinSelectedChannelAsync();
         _btnRefresh.Click += async (_, _) => await RefreshChannelsAsync();
         _btnTest.Click += async (_, _) => await TestAudioAsync();
+        _btnBgm.Click += (_, _) => OpenBgm();
         _cbInput.SelectedIndexChanged += (_, _) => SwitchInput();
         _cbOutput.SelectedIndexChanged += (_, _) => SwitchOutput();
         _cbPttMode.SelectedIndexChanged += (_, _) =>
@@ -492,6 +499,12 @@ public sealed class MainForm : Form
             var recipe = await _ctl.SelectChannelAsync(channelId);
             await _voice.ApplyRecipeAsync(recipe.Rooms(), _ctl.Identity ?? "", _ctl.ServerWs ?? "");
             _currentChannelId = channelId;
+            _bgm.ApiBase = _ctl.BaseUrl;
+            _bgm.Sid = _ctl.Sid ?? "";
+            _bgm.ChannelId = recipe.Bindings.FirstOrDefault()?.ChannelId ?? "";
+            _bgmChannels = recipe.Bindings.Select(b => (b.ChannelId, b.Name)).ToList();
+            _bgmLoadedFor = _bgm.ChannelId;
+            if (!string.IsNullOrEmpty(_bgm.ChannelId)) await _bgm.LoadAsync(_bgm.ChannelId!);
             _lblCurrent.Text = "当前频道：" + recipe.Talk.Name +
                 (recipe.Bindings.Count > 0 ? $"（绑定 {string.Join("、", recipe.Bindings.Select(b => b.Name))}）" : "");
             _lastAudio.Clear();
@@ -503,6 +516,18 @@ public sealed class MainForm : Form
             Log("切换频道失败：" + ex.Message);
             MessageBox.Show(this, ex.Message, "切换频道失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
+    }
+
+    private List<(string Id, string Name)> _bgmChannels = new();
+    private string? _bgmLoadedFor;
+
+    private void OpenBgm()
+    {
+        if (_ctl.Sid is null) { Log("先连接服务器"); return; }
+        _bgm.ApiBase = _ctl.BaseUrl;
+        _bgm.Sid = _ctl.Sid;
+        if (_bgmChannels.Count == 0) { Log("当前频道没有绑定广播频道"); return; }
+        new BgmForm(_bgm, _bgmChannels).Show(this);
     }
 
     private async Task RefreshChannelsAsync()
@@ -573,6 +598,8 @@ public sealed class MainForm : Form
             var list = await _ctl.MembersAsync();
             _members = list;
             Ui(RefreshMembers);
+            if (!string.IsNullOrEmpty(_bgm.ChannelId) && _bgmLoadedFor == _bgm.ChannelId)
+                await _bgm.LoadAsync(_bgm.ChannelId);
         }
         catch { /* 轮询失败不影响语音 */ }
     }
