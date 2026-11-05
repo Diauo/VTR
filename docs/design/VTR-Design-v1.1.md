@@ -44,7 +44,8 @@ VTR 是通用、轻量、可独立部署的战术无线电：不预设社团编�
 |---|---|
 | `User` | 用户 ID、显示名、状态（启用/禁用） |
 | `Credential` | 挂在 `user_id` 上：固定 Token 或密码哈希。**同一用户可同时有两种凭证，指向同一身份** |
-| `Channel` | `channelId`（不可变，用作 Room 名）、名称、描述、标签、访问类型、软人数上限 |
+| `Channel` | `channelId`（不可变，用作通话 Room 名）、名称、描述、标签、访问类型、软人数上限、**绑定列表 `bindings[]`** |
+| `BroadcastSource` | 广播源：ID、显示名、所在 Room、轨道名、优先级、发布权限。`bindings[]` 指向它 |
 | `ChannelPermission` | (user, channel) → `listen` / `transmit` / `manage` |
 | `SystemPermission` | (user) → `channel.create` / `broadcast.publish` / `broadcast.emergency` / `bgm.control` / `member.kick` / `member.manage` |
 | `ServerSettings` | 启用的认证方式、软上限默认值、BGM 素材表 |
@@ -121,11 +122,29 @@ Token 只向 VTR 服务端证明身份，**绝不直接当 LiveKit 凭证**。�
 
 ## 5. 媒体拓扑
 
-### 5.1 频道 = LiveKit Room，客户端并行多连接
+### 5.1 频道 = 通话 Room + 一份绑定配方（recipe）
 
-一个用户同时连接其有权监听的所有 Room（建议 ≤3），每个 Room 独立 token。
-`AutoSubscribe` 由服务端 token 的 `canSubscribe` 控制，权限隔离在服务端完成，
-不依赖"客户端不订阅不该听的轨道"。
+**频道是唯一的配置单元，玩家只选频道，听什么由频道的绑定决定。**
+
+```jsonc
+// 广播源（服务器定义，与频道解耦）
+"DIR_ALL":    { "room": "bc-all",    "track": "dir-all",    "priority": 90 },
+"CMD_PLAYER": { "room": "bc-players","track": "cmd-player", "priority": 80 },
+"DIR_NPC":    { "room": "bc-npcs",   "track": "dir-npc",    "priority": 80 },
+"BGM_BATTLE": { "room": null,        "priority": 30 }   // BGM 走数据指令，不占媒体
+
+// 频道
+"player-alpha": { "talk": "ch-alpha", "bindings": ["DIR_ALL", "CMD_PLAYER", "BGM_BATTLE"] },
+"npc-main":     { "talk": "ch-npc",   "bindings": ["DIR_ALL", "DIR_NPC",    "BGM_AMBIENT"] }
+```
+
+玩家切频道 → 服务端返回该频道的**完整配方**（通话 Room + 绑定源 + 各自 token + 配方版本号），
+客户端照着连接、订阅、混音。客户端不持有"该听谁"的判断逻辑。
+
+**监听别的频道** = 在配方里绑定对方通话 Room（room 级源），不再需要"同时加入多个战术频道"的隐式规则。
+
+**连接预算：** 通话 Room 1 条 + 广播受众 Room 1~2 条 = 常态 2~3 条，
+与频道数量无关（频道再多也不增加连接）。
 
 ### 5.2 发布策略：有 transmit 才发布，PTT 用 mute
 
@@ -137,35 +156,41 @@ Token 只向 VTR 服务端证明身份，**绝不直接当 LiveKit 凭证**。�
 - 不使用 `unpublish` 做 PTT：省了 receiver 但要重新协商（200~400 ms），手感不可接受。
 - 发射中切换频道：**先结束旧发射**，必须松开再按才向新频道发，避免串台。
 
-### 5.3 广播层：广播频道 = 一个受众组
+### 5.3 广播层：源住在受众 Room 里，频道只是绑定
 
-**不引入"全体""阵营""NPC"这类内置概念。** 广播就是 `kind=broadcast` 的普通频道，
-**一个广播频道 = 一个受众组**：
+**广播源与频道解耦。** 一个广播源 = 某条受众 Room 里的一条轨道（或整个 Room）；
+频道通过 `bindings[]` 决定"在这个频道里能听到哪些源"。
 
-- 谁有该频道的 `listen` 权限，谁就自动加入（客户端自动连接，不需要手动选）
-- 谁有该频道的 `transmit`（配合 `broadcast.publish` / `broadcast.emergency`），谁才能在其中发言
-- 每个广播频道一个 Room —— **受众隔离由 Room 边界保证**，改客户端也听不到没有权限的组
-- 客户端把广播音频按最高优先级混入，并按等级自动压低其他频道与 BGM
+**Room 的划分原则：受众边界用 Room，细分用轨道权限。**
 
-社团自建的典型部署（是配置，不是内置）：
-
-| 广播频道 | 受众（listen） | 发布者（transmit） |
+| 场景 | 做法 | 隔离强度 |
 |---|---|---|
-| 全体 | 所有人（含匿名） | 活动主持、紧急通知 |
-| 玩家指挥部 | 玩家方 | 玩家指挥 |
-| NPC 导演 | NPC 方 | NPC 导演 |
+| 玩家 vs NPC 的指挥部广播 | 各自独立 Room（`bc-players` / `bc-npcs`） | **token 级**：拿不到 Room token 就进不来 |
+| 同一受众组里的多个广播源（全体、后勤、观察员…） | 同一 Room，多条轨道 | **服务端轨道授权**（见下） |
+| 必须绝对保密的源 | 单独一个 Room | token 级 |
 
-这正好解决"BGM 面向全体、玩家指挥部只给玩家、NPC 有自己导演广播"的场景，
-而且社团想加第四个受众组（比如后勤、观察员）时，只是再建一个频道，**不需要改代码**。
+**同一 Room 内的轨道级隔离不是"客户端自觉"。**
+`Livekit.Rtc.Dotnet 0.1.4` 已提供发布方接口（本次已核对 SDK 元数据）：
 
-**"全体"不是特殊机制**：它就是一个所有人都被授权 `listen` 的广播频道。
-若想让某个阵营也能听到另一个组的广播，只需给该组加 `listen` 权限，无需任何新逻辑。
+```
+LocalParticipant.SetTrackSubscriptionPermissions(bool allParticipantsAllowed,
+                                                 ParticipantTrackPermission[] permissions)
+ParticipantTrackPermission { ParticipantIdentity, AllowAll, AllowedTrackSids[] }
+```
 
-**成本**：广播频道只有 1~2 个发布者，订阅端点极少，单个 Room 的增量开销远低于战术频道
-（战术频道 8 人可发就有 8 条订阅）。建议**每个用户加入的广播频道 ≤2**（通常是自己阵营 + 全体）。
+发布者声明"哪些身份可以订阅我这条轨道"，由 SFU 执行 —— 改造过的客户端也收不到未授权的媒体。
+因此"同一阵营内多听一路"这个洞是可以堵上的，代价只是发布方要在成员变化时更新一次名单。
 
-**为什么不做成"单 Room + 客户端按标签过滤"**：那依赖客户端自律，
-NPC 改个客户端就能偷听玩家指挥 —— 对角色扮演来说是作弊，必须服务端隔离。
+**默认策略（保持轻量）：**
+- 受众 Room 内的源用 `allParticipantsAllowed=true`（进得来就听得见），零名单维护
+- 需要区分"组内谁能听"的源，再切成 `allowedTrackSids` 模式
+
+**这正好覆盖现有需求：** BGM 面向全体、玩家指挥部只给玩家、NPC 有自己导演广播，
+而且新增第四个受众组只是多建一个 Room + 一条配置，**不改代码**。
+
+**"缴获电台"这类临时事件**：给频道配方临时加绑 `CMD_PLAYER`，
+服务端签发一张**限时 token**（到期或事件结束即 `RemoveParticipant`）。
+不需要为此改权限表，也不需要玩家重连 —— 配方热更新即可。
 
 ### 5.4 权限变更的实时生效
 
@@ -173,6 +198,15 @@ NPC 改个客户端就能偷听玩家指挥 —— 对角色扮演来说是作�
 - 撤销 `listen` → **`RemoveParticipant` 把该用户移出对应 Room**（最可靠），客户端提示原因
 - 删除频道 → 先移除成员，再 `DeleteRoom`
 - token 过期不是撤销手段，不能等它自然失效
+
+### 5.5 配方版本与热更新
+
+- 每次绑定变更，服务器把 `ChannelBinding` 版本号 +1，经 WS 推给**该频道内**的客户端
+- 客户端拿到新配方后 **diff**：新增的源去订阅（`RemoteTrackPublication.SetSubscribed(true)`），
+  移除的源退订，音量/优先级更新 —— **全程不重连、不中断通话**
+- 配方带版本号，客户端只接受更高版本，防止乱序把旧配方盖回去
+- 若新配方要求进入一个此前没进过的 Room，服务器在推送里附带该 Room 的短期 token
+- 客户端本地缓存最近一次配方，断线重连时先用缓存恢复，再向服务器要最新版
 
 ## 6. 管理操作
 
@@ -232,14 +266,15 @@ LiveKit 无法直接搬人，只能由客户端重连：
 
 | 接口 | 作用 |
 |---|---|
-| `POST /api/session/join` | 认证（匿名/Token/密码任一），返回会话、呼号、授权频道清单（含 `kind`，广播频道自动加入） |
+| `POST /api/session/join` | 认证（匿名/Token/密码任一），返回会话、呼号、可进入的频道清单 |
+| `POST /api/session/select-channel` | **返回该频道的完整配方**：通话 Room、绑定源、各自 token、配方版本号 |
 | `GET /api/session/state` | 频道列表、权限、强制禁言状态、广播状态 |
-| `POST /api/session/tokens` | **一次签发全部授权频道的 LiveKit token**（避免 N 次往返） |
+| `POST /api/session/tokens` | 一次签发配方内全部 Room 的 LiveKit token（避免 N 次往返） |
 | `POST /api/session/leave` | 退出 |
 | `POST /api/channels` `PATCH /api/channels/{id}` `DELETE ...` | 频道 CRUD（`manage`） |
 | `PUT /api/channels/{id}/grants` | 频道授权 |
 | `POST /api/admin/kick` `POST /api/admin/mute` `POST /api/admin/move` | 在线管理 |
-| `GET /api/events` (WS) | 权限变化、被踢、被禁言、被移动、广播状态 |
+| `GET /api/events` (WS) | 权限变化、被踢、被禁言、被移动、**配方变更（带新版本号）**、广播状态 |
 
 ### 7.2 管理（WebUI）
 
@@ -301,6 +336,7 @@ TRANSMITTING --释放--> IDLE
 
 ## 9. BGM 与广播
 
+- **BGM 也是频道绑定的一项**：`bindings[]` 里的 `BGM_*` 是数据源，不是媒体源
 - 服务器存素材 + 时间戳，客户端下载缓存并按服务器时间本地播放（服务器零媒体出向）
 - **BGM 指令带受众**：可发给全体，也可只发给某个广播频道的受众（玩家专属 BGM / NPC 专属氛围乐）。
   BGM 是控制指令 + 本地播放，**不占任何媒体连接**，受众字段零成本
@@ -342,8 +378,10 @@ TRANSMITTING --释放--> IDLE
 | T13 | 1/2/3/5 Room 性能 | 体积、内存、CPU、延迟可复现记录 |
 | T14 | 干净 Windows 自包含 | 无需装 .NET，音频与 SteamVR 正常 |
 | T15 | 广播与 BGM | 广播优先级最高；BGM 自动压低；普通用户无法发起 |
-| T16 | 广播受众隔离 | NPC 客户端**无法**收到玩家指挥部广播（改客户端也不行）；未授权者拿不到该 Room token |
-| T17 | 多人多受众 | 全体 + 玩家 + NPC 三个广播频道并存，各自只听到自己的 |
+| T16 | 广播受众隔离 | NPC 客户端**无法**收到玩家指挥部广播（改客户端也收不到媒体）；未授权者拿不到该 Room token |
+| T17 | 多受众并存 | 全体 + 玩家 + NPC 各自只听到绑定的源 |
+| T18 | 配方热更新 | 导演给某频道临时加绑/解绑，客户端 2 s 内增减订阅，**不重连、不中断通话** |
+| T19 | 缴获电台 | 限时 token 授权成功；到期后自动失效，被授权方回到原配方 |
 
 ## 13. 分阶段
 
@@ -371,7 +409,7 @@ TRANSMITTING --释放--> IDLE
 |---|---|---|
 | 呼号 | 每次启动随机 | 首次填写、持久保存、支持中文 |
 | 身份 | 无 | 匿名 / Token / 密码三选一 |
-| 频道 | 单一房间 `vtr-poc` | 多 Room、公共/受限、权限 |
+| 频道 | 单一房间 `vtr-poc` | 通话 Room + 绑定配方（可热更新） |
 | 禁言 | 推静音帧 | `canPublish=false`，不发布轨道 |
 | PTT 门控 | 推等长静音 PCM | `SetMuted(true/false)` |
 | 广播 | 无 | 全局 Room |
