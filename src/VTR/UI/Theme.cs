@@ -49,13 +49,19 @@ internal static class Theme
     public static void Init(float dpi)
     {
         if (_locked) return;          // 模拟渲染时锁定缩放，不被真实 DPI 覆盖
-        OverrideScale(dpi / 96f);
+        Apply(dpi / 96f);
     }
 
     /// <summary>强制缩放（用于在任意 DPI 下模拟渲染，验证 125% / 150% 不错位）。</summary>
     public static void OverrideScale(float s)
     {
         _locked = true;
+        Apply(s);
+    }
+
+    /// <summary>真正设置缩放并重建字体（不改变锁定状态）。</summary>
+    private static void Apply(float s)
+    {
         S = s;
         Body = F(12.5f);
         BodyBold = F(12.5f, FontStyle.Bold);

@@ -30,6 +30,19 @@ internal static class Program
                 Theme.OverrideScale(float.Parse(args[3]));
                 MainForm.RenderOnly = true;
                 using var form = new MainForm();
+                if (args.Length >= 5 && args[4] == "dialog")
+                {
+                    using var audio = new AudioService();
+                    using var vr = new VrInputService();
+                    var cfg = VTR.Config.AppConfig.Load();
+                    using var dlg = new SettingsDialog(cfg, audio, new PttController(), vr, new BgmService());
+                    using var db = new Bitmap(dlg.Width, dlg.Height);
+                    dlg.DrawToBitmap(db, new Rectangle(0, 0, dlg.Width, dlg.Height));
+                    db.Save(args[1], System.Drawing.Imaging.ImageFormat.Png);
+                    Console.WriteLine("DIALOG_OK " + args[1] + " " + dlg.Width + "x" + dlg.Height);
+                    form.Dispose();
+                    return;
+                }
                 if (args.Length >= 5 && args[4] == "demo") form.DemoPopulate();
                 else if (args.Length >= 5) form.AutoConnectAsync(args[4]).GetAwaiter().GetResult();
                 using var bmp = new Bitmap(W, H);

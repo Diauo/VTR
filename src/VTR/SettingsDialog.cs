@@ -53,13 +53,21 @@ public sealed class SettingsDialog : Form
     }
 
     private void Add(string label, Func<string> value, Action onClick, ref int y)
-        => Add(label, value, () => { onClick(); }, ref y);
+        => AddRow(label, value, () => { onClick(); return Task.CompletedTask; }, ref y);
 
     private void Add(string label, Func<string> value, Func<Task> onClick, ref int y)
+        => AddRow(label, value, onClick, ref y);
+
+    private void AddRow(string label, Func<string> value, Func<Task> onClick, ref int y)
     {
         var row = new OptionRow { Label = label, Left = Theme.Px(26), Top = y, Width = Theme.Px(468) };
-        row.Tag = value;
-        row.Clicked += async () => { await onClick(); row.Value = value(); row.Invalidate(); };
+        row.Clicked += async () =>
+        {
+            try { await onClick(); }
+            catch (Exception ex) { Status("操作失败：" + ex.Message); }
+            row.Value = value();
+            row.Invalidate();
+        };
         Controls.Add(row);
         row.Value = value();
         _rows.Add(row);

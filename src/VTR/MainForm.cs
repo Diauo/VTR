@@ -309,7 +309,7 @@ public sealed class MainForm : Form
         fy += Theme.Fx(19);
         Draw.Text(g, $"上行 {_voice.FramesSent * 480 * 2 / 1024 / 1024} MB · {_voice.RoomCount} 个房间", Theme.Tiny, Theme.TextMuted, x + Theme.Fx(16), fy);
         fy += Theme.Fx(17);
-        Draw.Text(g, $"VTR 1.0 · {Environment.WorkingSet / 1024 / 1024} MB", Theme.Tiny, Theme.TextFaint, x + Theme.Fx(16), fy);
+        Draw.Text(g, $"VTR 1.0 · {PrivateMb()} MB", Theme.Tiny, Theme.TextFaint, x + Theme.Fx(16), fy);
     }
 
     private float DrawGroup(Graphics g, string title, List<ChannelInfo> list, float x, float y, float w)
@@ -366,7 +366,7 @@ public sealed class MainForm : Form
 
         var people = ChannelMembers();
         Draw.Text(g, $"{people.Count} 人在线" + (_bindings.Count > 0 ? $" · 绑定 {_bindings.Count} 个广播" : ""),
-            Theme.Small, Theme.TextMuted, x, y + Theme.Fx(62));
+            Theme.Small, Theme.TextMuted, x, y + Theme.Fx(68));
 
         // 发射计时（右上，紧贴图标左侧）
         if (_ptt.IsOn)
@@ -377,8 +377,8 @@ public sealed class MainForm : Form
         }
 
         // 成员
-        Draw.Text(g, "成员", Theme.Tiny, Theme.TextMuted, x, y + Theme.Fx(94));
-        DrawMembers(g, x, y + Theme.Fx(114), right - x);
+        Draw.Text(g, "成员", Theme.Tiny, Theme.TextMuted, x, y + Theme.Fx(98));
+        DrawMembers(g, x, y + Theme.Fx(118), right - x);
 
         // 底部坞
         float dockH = Theme.Fx(162);
@@ -391,7 +391,7 @@ public sealed class MainForm : Form
 
         // 电平与延迟
         float mx = _pttRect.Right + Theme.Fx(26);
-        float mw = Math.Min(Theme.Fx(300), right - mx - Theme.Fx(300));
+        float mw = Math.Min(Theme.Fx(250), right - mx - Theme.Fx(300));
         if (mw < Theme.Fx(120)) mw = Theme.Fx(120);
         DrawMeter(g, mx, dock.Y + Theme.Fx(26), mw);
         using (var sep = new Pen(Theme.Stroke))
@@ -735,6 +735,13 @@ public sealed class MainForm : Form
                                 && DateTime.UtcNow - kv.Value < TimeSpan.FromMilliseconds(600));
 
     private bool IsVrReady() => _vr.IsInitialized;
+
+    /// <summary>和任务管理器口径一致：私有工作集，而不是含共享页的 WorkingSet。</summary>
+    private static int PrivateMb()
+    {
+        try { using var p = Process.GetCurrentProcess(); p.Refresh(); return (int)(p.PrivateMemorySize64 / 1024 / 1024); }
+        catch { return 0; }
+    }
 
     private static string First(string s) => string.IsNullOrEmpty(s) ? "?" : s[..1];
 
