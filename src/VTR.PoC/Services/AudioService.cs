@@ -104,6 +104,18 @@ public sealed class AudioService : IDisposable
         wi.RecordingStopped += (_, e) =>
         {
             if (e.Exception is not null) UI.Log.Error("采集停止: " + e.Exception.Message);
+
+            // 非主动停止（异常或设备被抢占）→ 500ms 后自动重开，别等人去手动改设备
+            if (ReferenceEquals(_capture, wi))
+            {
+                _capture = null;
+                UI.Log.Warn("麦克风意外停止，尝试自动恢复…");
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(500);
+                    try { if (_capture is null) StartCapture(); } catch { }
+                });
+            }
         };
         wi.StartRecording();
         _capture = wi;
@@ -225,6 +237,9 @@ public sealed class AudioService : IDisposable
     {
         if (samples.Length == 0) return;
 
+        // 已经离开的参与者不要再给他建缓冲（否则会"复活"一条空流）
+        lock (_mixGate) { if (!_known.Contains(id)) return; }
+
         var ch = EnsureRemote(id);
         if (ch is null)
         {
@@ -239,7 +254,7 @@ public sealed class AudioService : IDisposable
         float peak = 0f;
         for (int i = 0; i < samples.Length; i++)
         {
-            float a = Math.Abs(samples[i]) / 32768f;
+            float a = Math.Abs((int)samples[i]) / 32768f;
             if (a > peak) peak = a;
         }
         Interlocked.Increment(ref _rxFrames);
@@ -318,7 +333,7 @@ public sealed class AudioService : IDisposable
             for (int i = 0; i + 1 < bytes; i += 2)
             {
                 short s = (short)(buffer[i] | (buffer[i + 1] << 8));
-                float v = Math.Abs(s) / 32768f;
+                float v = Math.Abs((int)s) / 32768f;
                 if (v > peak) peak = v;
             }
             return peak;
@@ -361,26 +376,37 @@ public sealed class AudioService : IDisposable
 
     private void OnData(object? sender, WaveInEventArgs e)
     {
-        float peak = 0f;
-        lock (_pendingGate)
+        // 采集回调里绝不能抛异常：一次未捕获的异常会让 NAudio 停掉录音，
+        // 之后就是"人还在说话但再也发不出声音"，而且只有重新选设备才会恢复。
+        try
         {
-            for (int i = 0; i + 1 < e.BytesRecorded; i += 2)
+            float peak = 0f;
+            lock (_pendingGate)
             {
-                short s = (short)(e.Buffer[i] | (e.Buffer[i + 1] << 8));
-                _pending.Add(s);
-                float a = Math.Abs(s) / 32768f;
-                if (a > peak) peak = a;
-
-                if (_pending.Count >= FrameSamples)
+                for (int i = 0; i + 1 < e.BytesRecorded; i += 2)
                 {
-                    var frame = new short[FrameSamples];
-                    for (int k = 0; k < FrameSamples; k++) frame[k] = _pending[k];
-                    _pending.RemoveRange(0, FrameSamples);
-                    FrameReady?.Invoke(frame);
+                    short s = (short)(e.Buffer[i] | (e.Buffer[i + 1] << 8));
+                    _pending.Add(s);
+                    // 注意：Math.Abs((short)-32768) 会抛 OverflowException，
+                    // 先转 int 再取绝对值，否则满量程负峰直接打死采集。
+                    float a = Math.Abs((int)s) / 32768f;
+                    if (a > peak) peak = a;
+
+                    if (_pending.Count >= FrameSamples)
+                    {
+                        var frame = new short[FrameSamples];
+                        for (int k = 0; k < FrameSamples; k++) frame[k] = _pending[k];
+                        _pending.RemoveRange(0, FrameSamples);
+                        FrameReady?.Invoke(frame);
+                    }
                 }
             }
+            MicLevel?.Invoke(peak);
         }
-        MicLevel?.Invoke(peak);
+        catch (Exception ex)
+        {
+            UI.Log.Error("采集回调异常（已忽略，采集继续）: " + ex.Message);
+        }
     }
 
     private static string Name(int count, int index, Func<int, string> get)

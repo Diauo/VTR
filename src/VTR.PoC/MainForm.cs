@@ -423,7 +423,7 @@ public sealed class MainForm : Form
             float peak = 0f;
             for (int i = 0; i < samples.Length; i++)
             {
-                float a = Math.Abs(samples[i]) / 32768f;
+                float a = Math.Abs((int)samples[i]) / 32768f;
                 if (a > peak) peak = a;
             }
             if (peak > 0.004f) _lastVoice[id] = (DateTime.UtcNow, peak);

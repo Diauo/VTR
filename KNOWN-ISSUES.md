@@ -164,3 +164,28 @@
 
 服务端接口（`vtr_token_api.py`）：`POST /api/room {"room","key"}` → 经 nginx 的 `/livekit/`
 反代调 LiveKit `RoomService/ListParticipants`（roomAdmin 短期 JWT，60 秒）。
+
+## 12. 偶发"有人说话没声音"：Math.Abs(short.MinValue)（v0.9.1 修复）
+
+**症状**：朋友偶发说话没声音；本机一直正常。
+
+**根因**：采样值等于 `-32768`（满量程负峰）时，`Math.Abs(short)` 会选中 `short` 重载并抛
+`OverflowException: Negating the minimum value of a twos complement number is invalid`。
+这个异常在两个位置各制造了一种"偶发哑掉"：
+
+| 抛出位置 | 后果 | 日志特征 |
+|---|---|---|
+| `WaveInEvent.DataAvailable` 回调 | NAudio 停止录音，麦克风彻底哑，只有重新选设备才恢复 | `采集停止: Negating ...`（朋友 6 次） |
+| 远端音频回调 | 异常冒到 `AudioStream` 的 catch，订阅流结束，之后再也听不到该参与者 | `远端音频流结束(VTR-xxx): Negating ...`（本机 2 次） |
+
+时间对得上：朋友 21:45:50.267 采集停止，本机 21:45:49.983 订阅结束。
+
+**修复（v0.9.1）**
+
+1. 所有 `Math.Abs(short)` → `Math.Abs((int)x)`（采集、上行峰值、下行峰值、回环检测）
+2. 采集回调整段 try/catch：单帧异常不再打死录音
+3. 采集意外停止 → 500ms 后自动重开（非主动停止时）
+4. 远端音频回调 try/catch：界面/播放层异常不再杀死订阅流
+5. 已离开的参与者不再被 `PushRemote` 复活一条空缓冲
+
+**教训**：热路径里任何可能抛一次的运算，最终都会在离抛出点很远的地方把整条链路弄死。

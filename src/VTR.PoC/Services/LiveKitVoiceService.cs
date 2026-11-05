@@ -155,7 +155,7 @@ public sealed class LiveKitVoiceService : IAsyncDisposable
             float peak = 0f;
             for (int i = 0; i < frame.Length; i++)
             {
-                float a = Math.Abs(frame[i]) / 32768f;
+                float a = Math.Abs((int)frame[i]) / 32768f;   // short.MinValue 会溢出
                 if (a > peak) peak = a;
             }
             if (peak > 0.005f) Interlocked.Increment(ref _framesVoice);
@@ -194,7 +194,11 @@ public sealed class LiveKitVoiceService : IAsyncDisposable
             {
                 var data = frameEvent.Frame.DataArray;
                 if (data is { Length: > 0 })
-                    RemoteAudio?.Invoke(identity, data.ToArray());
+                {
+                    // 订阅者（界面/播放）抛异常不能把这条音频流带走
+                    try { RemoteAudio?.Invoke(identity, data.ToArray()); }
+                    catch (Exception ex) { Log?.Invoke($"远端音频处理异常({identity}): {ex.Message}"); }
+                }
             }
         }
         catch (OperationCanceledException) { }
