@@ -9,8 +9,8 @@ import time
 import urllib.error
 import urllib.request
 
-BASE = "http://127.0.0.1:49060"
-ADMIN_PW = os.environ.get("VTR_ADMIN_PASSWORD", "changeme-")
+BASE = os.environ.get("VTR_BASE", "http://127.0.0.1:49061")
+ADMIN_PW = os.environ.get("VTR_ADMIN_PASSWORD", "test-admin-99")
 RUN = str(int(time.time()))[-6:]
 fails = []
 

@@ -37,9 +37,16 @@
 
 **服务端（ALPHA）**
 ```bash
-systemctl status vtr-control          # 127.0.0.1:49060
+systemctl status vtr-control          # 生产：127.0.0.1:49060，公网 49091，DB /var/lib/vtr/vtr.db
+systemctl status vtr-control-test     # 测试：127.0.0.1:49061，DB /var/lib/vtr/vtr-test.db
 curl http://127.0.0.1:49060/healthz
-# 公网：http://211.136.195.100:49091
+```
+
+**跑测试要用测试实例**（否则会往生产库里塞垃圾频道）：
+```bash
+cd /root/workspace/vtr/server
+VTR_ADMIN_PASSWORD=test-admin-99 python3 test_control.py   # 默认打 49061
+VTR_ADMIN_PASSWORD=test-admin-99 python3 test_bgm.py
 ```
 
 **客户端（PC）**

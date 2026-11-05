@@ -6,7 +6,7 @@ import time
 import urllib.request
 import urllib.error
 
-BASE = "http://127.0.0.1:49060"
+BASE = os.environ.get("VTR_BASE", "http://127.0.0.1:49061")
 RUN = str(int(time.time()))[-6:]
 LK = "http://127.0.0.1:49031/livekit"
 fails = []
