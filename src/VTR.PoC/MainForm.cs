@@ -50,6 +50,7 @@ public sealed class MainForm : Form
     private readonly NumericUpDown _numOff = new();
     private readonly NumericUpDown _numDebounce = new();
     private readonly Button _btnManual = new();
+    private readonly ComboBox _cbMode = new();
     private Label _lblHmd = new();
     private Label _lblLeft = new();
     private Label _lblRight = new();
@@ -251,8 +252,15 @@ public sealed class MainForm : Form
         _numOff.Minimum = 3; _numOff.Maximum = 150; _numOff.DecimalPlaces = 0; _numOff.Increment = 1;
         pt.Controls.Add(_numOff);
 
-        AddLabel(pt, "去抖 (ms)", 12, 86);
-        _numDebounce.SetBounds(100, 82, 70, 24);
+        AddLabel(pt, "触发方式", 12, 86);
+        _cbMode.SetBounds(86, 82, 150, 24);
+        _cbMode.DropDownStyle = ComboBoxStyle.DropDownList;
+        _cbMode.Items.AddRange(new object[] { "靠近头显", "靠近+按住扳机", "按住扳机", "按住握持" });
+        _cbMode.SelectedIndex = 0;
+        pt.Controls.Add(_cbMode);
+
+        AddLabel(pt, "去抖 (ms)", 250, 86);
+        _numDebounce.SetBounds(330, 82, 70, 24);
         _numDebounce.Minimum = 0; _numDebounce.Maximum = 1000; _numDebounce.Increment = 10;
         pt.Controls.Add(_numDebounce);
 
@@ -375,6 +383,8 @@ public sealed class MainForm : Form
         _numOn.Value = (decimal)Math.Round(_cfg.OnThresholdM * 100);
         _numOff.Value = (decimal)Math.Round(_cfg.OffThresholdM * 100);
         _numDebounce.Value = _cfg.DebounceMs;
+        _cbMode.SelectedIndex = Math.Clamp(_cfg.PttMode, 0, 3);
+        _ptt.TriggerMode = (PttTrigger)_cbMode.SelectedIndex;
 
         _ptt.Enabled = _cfg.PttEnabled;
         _ptt.OnThresholdM = _cfg.OnThresholdM;
@@ -435,6 +445,13 @@ public sealed class MainForm : Form
 
         _btnConnect.Click += async (_, _) => await ConnectAsync();
         _btnDisconnect.Click += async (_, _) => await DisconnectAsync();
+        _cbMode.SelectedIndexChanged += (_, _) =>
+        {
+            _ptt.TriggerMode = (PttTrigger)_cbMode.SelectedIndex;
+            _cfg.PttMode = _cbMode.SelectedIndex;
+            Log.Info("PTT 触发方式: " + _cbMode.Text);
+        };
+
         _chkPtt.CheckedChanged += (_, _) =>
         {
             _ptt.Enabled = _chkPtt.Checked;
@@ -701,6 +718,7 @@ public sealed class MainForm : Form
         _cfg.OnThresholdM = (double)_numOn.Value / 100.0;
         _cfg.OffThresholdM = (double)_numOff.Value / 100.0;
         _cfg.DebounceMs = (int)_numDebounce.Value;
+        _cfg.PttMode = _cbMode.SelectedIndex;
         _cfg.PttEnabled = _chkPtt.Checked;
         _cfg.InputDevice = _cbInput.SelectedIndex > 0 ? _cbInput.Text : "";
         _cfg.OutputDevice = _cbOutput.SelectedIndex > 0 ? _cbOutput.Text : "";
@@ -760,8 +778,8 @@ public sealed class MainForm : Form
         }
         string left = float.IsNaN(s.LeftDist) ? "—" : $"{s.LeftDist * 100:F0}cm";
         string right = float.IsNaN(s.RightDist) ? "—" : $"{s.RightDist * 100:F0}cm";
-        string keys = $"{(s.LeftTrigger ? "T" : "-")}{(s.LeftGrip ? "G" : "-")}/{(s.RightTrigger ? "T" : "-")}{(s.RightGrip ? "G" : "-")}";
-        _lblTrack.Text = $"追踪 {_lblHmd.Text} · 左 {left} 右 {right} · 键 {keys} · 房间 {_voice.ParticipantCount} 人";
+        string keys = $"扳机 L{s.LeftTriggerAxis:0.00} R{s.RightTriggerAxis:0.00} · 握持 {(s.LeftGrip ? "左" : "—")}{(s.RightGrip ? "右" : "")}";
+        _lblTrack.Text = $"追踪 {_lblHmd.Text} · 左 {left} 右 {right} · {keys} · 房间 {_voice.ParticipantCount} 人";
         _lblFrames.Text = string.Format(
             "↑{0} 有声{1} 峰{2:P0} ｜ ↓{3} 有声{4} 丢{5}",
             _voice.FramesSent, _voice.VoiceFramesSent, _voice.TxPeak,

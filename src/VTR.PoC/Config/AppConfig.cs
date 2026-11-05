@@ -20,6 +20,9 @@ public sealed class AppConfig
     public int DebounceMs { get; set; } = 80;
     public bool PttEnabled { get; set; } = true;
 
+    /// <summary>0=靠近头显 1=靠近+扳机 2=按住扳机 3=按住握持</summary>
+    public int PttMode { get; set; } = 0;
+
     private static string Path_ => System.IO.Path.Combine(AppContext.BaseDirectory, "vtr.cfg");
 
     public static AppConfig Load()
@@ -59,6 +62,9 @@ public sealed class AppConfig
                     case "ptt":
                         cfg.PttEnabled = v == "1";
                         break;
+                    case "ptt_mode":
+                        if (int.TryParse(v, out var pm) && pm >= 0 && pm <= 3) cfg.PttMode = pm;
+                        break;
                 }
             }
         }
@@ -88,6 +94,7 @@ public sealed class AppConfig
             sb.AppendLine("off_m=" + OffThresholdM.ToString(CultureInfo.InvariantCulture));
             sb.AppendLine("debounce_ms=" + DebounceMs);
             sb.AppendLine("ptt=" + (PttEnabled ? "1" : "0"));
+            sb.AppendLine("ptt_mode=" + PttMode);
             File.WriteAllText(Path_, sb.ToString(), Encoding.UTF8);
         }
         catch (Exception ex)

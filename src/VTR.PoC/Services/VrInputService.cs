@@ -272,10 +272,11 @@ public sealed class VrInputService : IDisposable
         trigger = false; grip = false; axis = 0f;
         if (idx == 0 || idx >= MaxDevices) return float.NaN;
         var p = poses[idx];
-        if (!p.bDeviceIsConnected || !p.bPoseIsValid) return float.NaN;
+        if (!p.bDeviceIsConnected) return float.NaN;
 
+        // 按键在"姿态暂时无效"时也要读 —— 遮挡/瞬断时扳机仍应可用
         var pos = Pos(p.mDeviceToAbsoluteTracking);
-        float d = hmdOk ? Vec3.Distance(pos, hmd) : float.NaN;
+        float d = (p.bPoseIsValid && hmdOk) ? Vec3.Distance(pos, hmd) : float.NaN;
 
         try
         {
