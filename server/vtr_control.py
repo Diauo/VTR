@@ -449,21 +449,27 @@ def members(body: dict):
 
 
 # ---------------------------------------------------------------- 管理操作
-def require_admin(request: Request) -> None:
+def is_admin(request: Request) -> bool:
     sid = request.headers.get("x-vtr-admin") or request.cookies.get("vtr_admin")
     if not sid:
-        raise HTTPException(401, "需要管理员登录")
+        return False
     with tx() as c:
         row = c.execute("SELECT * FROM admin_sessions WHERE sid=?", (sid,)).fetchone()
-        if not row or row["expires"] < now():
-            raise HTTPException(401, "管理员会话已失效")
+        return bool(row) and row["expires"] > now()
+
+
+def require_admin(request: Request) -> None:
+    if not is_admin(request):
+        raise HTTPException(401, "需要管理员登录")
 
 
 @app.post("/api/admin/kick")
 def admin_kick(body: KickIn, request: Request):
-    require_admin(request)
+    """踢出：管理员会话，或持有 member.kick 系统权限的普通会话。"""
     with tx() as c:
         admin = get_session(c, body.sid)
+        if not is_admin(request) and not has_sys(c, admin["user_id"], "member.kick"):
+            raise HTTPException(403, "缺少 member.kick 权限")
         target = c.execute("SELECT * FROM sessions WHERE identity=? OR sid=?",
                            (body.target, body.target)).fetchone()
         if not target:
@@ -479,7 +485,6 @@ def admin_kick(body: KickIn, request: Request):
 
 @app.post("/api/admin/mute")
 def admin_mute(body: MuteIn, request: Request):
-    require_admin(request)
     with tx() as c:
         admin = get_session(c, body.sid)
         target = c.execute("SELECT * FROM sessions WHERE identity=? OR sid=?",
@@ -489,7 +494,7 @@ def admin_mute(body: MuteIn, request: Request):
         ch = c.execute("SELECT * FROM channels WHERE id=?", (body.channel_id,)).fetchone()
         if not ch:
             raise HTTPException(404, "频道不存在")
-        if not permissions_for(c, admin["user_id"], ch)["manage"]:
+        if not is_admin(request) and not permissions_for(c, admin["user_id"], ch)["manage"]:
             raise HTTPException(403, "无权管理该频道")
         ok = lk_set_can_publish(ch["id"], target["identity"], not body.muted)
         return {"ok": ok, "muted": body.muted}
@@ -497,7 +502,6 @@ def admin_mute(body: MuteIn, request: Request):
 
 @app.post("/api/admin/move")
 def admin_move(body: MoveIn, request: Request):
-    require_admin(request)
     with tx() as c:
         admin = get_session(c, body.sid)
         target = c.execute("SELECT * FROM sessions WHERE identity=? OR sid=?",
@@ -506,7 +510,7 @@ def admin_move(body: MoveIn, request: Request):
         if not target or not dest:
             raise HTTPException(404, "目标或频道不存在")
         p = permissions_for(c, admin["user_id"], dest)
-        if not p["manage"]:
+        if not is_admin(request) and not p["manage"]:
             raise HTTPException(403, "无权管理目标频道")
         # LiveKit 不能直接搬人：先从所有房间移除，客户端收到 disconnected 后重新选频道
         for ch in c.execute("SELECT id FROM channels").fetchall():

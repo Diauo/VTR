@@ -49,6 +49,10 @@ public sealed class MainForm : Form
     private readonly TextBox _txtLog = new();
 
     private readonly Dictionary<string, DateTime> _lastAudio = new();
+    private readonly ContextMenuStrip _memberMenu = new();
+    private List<ControlClient.Member> _members = new();
+    private DateTime _nextMembersPoll = DateTime.MinValue;
+    private ControlClient.Member? _menuTarget;
     private string? _currentChannelId;
     private bool _busy;
 
@@ -199,6 +203,7 @@ public sealed class MainForm : Form
         _lstMembers.Dock = DockStyle.Fill;
         _lstMembers.IntegralHeight = false;
         mid.Controls.Add(_lstMembers);
+        BuildMemberMenu();
 
         var logHost = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Panel, Padding = new Padding(12) };
         right.Controls.Add(logHost);
@@ -213,6 +218,65 @@ public sealed class MainForm : Form
 
         foreach (Control c in AllControls(this)) Theme.Darken(c);
         _txtLog.BackColor = Theme.PanelAlt;
+    }
+
+    private void BuildMemberMenu()
+    {
+        var mute = new ToolStripMenuItem("禁言（当前频道）");
+        mute.Click += async (_, _) => await MemberOpAsync("mute");
+        var unmute = new ToolStripMenuItem("解除禁言");
+        unmute.Click += async (_, _) => await MemberOpAsync("unmute");
+        var move = new ToolStripMenuItem("移到我的频道");
+        move.Click += async (_, _) => await MemberOpAsync("move");
+        var kick = new ToolStripMenuItem("踢出（24 小时）");
+        kick.Click += async (_, _) => await MemberOpAsync("kick");
+        _memberMenu.Items.AddRange(new ToolStripItem[] { mute, unmute, new ToolStripSeparator(), move, kick });
+        _lstMembers.ContextMenuStrip = _memberMenu;
+        _lstMembers.MouseDown += (_, e) =>
+        {
+            if (e.Button != MouseButtons.Right) return;
+            int i = _lstMembers.IndexFromPoint(e.Location);
+            if (i < 0) { _menuTarget = null; return; }
+            _lstMembers.SelectedIndex = i;
+            _menuTarget = (_lstMembers.Items[i] as MemberRow)?.Member;
+        };
+    }
+
+    private async Task MemberOpAsync(string op)
+    {
+        var target = _menuTarget;
+        if (target is null) return;
+        try
+        {
+            switch (op)
+            {
+                case "mute":
+                    await _ctl.MuteAsync(target.Identity, target.ChannelId, true);
+                    Log($"已禁言 {target.Name}（{target.ChannelName}）");
+                    break;
+                case "unmute":
+                    await _ctl.MuteAsync(target.Identity, target.ChannelId, false);
+                    Log($"已解除 {target.Name} 的禁言");
+                    break;
+                case "move":
+                    if (_currentChannelId is null) { Log("先加入一个频道"); return; }
+                    await _ctl.MoveAsync(target.Identity, _currentChannelId);
+                    Log($"已把 {target.Name} 移出频道，他需要重新选频道");
+                    break;
+                case "kick":
+                    if (MessageBox.Show(this, $"确认把 {target.Name} 踢出并封禁 24 小时？", "踢出",
+                            MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
+                    await _ctl.KickAsync(target.Identity, 24, "管理员操作");
+                    Log($"已踢出 {target.Name}");
+                    break;
+            }
+        }
+        catch (Exception ex) { Log($"{op} 失败：{ex.Message}"); }
+    }
+
+    private sealed record MemberRow(ControlClient.Member Member, string Text)
+    {
+        public override string ToString() => Text;
     }
 
     private static IEnumerable<Control> AllControls(Control root)
@@ -480,6 +544,11 @@ public sealed class MainForm : Form
     private void Tick()
     {
         RefreshVr();
+        if (_ctl.Sid is not null && DateTime.UtcNow >= _nextMembersPoll)
+        {
+            _nextMembersPoll = DateTime.UtcNow.AddSeconds(3);
+            _ = PollMembersAsync();
+        }
         _lblStats.Text = $"房间 {_voice.RoomCount} · 订阅 {_voice.SubscriptionCount} · 上行帧 {_voice.FramesSent} " +
                          $"· 有声 {_voice.VoiceFramesSent} · 峰 {_voice.TxPeak:P0}";
         if (!_ptt.IsOn)
@@ -497,20 +566,37 @@ public sealed class MainForm : Form
             : $"VR：{state}\n{_vr.LastError}";
     }
 
+    private async Task PollMembersAsync()
+    {
+        try
+        {
+            var list = await _ctl.MembersAsync();
+            _members = list;
+            Ui(RefreshMembers);
+        }
+        catch { /* 轮询失败不影响语音 */ }
+    }
+
     private void RefreshMembers()
     {
         Ui(() =>
         {
             var connected = string.Join("、", _voice.ConnectedNames);
             _lblRooms.Text = string.IsNullOrEmpty(connected) ? "未连接任何房间" : "已连接：" + connected;
+
+            var selected = (_lstMembers.SelectedItem as MemberRow)?.Member.Identity;
+            _lstMembers.BeginUpdate();
             _lstMembers.Items.Clear();
-            foreach (var key in _lastAudio.Keys.OrderBy(k => k))
+            foreach (var m in _members.OrderBy(x => x.ChannelName).ThenBy(x => x.Name))
             {
-                var fresh = DateTime.UtcNow - _lastAudio[key] < TimeSpan.FromMilliseconds(600);
-                var parts = key.Split('|');
-                var name = parts.Length > 1 ? parts[1] : key;
-                _lstMembers.Items.Add((fresh ? "▲ " : "  ") + name);
+                bool active = _lastAudio.Any(kv => kv.Key.EndsWith("|" + m.Identity, StringComparison.Ordinal)
+                                                   && DateTime.UtcNow - kv.Value < TimeSpan.FromMilliseconds(600));
+                _lstMembers.Items.Add(new MemberRow(m, $"{(active ? "▲ " : "   ")}{m.ChannelName} · {m.Name}"));
             }
+            if (selected is not null)
+                for (int i = 0; i < _lstMembers.Items.Count; i++)
+                    if ((_lstMembers.Items[i] as MemberRow)?.Member.Identity == selected) { _lstMembers.SelectedIndex = i; break; }
+            _lstMembers.EndUpdate();
         });
     }
 

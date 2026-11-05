@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """VTR 控制服务端到端测试（需要 LiveKit 在线）。"""
 import json
+import time
 import urllib.request
 import urllib.error
 
 BASE = "http://127.0.0.1:49060"
+RUN = str(int(time.time()))[-6:]
 LK = "http://127.0.0.1:49031/livekit"
 fails = []
 
@@ -90,30 +92,30 @@ st, r2 = call("/api/session/select-channel", {"sid": sid, "channel_id": ch["id"]
 check("匿名不能进受限频道", st in (403, 404), (st, r2))
 
 # 7. 建用户 + 授权 + token 登录
-st, u = call("/api/admin/users", {"name": "班长乙", "token": "tok-banchang-b"}, headers=ah)
+st, u = call("/api/admin/users", {"name": f"班长乙{RUN}", "token": f"tok-banchang-{RUN}"}, headers=ah)
 check("建用户(固定Token)", st == 200 and u.get("id"), (st, u))
 st, _ = call(f"/api/admin/grants?cid={ch['id']}", {"user_id": u["id"], "listen": True, "transmit": True}, headers=ah)
 check("授权受限频道", st == 200, st)
 
-st, j2 = call("/api/session/join", {"mode": "token", "token": "tok-banchang-b", "callsign": "班长·乙"})
+st, j2 = call("/api/session/join", {"mode": "token", "token": f"tok-banchang-{RUN}", "callsign": "班长·乙"})
 check("固定Token登录", st == 200 and j2.get("sid"), (st, j2))
 check("能看到受限频道", any(c["id"] == ch["id"] for c in j2["channels"]), [c["name"] for c in j2["channels"]])
 st, rc2 = call("/api/session/select-channel", {"sid": j2["sid"], "channel_id": ch["id"]})
 check("受限频道配方成功", st == 200 and rc2["talk"]["talkAllowed"] is True, (st, rc2))
 
 # 8. 账号密码
-st, u2 = call("/api/admin/users", {"name": "通信员丙", "password": "pw-123456"}, headers=ah)
+st, u2 = call("/api/admin/users", {"name": f"通信员丙{RUN}", "password": "pw-123456"}, headers=ah)
 check("建用户(密码)", st == 200, (st, u2))
-st, j3 = call("/api/session/join", {"mode": "account", "username": "通信员丙", "password": "pw-123456"})
+st, j3 = call("/api/session/join", {"mode": "account", "username": f"通信员丙{RUN}", "password": "pw-123456"})
 check("账号密码登录", st == 200 and j3.get("sid"), (st, j3))
-st, j4 = call("/api/session/join", {"mode": "account", "username": "通信员丙", "password": "wrong"})
+st, j4 = call("/api/session/join", {"mode": "account", "username": f"通信员丙{RUN}", "password": "wrong"})
 check("错误密码被拒", st == 403, (st, j4))
 
 # 9. 踢出 + 24h 封禁
 st, k = call("/api/admin/kick", {"sid": sid, "target": "测试员·甲" if False else j2["identity"], "reason": "测试", "hours": 24}, headers=ah)
 check("管理员踢出", st == 200 and k.get("ok"), (st, k))
 # 被封的固定 Token 用户再登录应被拒（按 user_id 封禁）
-st, j5 = call("/api/session/join", {"mode": "token", "token": "tok-banchang-b"})
+st, j5 = call("/api/session/join", {"mode": "token", "token": f"tok-banchang-{RUN}"})
 check("被踢用户 24h 内无法重入", st == 403, (st, j5))
 
 print()
