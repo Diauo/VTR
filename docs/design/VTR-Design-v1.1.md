@@ -47,8 +47,8 @@ VTR 是通用、轻量、可独立部署的战术无线电：不预设社团编�
 | `Channel` | `channelId`（不可变，用作 Room 名）、名称、描述、标签、访问类型、`kind`、优先级、软人数上限、**绑定列表 `bindings[]`（仅 voice 频道有）** |
 
 | `ChannelPermission` | (user, channel) → `listen` / `transmit` / `manage` |
-| `SystemPermission` | (user) → `channel.create` / `broadcast.publish` / `broadcast.emergency` / `bgm.control` / `member.kick` / `member.manage` |
-| `ServerSettings` | 启用的认证方式、软上限默认值、BGM 素材表 |
+| `SystemPermission` | (user) → `channel.create` / `broadcast.emergency` / `member.kick` / `member.manage` |
+| `ServerSettings` | 启用的认证方式、软上限默认值、音频文件大小上限 |
 | `OnlineSession` | 内存态：会话 ID、用户（或匿名）、呼号、所在频道、forcedMute、连接时间 |
 | `Ban` | 主体、到期时间（踢出后 24h）、原因、操作者 |
 
@@ -64,7 +64,7 @@ LiveKit 短期凭证不持久化。
 | `channelId` | UUID，创建后不可变，**作为 LiveKit Room 名** |
 | 名称 / 描述 / 标签 | 可随时修改，仅用于展示与检索 |
 | 访问类型 | `public`（匿名可加入）/ `restricted`（需授权） |
-| `kind` | `voice`（战术频道）/ `broadcast`（广播频道，最高优先级混音） |
+| `kind` | `voice`（战术频道）/ `broadcast`（广播频道，可被绑定、带音频库） |
 | 软人数上限 | 默认值，超出只在 UI 提示，**不阻止加入**；由社团负责人决定是否接受风险 |
 
 **公共频道**：匿名与认证用户都可加入，默认可监听、可发射。
@@ -128,24 +128,25 @@ Token 只向 VTR 服务端证明身份，**绝不直接当 LiveKit 凭证**。�
 
 ```jsonc
 // 所有东西都是频道，只有 kind 不同
-"bc-dir-all":    { "kind": "broadcast", "priority": 90 },        // 全体导演广播
-"bc-cmd-player": { "kind": "broadcast", "priority": 80 },        // 玩家指挥部广播
-"bc-dir-npc":    { "kind": "broadcast", "priority": 80 },        // NPC 导演广播
-"bgm-battle":    { "kind": "bgm",       "priority": 30 },        // BGM（数据指令，不占媒体）
+"bc-dir-all":    { "kind": "broadcast", "priority": 90 },   // 全体导演广播
+"bc-cmd-player": { "kind": "broadcast", "priority": 80,     // 玩家指挥部广播
+                   "audio": ["battle.mp3", "ambient.mp3"] },// 该频道的音频库（BGM）
+"bc-dir-npc":    { "kind": "broadcast", "priority": 80,
+                   "audio": ["npc-ambient.mp3"] },
 
 // 普通频道：绑定它要听的广播
-"player-alpha":  { "kind": "voice", "bindings": ["bc-dir-all", "bc-cmd-player", "bgm-battle"] },
-"npc-main":      { "kind": "voice", "bindings": ["bc-dir-all", "bc-dir-npc",   "bgm-ambient"] }
+"player-alpha":  { "kind": "voice", "bindings": ["bc-dir-all", "bc-cmd-player"] },
+"npc-main":      { "kind": "voice", "bindings": ["bc-dir-all", "bc-dir-npc"] }
 ```
 
 玩家切到某个频道 → 服务端返回该频道的**完整配方**（通话 Room + 绑定的广播频道 + 各自 token + 版本号），
 客户端照着连接、混音。客户端不持有"该听谁"的判断逻辑。
 
-**绑定只能从 `voice` 指向 `broadcast` / `bgm`** —— 这是一张单向二分图，
+**绑定只能从 `voice` 指向 `broadcast`** —— 这是一张单向二分图，
 广播频道自己 `bindings` 恒为空，所以**结构上不可能出现环或传递**，不需要额外规则去防。
 
 **连接预算：** 通话 Room 1 条 + 每个绑定的 `broadcast` 频道 1 条 = 常态 2~4 条，
-与频道总数无关（只与绑定个数有关）。`bgm` 频道不占连接。
+与频道总数无关（只与绑定个数有关）。BGM 不占连接（见 §9）。
 
 ### 5.2 发布策略：有 transmit 才发布，PTT 用 mute
 
@@ -176,11 +177,11 @@ Token 只向 VTR 服务端证明身份，**绝不直接当 LiveKit 凭证**。�
 | 全体导演 | `bc-dir-all` | 主持、导演 | 所有绑定了它的频道 |
 | 玩家指挥 | `bc-cmd-player` | 玩家指挥 | 玩家方频道 |
 | NPC 导演 | `bc-dir-npc` | NPC 导演 | NPC 方频道 |
-| BGM（`kind=bgm`） | 无 Room | — | 绑定了它的频道收数据指令，本地播放 |
+| 音频库（BGM） | 无额外 Room | 该频道成员 | 绑定了它的频道按指令本地播放（§9） |
 
 **四条必须写死的规则，否则实现时会走偏：**
 
-1. **只有 `voice` 频道能绑定，且只能绑 `broadcast` / `bgm`；广播频道不绑定任何东西。**
+1. **只有 `voice` 频道能绑定，且只能绑 `broadcast`；广播频道不绑定任何东西。**
    于是绑定关系是一张单向二分图，环和链式传递在结构上就不存在，不需要运行期检查。
 2. **普通频道不能被别人绑定。** 否则"小队频道被别队偷听"会变成合法的配置项。
 3. **"收听"不等于"属于"。** 逻辑上玩家属于他自己的频道，权限按他自己的频道算；
@@ -250,7 +251,8 @@ PeerConnection，**同一个人可以在多个 Room 各发布一条轨道**（P1
 | 频道授权（listen/transmit/manage） | 该频道 `manage` + `member.manage` | ✅ | ✅ |
 | 广播源创建与绑定 | 该频道 `manage`（绑定）；源的创建需 `broadcast.publish` | ✅ | ✅ |
 | 用户/凭证/认证模式 | 管理员账号 | — | ✅ |
-| 全局广播 / BGM | `broadcast.*` / `bgm.control` | ✅ 发起 | ✅ 配置 |
+| 广播发言 | 对该广播频道的 `transmit` | ✅ | ✅ |
+| 播放 BGM / 上传音频 | 该广播频道 `manage`（或成员，可配置） | ✅ | ✅ |
 
 ### 6.2 踢出（24 小时）
 
@@ -362,15 +364,37 @@ TRANSMITTING --释放--> IDLE
 成员页（在线、谁在说、管理操作）· 音频页 · 诊断页（各 Room 状态、资源占用、日志导出）。
 深色自绘 WinForms，不嵌 WebView。
 
-## 9. BGM 与广播
+## 9. 广播频道里的声音：语音与 BGM
 
-- **BGM 也是频道绑定的一项**：`bindings[]` 里的 `BGM_*` 是数据源，不是媒体源
-- 服务器存素材 + 时间戳，客户端下载缓存并按服务器时间本地播放（服务器零媒体出向）
-- **BGM 也是一种绑定源**：频道绑了哪个 BGM 源，就播哪个（玩家专属 BGM / NPC 专属氛围乐只是不同绑定）。
-  BGM 是数据指令 + 本地播放，**不占任何媒体连接**
-- 管理员 BGM 指令经服务端鉴权；素材按哈希/版本标识，不接受任意外部 URL
-- 广播语音出现 → BGM 自动压低（默认 12 dB），结束后平滑恢复，可关闭
-- 后续若需实时直播音乐，再加专门广播源，不预先引入 Ingress/转码
+**BGM 不是一种频道，是广播频道的一个能力。** 于是频道只有两种：`voice` / `broadcast`。
+
+### 9.1 音频库
+
+- 每个广播频道带一个**音频库**：预先导入的音频文件，存在服务器，按哈希标识
+- 上传入口：WebUI（管理员）或客户端（该频道 `manage` 权限）
+- 客户端在拿到配方时预取（或首次播放前拉取）并缓存，之后秒开、可离线复用
+- 文件经 HTTPS 下发，不接受任意外部 URL，服务器校验哈希与大小上限
+
+### 9.2 播放与同步
+
+- 频道成员可随时播放 / 暂停 / 停止库里的某个文件（是否收紧到 `manage` 由社团配置）
+- 服务器下发 `{assetId, startedAt(服务器时间), offsetMs, loop}`，**不传音频流**
+- 客户端按本地时钟换算播放位置；偏差 > 300 ms 时跳转追平；暂停/恢复同理
+- 服务器出向只有文件下载（一次分发、可缓存），**媒体链路零成本**
+- 同时绑定了多个广播频道时，各自的播放独立混音，可分别调音量
+
+### 9.3 混音优先级与 Ducking
+
+`紧急广播 > 普通广播语音 > 通话频道语音 > BGM`
+
+- 高优先级出现时自动压低低优先级（BGM 默认 −12 dB），结束后平滑恢复
+- 用户可关闭自动压低，也可单独调每个频道/每类音源的音量
+
+### 9.4 后续扩展
+
+- 需要"实时直播音乐/外接音源"时，再给广播频道加一条实时媒体源；
+  不预先引入 Ingress 或转码设施
+- 音频库天然就是"预先下发音频文件"的入口：新成员进群前预取，活动中零等待
 
 ## 10. 网络恢复与生命周期
 
@@ -405,7 +429,8 @@ TRANSMITTING --释放--> IDLE
 | T12 | SteamVR 断开 / 追踪丢失 | 立即静音；VDXR 下明确提示手势不可用 |
 | T13 | 1/2/3/5 Room 性能 | 体积、内存、CPU、延迟可复现记录 |
 | T14 | 干净 Windows 自包含 | 无需装 .NET，音频与 SteamVR 正常 |
-| T15 | 广播与 BGM | 广播优先级最高；BGM 自动压低；普通用户无法发起 |
+| T15 | 广播与 BGM | 广播优先级最高；BGM 自动压低；无权限者无法发起 |
+| T22 | BGM 同步 | 多客户端播放同一文件，偏差 ≤300 ms；晚加入者从当前进度开始 |
 | T16 | 广播隔离 | NPC 频道成员**拿不到** `bc-cmd-player` 的 token，改客户端也进不去 |
 | T17 | 多源绑定 | 频道绑定 3 个源即 3 条连接；没绑定的源收不到、也签不出 token |
 | T18 | 配方热更新 | 导演给某频道临时加绑/解绑，客户端 2 s 内增减订阅，**不重连、不中断通话** |
