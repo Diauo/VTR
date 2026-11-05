@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """VTR 控制服务端到端测试（需要 LiveKit 在线）。"""
 import json
+import os
 import time
 import urllib.request
 import urllib.error
@@ -70,7 +71,7 @@ st, v2 = validate(rc["bindings"][0]["token"])
 check("广播 token 被 LiveKit 接受", st == 200, (st, v2))
 
 # 4. 管理：登录 + 建频道
-st, adm = call("/api/admin/login", {"password": "test-admin-99"})
+st, adm = call("/api/admin/login", {"password": os.environ.get("VTR_ADMIN_PASSWORD", "changeme-")})
 check("管理员登录", st == 200 and adm.get("admin"), (st, adm))
 ah = {"x-vtr-admin": adm.get("admin", "")}
 

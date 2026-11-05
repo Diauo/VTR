@@ -156,6 +156,12 @@ CREATE TABLE IF NOT EXISTS sessions(
   sid TEXT PRIMARY KEY, user_id TEXT, callsign TEXT NOT NULL, identity TEXT NOT NULL UNIQUE,
   created REAL NOT NULL, last_seen REAL NOT NULL, channel_id TEXT, tx_scopes TEXT DEFAULT '[]');
 CREATE TABLE IF NOT EXISTS admin_sessions(sid TEXT PRIMARY KEY, expires REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS audio(
+  id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, name TEXT NOT NULL,
+  hash TEXT NOT NULL, size INTEGER NOT NULL, created_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS playback(
+  channel_id TEXT PRIMARY KEY, asset_id TEXT, started_at REAL, offset_ms INTEGER DEFAULT 0,
+  loop INTEGER DEFAULT 0, by TEXT, updated_at REAL);
 """
 
 
@@ -423,6 +429,108 @@ def select_channel(body: SelectIn):
         c.execute("UPDATE sessions SET channel_id=?, tx_scopes=? WHERE sid=?",
                   (ch["id"], json.dumps([ch["id"]]), body.sid))
         return recipe
+
+
+# ---------------------------------------------------------------- BGM（广播频道的播放列表）
+AUDIO_DIR = os.environ.get("VTR_AUDIO_DIR", "/var/lib/vtr/audio")
+
+
+def _audio_dir() -> str:
+    os.makedirs(AUDIO_DIR, exist_ok=True)
+    return AUDIO_DIR
+
+
+@app.get("/api/channels/{cid}/audio")
+def audio_list(cid: str, sid: str):
+    with tx() as c:
+        s = get_session(c, sid)
+        ch = c.execute("SELECT * FROM channels WHERE id=?", (cid,)).fetchone()
+        if not ch:
+            raise HTTPException(404, "频道不存在")
+        if not permissions_for(c, s["user_id"], ch)["listen"]:
+            raise HTTPException(403, "无权收听该频道")
+        rows = c.execute("SELECT id,name,hash,size,created_at FROM audio WHERE channel_id=? ORDER BY created_at",
+                         (cid,)).fetchall()
+        st = c.execute("SELECT * FROM playback WHERE channel_id=?", (cid,)).fetchone()
+        pb = None
+        if st and st["asset_id"]:
+            pb = {"assetId": st["asset_id"], "startedAt": st["started_at"],
+                  "offsetMs": st["offset_ms"], "loop": bool(st["loop"]), "by": st["by"]}
+        return {"assets": [dict(r) for r in rows], "playback": pb,
+                "cacheLimitMB": int((c.execute("SELECT v FROM settings WHERE k='audioCacheLimitMB'").fetchone() or {"v": 200})["v"])}
+
+
+@app.post("/api/channels/{cid}/audio")
+async def audio_upload(cid: str, request: Request, sid: str, name: str):
+    """客户端上传：请求体就是文件字节，文件名走 query。"""
+    body = await request.body()
+    if not body or len(body) > 40 * 1024 * 1024:
+        raise HTTPException(400, "文件为空或超过 40 MB")
+    with tx() as c:
+        s = get_session(c, sid)
+        ch = c.execute("SELECT * FROM channels WHERE id=?", (cid,)).fetchone()
+        if not ch or ch["kind"] != "broadcast":
+            raise HTTPException(400, "只有广播频道可以放音频")
+        if not permissions_for(c, s["user_id"], ch)["manage"]:
+            raise HTTPException(403, "需要该频道的 manage 权限")
+        h = hashlib.sha256(body).hexdigest()
+        path = os.path.join(_audio_dir(), h)
+        if not os.path.exists(path):
+            with open(path, "wb") as f:
+                f.write(body)
+        aid = str(uuid.uuid4())
+        c.execute("INSERT INTO audio(id,channel_id,name,hash,size,created_at) VALUES(?,?,?,?,?,?)",
+                  (aid, cid, name[:80], h, len(body), now()))
+        return {"id": aid, "hash": h, "size": len(body)}
+
+
+@app.get("/api/audio/{aid}")
+def audio_download(aid: str, sid: str):
+    with tx() as c:
+        s = get_session(c, sid)
+        row = c.execute("SELECT * FROM audio WHERE id=?", (aid,)).fetchone()
+        if not row:
+            raise HTTPException(404, "音频不存在")
+        ch = c.execute("SELECT * FROM channels WHERE id=?", (row["channel_id"],)).fetchone()
+        if not ch or not permissions_for(c, s["user_id"], ch)["listen"]:
+            raise HTTPException(403, "无权下载")
+        path = os.path.join(_audio_dir(), row["hash"])
+    if not os.path.exists(path):
+        raise HTTPException(410, "文件已丢失")
+    from fastapi.responses import FileResponse
+    return FileResponse(path, media_type="application/octet-stream", filename=row["name"])
+
+
+@app.delete("/api/channels/{cid}/audio/{aid}")
+def audio_delete(cid: str, aid: str, sid: str):
+    with tx() as c:
+        s = get_session(c, sid)
+        ch = c.execute("SELECT * FROM channels WHERE id=?", (cid,)).fetchone()
+        if not ch or not permissions_for(c, s["user_id"], ch)["manage"]:
+            raise HTTPException(403, "需要 manage 权限")
+        c.execute("DELETE FROM audio WHERE id=? AND channel_id=?", (aid, cid))
+        return {"ok": True}
+
+
+@app.post("/api/channels/{cid}/playback")
+def playback_set(cid: str, body: dict, sid: str):
+    with tx() as c:
+        s = get_session(c, sid)
+        ch = c.execute("SELECT * FROM channels WHERE id=?", (cid,)).fetchone()
+        if not ch or ch["kind"] != "broadcast":
+            raise HTTPException(400, "只有广播频道能播放")
+        if not permissions_for(c, s["user_id"], ch)["listen"]:
+            raise HTTPException(403, "无权收听该频道")
+        aid = body.get("assetId")
+        if aid:
+            row = c.execute("SELECT * FROM audio WHERE id=? AND channel_id=?", (aid, cid)).fetchone()
+            if not row:
+                raise HTTPException(404, "该音频不在这个频道里")
+        c.execute("INSERT OR REPLACE INTO playback(channel_id,asset_id,started_at,offset_ms,loop,by,updated_at) "
+                  "VALUES(?,?,?,?,?,?,?)",
+                  (cid, aid, now(), int(body.get("offsetMs") or 0), int(bool(body.get("loop"))),
+                   s["callsign"], now()))
+        return {"ok": True, "assetId": aid, "startedAt": now()}
 
 
 @app.get("/api/channels")
