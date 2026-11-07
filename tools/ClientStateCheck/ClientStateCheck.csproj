@@ -5,5 +5,8 @@
     <Compile Include="../../src/VTR/Services/InputMapping.cs" Link="InputMapping.cs" />
     <Compile Include="../../src/VTR/Services/VrSnapshot.cs" Link="VrSnapshot.cs" />
     <Compile Include="../../src/VTR/Services/PttController.cs" Link="PttController.cs" />
+    <Compile Include="../../src/VTR/Services/BgmCache.cs" Link="BgmCache.cs" />
+    <Compile Include="../../src/VTR/Services/BgmTiming.cs" Link="BgmTiming.cs" />
+    <Compile Include="../../src/VTR/Services/BgmDucking.cs" Link="BgmDucking.cs" />
   </ItemGroup>
 </Project>

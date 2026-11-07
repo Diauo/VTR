@@ -19,6 +19,9 @@ public enum PttTrigger
 /// PTT 状态机。进入阈值 + 退出阈值构成迟滞，避免手柄停在边界时反复触发；
 /// 追踪失效、松手、断连都必须立刻回到 OFF。
 /// </summary>
+public enum PttState { IDLE, TRANSMITTING, SAFE_OFF }
+public enum PttSource { ALL, KEYBOARD, MOUSE, VR }
+
 public sealed class PttController
 {
     private readonly Stopwatch _clock = Stopwatch.StartNew();
@@ -39,9 +42,34 @@ public sealed class PttController
     public bool ManualPtt { get; set; }
 
     /// <summary>总开关：关掉后无论什么手势都不发射。</summary>
-    public bool Enabled { get; set; } = true;
+    private bool _enabled = true;
+    public bool Enabled
+    {
+        get => _enabled;
+        set { if (_enabled && !value) ForceOff("PTT 已禁用"); _enabled = value; }
+    }
 
-    public bool IsOn { get; private set; }
+    public PttState State { get; private set; } = PttState.IDLE;
+    public bool IsOn => State == PttState.TRANSMITTING;
+    private bool _trackingValid, _trackingRecoveryNeeded;
+    private bool _leftTracked, _rightTracked, _lostLeft, _lostRight;
+
+    public void ObserveSafety(VrSnapshot raw, bool manualHeld)
+    {
+        bool valid = raw.HmdValid && raw.AnyHandValid;
+        bool left = raw.HmdValid && float.IsFinite(raw.LeftDist);
+        bool right = raw.HmdValid && float.IsFinite(raw.RightDist);
+        _lostLeft |= _leftTracked && !left;
+        _lostRight |= _rightTracked && !right;
+        if ((_trackingValid && !valid) || (_leftTracked && !left) || (_rightTracked && !right))
+        { _trackingRecoveryNeeded = true; ForceOff("追踪失效"); }
+        _leftTracked = left; _rightTracked = right;
+        _trackingValid = valid;
+        if (State == PttState.SAFE_OFF && Enabled && (!_trackingRecoveryNeeded || (valid && (!_lostLeft || left) && (!_lostRight || right))) && !manualHeld &&
+            !raw.LeftTrigger && !raw.RightTrigger && !raw.LeftGrip && !raw.RightGrip &&
+            raw.LeftTriggerAxis < .5f && raw.RightTriggerAxis < .5f && raw.MinDist > OffThresholdM)
+        { State = PttState.IDLE; _trackingRecoveryNeeded = _lostLeft = _lostRight = false; }
+    }
 
     /// <summary>最近一次判定的原因，用于界面和日志。</summary>
     public string Reason { get; private set; } = "初始";
@@ -50,6 +78,7 @@ public sealed class PttController
 
     public void Update(VrSnapshot s)
     {
+        if (State == PttState.SAFE_OFF) return;
         bool want;
         string reason;
 
@@ -98,7 +127,7 @@ public sealed class PttController
 
         if (want != IsOn)
         {
-            IsOn = want;
+            State = want ? PttState.TRANSMITTING : PttState.IDLE;
             Reason = reason;
             Changed?.Invoke(want);
         }
@@ -152,10 +181,10 @@ public sealed class PttController
     public void ForceOff(string reason)
     {
         _arming = false;
-        if (IsOn || Reason != reason)
+        if (State != PttState.SAFE_OFF || Reason != reason)
         {
             bool was = IsOn;
-            IsOn = false;
+            State = PttState.SAFE_OFF;
             Reason = reason;
             if (was) Changed?.Invoke(false);
         }

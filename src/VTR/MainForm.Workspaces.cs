@@ -27,7 +27,7 @@ public sealed partial class MainForm
     private readonly ChannelFeedback _feedback = new();
     private HashSet<string> _joined = new();
     private string? _txId;
-    private bool _talkAllowed, _emergency, _vrPage, _inputTesting, _needsRelease;
+    private bool _talkAllowed, _emergency, _vrPage, _inputTesting;
     private void ApplyMapping()
     {
         _ptt.OnThresholdM = _cfg.OnM; _ptt.OffThresholdM = _cfg.OffM; _ptt.DebounceMs = _cfg.DebounceMs;
@@ -36,8 +36,9 @@ public sealed partial class MainForm
     }
     private void UpdateInputs()
     {
-        if (_needsRelease && !_mousePtt && !_keyPtt && !_snapshot.LeftTrigger && !_snapshot.RightTrigger && !_snapshot.LeftGrip && !_snapshot.RightGrip && _snapshot.LeftTriggerAxis < .5f && _snapshot.RightTriggerAxis < .5f && _snapshot.MinDist > _ptt.OffThresholdM) _needsRelease = false;
         _ptt.Enabled = CanTransmit;
+        _ptt.ObserveSafety(_snapshot, _mousePtt || _keyPtt);
+        _ptt.ManualPtt = _mousePtt || _keyPtt;
         var sample = _snapshot;
         if (_inputTesting) { _ptt.Update(sample); return; }
         if (_cfg.MappingEnabled)

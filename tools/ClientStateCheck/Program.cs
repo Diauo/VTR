@@ -33,6 +33,56 @@ ptt.Enabled = false; ptt.ManualPtt = true; ptt.Update(pttSample); Check(!ptt.IsO
 ptt.Enabled = true; ptt.ManualPtt = false; ptt.Update(S() with { HmdValid = false }); Check(!ptt.IsOn, "HMD tracking loss stops PTT");
 ptt.TriggerMode = PttTrigger.TriggerOnly; ptt.Update(S(left: float.NaN, lt: true)); Check(!ptt.IsOn, "Untracked controller cannot trigger legacy PTT");
 
+var safety = new PttController { DebounceMs = 0 };
+safety.ObserveSafety(S(), false); safety.Update(S());
+Check(safety.State == PttState.TRANSMITTING, "Fresh VR gesture transmits");
+safety.ForceOff("switch"); safety.Update(S());
+Check(safety.State == PttState.SAFE_OFF, "Held VR cannot resume after switch");
+safety.ObserveSafety(S(left: 1), true);
+Check(safety.State == PttState.SAFE_OFF, "Held manual source prevents release");
+safety.Enabled = false; safety.ObserveSafety(S(left: 1), false);
+Check(safety.State == PttState.SAFE_OFF, "Release without eligibility cannot unlock");
+safety.Enabled = true; safety.ObserveSafety(S(left: 1), false); safety.Update(S(left: 1));
+Check(safety.State == PttState.IDLE, "Released eligible inputs rearm");
+safety.Update(S()); Check(safety.IsOn, "New gesture after release transmits");
+safety.ObserveSafety(S() with { HmdValid = false }, false); safety.Update(S());
+Check(safety.State == PttState.SAFE_OFF, "Tracking loss latches safe off");
+safety.ObserveSafety(S(), false); Check(!safety.IsOn, "Tracking restoration while held cannot transmit");
+Check(BgmTiming.Position(110, 100, 2000, true, false, 5000) == 12, "Playing position includes offset");
+Check(BgmTiming.Position(110, 100, 2000, false, false, 5000) == 2, "Paused progress stays at offset");
+Check(BgmTiming.Position(110, 100, 2000, true, true, 5000) == 2, "Loop progress wraps at duration");
+Check(BgmTiming.Position(90, 100, 0, true, true, 0) == 0, "Future start and zero duration are safe");
+var duckNow = DateTime.UtcNow;
+var voiceActivity = new[] { new KeyValuePair<string, DateTime>("voice|speaker", duckNow), new KeyValuePair<string, DateTime>("b1|speaker", duckNow) };
+Check(BgmDucking.ShouldDuck("b1", false, "voice", voiceActivity, duckNow), "Broadcast voice ducks its own BGM");
+Check(!BgmDucking.ShouldDuck("b2", true, "voice", voiceActivity, duckNow), "Ordinary voice and other broadcasts cannot duck BGM");
+Check(BgmDucking.ShouldDuck("b2", true, "b2", Array.Empty<KeyValuePair<string, DateTime>>(), duckNow), "Local broadcast PTT ducks its own BGM");
+Check(!BgmDucking.ShouldDuck("b1", false, null, voiceActivity, duckNow.AddSeconds(1)), "Ducking releases after voice ends");
+var desktop = new PttController(); desktop.ForceOff("switch");
+desktop.ObserveSafety(S(left: float.NaN) with { HmdValid = false }, false);
+Check(desktop.State == PttState.IDLE, "Desktop PTT can rearm without a VR device");
+var cacheDir = Path.Combine(Path.GetTempPath(), "vtr-cache-test-" + Guid.NewGuid());
+Directory.CreateDirectory(cacheDir);
+try
+{
+    foreach (var (name, age) in new[] { ("old", -3), ("recent", -1), ("playing", -4), ("download", -5) })
+    { var path = Path.Combine(cacheDir, name); File.WriteAllBytes(path, new byte[4]); File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(age)); }
+    BgmCache.Protect("playing"); BgmCache.Protect("download");
+    var first = BgmCache.Trim(cacheDir, 12);
+    Check(!File.Exists(Path.Combine(cacheDir, "old")) && File.Exists(Path.Combine(cacheDir, "recent")), "Least recently used file is evicted first");
+    var result = BgmCache.Trim(cacheDir, 8);
+    Check(!File.Exists(Path.Combine(cacheDir, "old")) && !File.Exists(Path.Combine(cacheDir, "recent")) && result.Bytes == 8, "LRU evicts playlist files and protects playback/download");
+    result = BgmCache.Trim(cacheDir, 4);
+    Check(result.Bytes == 8 && result.Reason != null, "Protected overage reports actual usage without raising limit");
+    BgmCache.Release("playing"); BgmCache.Release("download");
+    File.WriteAllText(Path.Combine(cacheDir, "old"), "abc");
+    Check(BgmCache.Verify(Path.Combine(cacheDir, "old"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", 3), "SHA-256 accepts matching bytes");
+    Check(!BgmCache.Verify(Path.Combine(cacheDir, "old"), new string('0', 64), 3), "SHA-256 rejects same-size corruption");
+    var order = BgmCache.EvictionOrder(new DirectoryInfo(cacheDir).GetFiles(), new HashSet<string>());
+    Check(order[0].Name == "download", "LRU selection uses last use mtime");
+}
+finally { BgmCache.Release("playing"); BgmCache.Release("download"); Directory.Delete(cacheDir, true); }
+
 var handler = new ScriptedHandler();
 using var ctl = new ControlClient(handler) { BaseUrl = "http://test" };
 handler.Response = """{"sid":"s","identity":"me","callsign":"Test","channels":[],"server":{"ws":"ws://test","audioCacheLimitMb":200}}""";

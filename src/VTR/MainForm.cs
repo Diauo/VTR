@@ -41,7 +41,7 @@ public sealed partial class MainForm : Form
     public static bool RenderOnly { get; set; }
     public static Size? SimulatedWorkArea { get; set; }
     private bool Connected => _ctl.Sid != null || _demo;
-    private bool CanTransmit => _ctl.Sid != null && _txId != null && _talkAllowed && _voice.PublisherReady && !_emergency && !_switching && !_closing && !_inputTesting && !_needsRelease;
+    private bool CanTransmit => _ctl.Sid != null && _txId != null && _talkAllowed && _voice.PublisherReady && !_emergency && !_switching && !_closing && !_inputTesting;
 
     public MainForm()
     {
@@ -62,7 +62,7 @@ public sealed partial class MainForm : Form
             float target = _drawerOpen ? 1 : 0;
             _drawerProgress += Math.Clamp(target - _drawerProgress, -.16f, .16f);
             UpdateInputs();
-            bool Duck(string cid) => (_ptt.IsOn && _txId == cid) || _lastAudio.Any(a => a.Key.StartsWith(cid + "|", StringComparison.Ordinal) && DateTime.UtcNow - a.Value < TimeSpan.FromMilliseconds(700));
+            bool Duck(string cid) => BgmDucking.ShouldDuck(cid, _ptt.IsOn, _txId, _lastAudio, DateTime.UtcNow);
             _bgm.SetDucked(Duck(_bgm.ChannelId));
             foreach (var music in _otherMusic.Values) music.SetDucked(Duck(music.ChannelId));
             await _bgm.SyncPlaybackAsync();
@@ -131,12 +131,12 @@ public sealed partial class MainForm : Form
             else { _audio.RemoveRemote(key); _lastAudio.TryRemove(key, out _); }
         };
         _voice.Changed += () => Ui(Invalidate);
-        _voice.ConnectionLost += () => Ui(() => { ReleasePtt(); _needsRelease = true; Toast("语音连接中断 · 请松开按键并将手柄移出激活区后重试"); });
+        _voice.ConnectionLost += () => Ui(() => { ReleasePtt(); Toast("语音连接中断 · 请松开按键并将手柄移出激活区后重试"); });
         _audio.FrameReady += frame => { if (!_closing) _voice.PushMicFrame(frame); };
         _audio.MicLevel += level => _micLevel = level;
         _ptt.Changed += on => Ui(() =>
         {
-            _voice.SetTalking(on); _bgm.SetDucked(on && _txId == _bgm.ChannelId);
+            _voice.SetTalking(on);
             if (on) _txSince = DateTime.UtcNow;
             Push(on ? "开始发言" : "结束发言");
         });
@@ -180,7 +180,6 @@ public sealed partial class MainForm : Form
     private Task JoinChannelAsync(ChannelInfo channel) => ChangeMembershipAsync(channel, channel.CanTransmit ? "select" : "join");
     private async Task ChangeMembershipAsync(ChannelInfo channel, string operation)
     {
-        if (_ptt.IsOn) { Toast("正在发射，请松开 PTT 后再切换频道"); return; }
         if (!CanChangeMembership(channel, operation)) return;
         _switching = true; ReleasePtt(); _ptt.Enabled = false;
         await _operations.WaitAsync();
@@ -237,7 +236,6 @@ public sealed partial class MainForm : Form
                 var recipe = remaining == null ? null : await _ctl.JoinChannelAsync(remaining.Id); // idempotent recipe refresh, preserves TX
                 if (session.TxChannelId != _txId || !_joined.SetEquals(session.Channels.Select(c => c.Id)) || allowed != _talkAllowed || (recipe != null && RecipeSignature(recipe) != _recipeSignature))
                 {
-                    if (_ptt.IsOn) _needsRelease = true;
                     ReleasePtt(); _talkAllowed = false;
                     if (recipe != null) await ApplyRecipeAsync(recipe);
                     else
@@ -256,7 +254,7 @@ public sealed partial class MainForm : Form
                 await _bgm.LoadAsync(_bgm.ChannelId);
                 foreach (var id in ids.Where(id => id != _bgm.ChannelId))
                 {
-                    if (!_otherMusic.TryGetValue(id, out var music)) { _otherMusic[id] = music = new BgmService { ApiBase = _ctl.BaseUrl, Sid = _ctl.Sid ?? "", OutputDeviceNumber = _cfg.Output }; music.Subscribe(_voice); }
+                    if (!_otherMusic.TryGetValue(id, out var music)) { _otherMusic[id] = music = new BgmService { ApiBase = _ctl.BaseUrl, Sid = _ctl.Sid ?? "", OutputDeviceNumber = _cfg.Output }; music.Subscribe(_voice); music.Log += message => Ui(() => Push("BGM · " + message)); }
                     if (music.OutputDeviceNumber != _cfg.Output) music.ConfigureOutput(_cfg.Output);
                     await music.LoadAsync(id);
                 }
@@ -302,12 +300,12 @@ public sealed partial class MainForm : Form
     private static void TextAt(Graphics g, string text, Font font, Color color, float x, float y, float width, float height = 24)
         => T(g, text, font, color, new RectangleF(x, y, Math.Max(1, width), height));
     private bool CanChangeMembership(ChannelInfo channel, string operation)
-        => new ChannelActions(Connected, _switching || _closing, _ptt.IsOn,
+        => new ChannelActions(Connected, _switching || _closing, false,
             _joined.Contains(channel.Id), channel.Id == _txId, channel.CanListen, channel.CanTransmit).Enabled(operation);
     private bool ActionEnabled(string id)
     {
         var selected = DisplayChannels().FirstOrDefault(c => c.Id == _channelId);
-        bool canSwitch = Connected && !_switching && !_closing && !_ptt.IsOn;
+        bool canSwitch = Connected && !_switching && !_closing;
         return id switch
         {
             "join" or "leave" or "select" => selected != null && CanChangeMembership(selected, id),
@@ -417,7 +415,7 @@ public sealed partial class MainForm : Form
         }
         if (e.Button != MouseButtons.Left) return;
         _pressed = Hit(e.Location);
-        if (_pressed == "ptt" && CanTransmit) { _mousePtt = true; Capture = true; UpdateManualPtt(); }
+        if (_pressed == "ptt") { _mousePtt = true; Capture = true; UpdateManualPtt(); }
     }
     protected override async void OnMouseUp(MouseEventArgs e)
     {
@@ -433,7 +431,7 @@ public sealed partial class MainForm : Form
         switch (action)
         {
             case "close": Close(); break;
-            case "minimize": ReleasePtt(); WindowState = FormWindowState.Minimized; break;
+            case "minimize": ReleasePtt(PttSource.KEYBOARD); ReleasePtt(PttSource.MOUSE); WindowState = FormWindowState.Minimized; break;
             case "events": _drawerOpen = !_drawerOpen; break;
             case "drawer-close": _drawerOpen = false; break;
             case "connect": await ConnectAsync(); break;
@@ -499,14 +497,20 @@ public sealed partial class MainForm : Form
     }
     private void UpdateManualPtt()
     { _ptt.ManualPtt = CanTransmit && (_mousePtt || _keyPtt); UpdateInputs(); Invalidate(); }
-    private void ReleasePtt()
-    { _mousePtt = _keyPtt = false; _ptt.ManualPtt = false; _ptt.ForceOff("松开 / 窗口失焦"); }
+    private void ReleasePtt(PttSource source = PttSource.ALL)
+    {
+        if (source is PttSource.ALL or PttSource.VR) { _ptt.ForceOff("安全停发"); return; }
+        if (source == PttSource.KEYBOARD) _keyPtt = false;
+        if (source == PttSource.MOUSE) _mousePtt = false;
+        _ptt.ManualPtt = _mousePtt || _keyPtt;
+        UpdateInputs();
+    }
     protected override void OnMouseCaptureChanged(EventArgs e)
     { base.OnMouseCaptureChanged(e); if (!Capture) { _mousePtt = false; UpdateManualPtt(); } }
-    protected override void OnDeactivate(EventArgs e) { base.OnDeactivate(e); ReleasePtt(); }
+    protected override void OnDeactivate(EventArgs e) { base.OnDeactivate(e); ReleasePtt(PttSource.KEYBOARD); ReleasePtt(PttSource.MOUSE); }
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
-        if (keyData == Keys.Space && CanTransmit) { _keyPtt = true; UpdateManualPtt(); return true; }
+        if (keyData == Keys.Space) { _keyPtt = true; UpdateManualPtt(); return true; }
         if (keyData == Keys.Escape) { _drawerOpen = false; _management = null; ReleasePtt(); Invalidate(); return true; }
         return base.ProcessCmdKey(ref msg, keyData);
     }

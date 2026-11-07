@@ -19,6 +19,10 @@ public sealed class BgmService : IDisposable
     private WaveOutEvent? _out;
     private AudioFileReader? _reader;
     private string? _playingAsset;
+    private string? _playingHash;
+    private const float DuckGain = 0.25118864f; // -12 dB
+    public long CacheBytes { get; private set; }
+    public string? CacheLimitReason { get; private set; }
     private bool _disposed;
     private int _generation;
     private double _serverOffset;
@@ -75,7 +79,7 @@ public sealed class BgmService : IDisposable
     public void ConfigureOutput(int device) { OutputDeviceNumber = device; StopInternal(); }
     public void UpdateVolume()
     {
-        if (_reader != null) _reader.Volume += ((DuckingEnabled && _ducked ? .25f : 1f) * Volume - _reader.Volume) * .18f;
+        if (_reader != null) _reader.Volume += ((DuckingEnabled && _ducked ? DuckGain : 1f) * Volume - _reader.Volume) * .18f;
     }
     public bool Playing => _out is not null && _out.PlaybackState == PlaybackState.Playing;
 
@@ -147,19 +151,26 @@ public sealed class BgmService : IDisposable
             {
                 var asset = Assets.FirstOrDefault(a => a.Id == pb.AssetId);
                 if (asset is null) return;
-                var path = await EnsureCachedAsync(asset, ct);
-                if (path is null) return;
-                if (_disposed || !ReferenceEquals(pb, Playback)) return;
-                StopInternal();
-                _reader = new AudioFileReader(path) { Volume = (DuckingEnabled && _ducked ? .25f : 1f) * Volume };
-                _out = new WaveOutEvent { DesiredLatency = 200, DeviceNumber = OutputDeviceNumber };
-                _out.Init(_reader);
-                _playingAsset = pb.AssetId;
-                SeekToExpected(pb);
-                if (pb.Status == "playing") _out.Play();
-                Log?.Invoke($"BGM 开始：{asset.Name}");
-                Changed?.Invoke();
-                return;
+                BgmCache.Protect(asset.Hash);
+                try
+                {
+                    var path = await EnsureCachedAsync(asset, ct);
+                    if (path is null) return;
+                    if (_disposed || !ReferenceEquals(pb, Playback)) return;
+                    StopInternal();
+                    _reader = new AudioFileReader(path) { Volume = (DuckingEnabled && _ducked ? DuckGain : 1f) * Volume };
+                    _out = new WaveOutEvent { DesiredLatency = 200, DeviceNumber = OutputDeviceNumber };
+                    _out.Init(_reader);
+                    _playingAsset = pb.AssetId;
+                    _playingHash = asset.Hash;
+                    BgmCache.Protect(asset.Hash);
+                    SeekToExpected(pb);
+                    if (pb.Status == "playing") _out.Play();
+                    Log?.Invoke($"BGM 开始：{asset.Name}");
+                    Changed?.Invoke();
+                    return;
+                }
+                finally { BgmCache.Release(asset.Hash); TrimCache(); }
             }
 
             if (!pb.Loop && pb.DurationMs.HasValue && ExpectedSeconds(pb) * 1000 >= pb.DurationMs.Value)
@@ -175,11 +186,8 @@ public sealed class BgmService : IDisposable
 
     private double ExpectedSeconds(BgmPlayback pb)
     {
-        var elapsed = pb.Status == "playing" && pb.StartedAt.HasValue
-            ? Math.Max(0, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0 + _serverOffset - pb.StartedAt.Value) : 0;
-        var pos = elapsed + pb.OffsetMs / 1000.0;
-        if (pb.Loop && pb.DurationMs is > 0) pos %= pb.DurationMs.Value / 1000.0;
-        return pos;
+        return BgmTiming.Position(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0 + _serverOffset,
+            pb.StartedAt, pb.OffsetMs, pb.Status == "playing", pb.Loop, pb.DurationMs);
     }
 
     private void SeekToExpected(BgmPlayback pb)
@@ -202,41 +210,46 @@ public sealed class BgmService : IDisposable
 
     public async Task<string?> EnsureCachedAsync(BgmAsset a, CancellationToken ct = default)
     {
+        if (!BgmCache.ValidHash(a.Hash)) { Log?.Invoke("下载失败：无效 SHA-256"); return null; }
         var path = Path.Combine(CacheDir, a.Hash);
-        if (File.Exists(path) && new FileInfo(path).Length == a.Size) { File.SetLastAccessTimeUtc(path, DateTime.UtcNow); return path; }
+        var tmp = path + "." + Guid.NewGuid().ToString("N") + ".part";
+        BgmCache.Protect(a.Hash);
         try
         {
+            if (File.Exists(path))
+            {
+                if (BgmCache.Verify(path, a.Hash, a.Size)) { File.SetLastWriteTimeUtc(path, DateTime.UtcNow); return path; }
+                File.Delete(path);
+            }
             using var res = await _http.GetAsync($"{ApiBase}/api/audio/{a.Id}?sid={Uri.EscapeDataString(Sid)}", ct);
-            if (!res.IsSuccessStatusCode) { Log?.Invoke($"下载失败：{a.Name}"); return null; }
+            res.EnsureSuccessStatusCode();
             var bytes = await res.Content.ReadAsByteArrayAsync(ct);
-            var tmp = path + ".part";
             await File.WriteAllBytesAsync(tmp, bytes, ct);
+            if (!BgmCache.Verify(tmp, a.Hash, a.Size))
+                throw new InvalidDataException("SHA-256 / 大小校验失败：" + a.Name);
             File.Move(tmp, path, true);
-            TrimCache();
+            File.SetLastWriteTimeUtc(path, DateTime.UtcNow);
             return path;
         }
         catch (Exception ex) { Log?.Invoke("下载异常：" + ex.Message); return null; }
+        finally
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            TrimCache();
+            BgmCache.Release(a.Hash);
+        }
     }
 
-    /// <summary>按"最久未访问"淘汰，正在播放的与当前列表里的文件不删。</summary>
+    /// <summary>Only active playback and new-playback downloads are protected.</summary>
     public void TrimCache()
     {
         try
         {
-            var files = new DirectoryInfo(CacheDir).GetFiles()
-                .Where(f => f.Extension != ".part").OrderBy(f => f.LastAccessTimeUtc).ToList();
-            long limit = (long)CacheLimitMb * 1024 * 1024;
-            long total = files.Sum(f => f.Length);
-            var protectedNames = new HashSet<string>(Assets.Select(a => a.Hash));
-            foreach (var f in files)
-            {
-                if (total <= limit) break;
-                if (protectedNames.Contains(f.Name)) continue;
-                total -= f.Length;
-                try { f.Delete(); } catch { }
-            }
+            (CacheBytes, CacheLimitReason) = BgmCache.Trim(CacheDir, (long)CacheLimitMb * 1024 * 1024);
+            if (CacheLimitReason != null)
+                Log?.Invoke($"缓存占用 {CacheBytes} bytes / 上限 {CacheLimitMb} MiB：{CacheLimitReason}");
         }
-        catch { }
+        catch (Exception ex) { Log?.Invoke("缓存清理失败：" + ex.Message); }
     }
 
     public async Task PlayAsync(BgmAsset asset, bool loop, CancellationToken ct = default)
@@ -293,6 +306,7 @@ public sealed class BgmService : IDisposable
         try { _out?.Stop(); _out?.Dispose(); } catch { }
         try { _reader?.Dispose(); } catch { }
         _out = null; _reader = null; _playingAsset = null;
+        if (_playingHash != null) { BgmCache.Release(_playingHash); _playingHash = null; TrimCache(); }
     }
 
     public void Dispose()
