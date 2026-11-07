@@ -1,92 +1,27 @@
-# VTR · 虚拟战术无线电（PoC 0.4）
+# VTR · Virtual Tactical Radio
 
-VRChat 社团用的战术无线电语音客户端。PoC 目标：两名真实玩家通过 LiveKit 完成双向语音，
-用「手柄靠近头显」触发 PTT，全程不切出 VRChat。
+面向 VRChat 活动的 Windows 战术无线电：WinForms + .NET 10、SteamVR/OpenVR 后台输入、LiveKit SFU 与 Python VTR Control Service。普通频道多听单发，广播支持多名主动成员和共享 BGM；WebUI 管理服务器用户及授权，客户端提供现场操作与管理入口。
 
-## 技术栈
+本文件是唯一文档入口。唯一现行规范为 **[设计 v1.3.1](docs/design/VTR-Design-v1.3.1.md)**；设计定稿不表示代码完成。其他现行说明遵循 v1.3.1，历史档案无规范效力。
 
-| 组件 | 选型 |
-|---|---|
-| 语言 / 框架 | C# / .NET 10（net10.0-windows） |
-| 界面 | WinForms（自绘深色，不引第三方 UI 框架） |
-| RTC | Livekit.Rtc.Dotnet 0.1.4（社区 SDK，netstandard2.1，含 win-x64 原生 FFI） |
-| 音频 | NAudio（WaveIn/WaveOut + MixingSampleProvider） |
-| VR | OpenVR 官方 C# 绑定（ValveSoftware/openvr，`third_party/openvr_api.cs`） |
-| 发布 | win-x64 self-contained |
+最短阅读顺序：
 
-## 目录
+1. [设计 v1.3.1](docs/design/VTR-Design-v1.3.1.md)：产品流程、管理员迁移、协议、输入安全及 T01–T36。
+2. [UI 功能矩阵](docs/FEATURE-MATRIX.md)：七张草图、控件权限、空态与源码差距。
+3. [实施现状与交接](docs/STATUS.md)：四类状态、代码入口、后续修改优先级及验证边界。
+4. [运行与部署](docs/archive/history/server/README.md)：当前控制服务配置、构建运行及部署待验证项。
 
-```
-src/VTR.PoC/
-  Program.cs                 入口
-  MainForm.cs                界面 + 编排
-  Services/VrInputService.cs OpenVR 后台姿态/按键
-  Services/RuntimeDetector.cs 读 OpenXR ActiveRuntime，判断游戏是否真走 SteamVR
-  Services/TokenClient.cs    向鉴权服务换 token
-  Services/SteamVrControl.cs 一键重启 SteamVR（命名空间卡死时）
-  Services/PttController.cs  距离迟滞 + 去抖状态机
-  Services/AudioService.cs   48k 单声道采集 / 混音播放
-  Services/LiveKitVoiceService.cs  连接、发布、订阅、静音门控
-  Config/AppConfig.cs        vtr.cfg 读写
-  UI/Theme.cs, UI/Log.cs     深色主题、日志
-  third_party/openvr_api.cs  Valve 官方绑定（已加 FromInterface）
-runtime/win64/openvr_api.dll OpenVR 运行时（随 exe 分发）
-tools/gen_token.py           签发测试 Token
-dist/                        发布产物
-```
+目录：`src/VTR/` 是当前客户端，`server/vtr_control.py` 是当前控制服务；`src/VTR.PoC/`、`server/vtr_token_api.py` 是历史验证实现。`UI-Dev/` 保留七张视觉参考（逐页链接见矩阵）；`ui/mockups/` 是视觉实验，不能覆盖产品规范。`tools/` 为诊断工具，`runtime/` 为原生运行库。
 
-## 构建（Linux 交叉编译，产物是 Windows exe）
+最短启动路径（需自行提供有效 LiveKit 配置，不使用历史公网地址作为可用性保证）：
 
 ```bash
-/root/.dotnet/dotnet publish src/VTR.PoC/VTR.PoC.csproj -c Release -r win-x64 \
-  --self-contained true -p:PublishSingleFile=false -o dist/folder
+# .NET 10 SDK；Linux交叉构建产生Windows客户端
+ dotnet publish src/VTR/VTR.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -o dist/vtr
+# Python环境与环境变量详见部署说明
+ python3 -m uvicorn server.vtr_control:app --host 127.0.0.1 --port 49060
 ```
 
-单文件：
+Windows 启动发布目录的 `VTR.exe`，填写控制服务地址、呼号和服务器开放的认证方式，选择频道。SteamVR/OpenVR 追踪要求游戏与设备处于兼容的 SteamVR 路径，并核对进程权限级别；失追须安全停发。部署必须配置 Control HTTPS、LiveKit WSS/媒体端口及密钥，管理员统一身份迁移仍待开发，详见设计§2.1。不要把旧管理口令机制当成最终登录流程。
 
-```bash
-/root/.dotnet/dotnet publish src/VTR.PoC/VTR.PoC.csproj -c Release -r win-x64 \
-  --self-contained true -p:PublishSingleFile=true \
-  -p:IncludeNativeLibrariesForSelfExtract=true -o dist/single
-```
-
-Windows 上直接 `dotnet publish` 或 `build.cmd` 同理。
-
-## 运行要求（最容易踩的坑）
-
-1. **活动 OpenXR 运行时必须是 SteamVR**。VDXR（Virtual Desktop）或 Oculus 运行时下，
-   VRChat 根本不经过 SteamVR，OpenVR 永远读不到位姿，表现就是 121。
-   查 `HKLM\SOFTWARE\Khronos\OpenXR\1\ActiveRuntime` → 应为 `...\SteamVR\steamxr_win64.json`。
-2. **SteamVR 提权了，VTR 也必须提权**。Steam 以管理员启动时 vrserver 是高完整性，
-   中完整性客户端 `OpenProcess` 被拒（日志里是 `拒绝访问 (5)`），同样报 121。
-3. VTR 会在界面显示当前运行时；运行时不对时直接给提示，不再静默失败。
-
-## 运行
-
-1. 解压到任意目录（`VTR.PoC.exe` 与 `openvr_api.dll` 必须同目录）。
-2. 启动 SteamVR（VRChat 可以先不启动）。
-3. 呼号每次启动自动生成（`VTR-XXXX`），不用填；填「房间」「房间口令」点「连接」——**不用再手工贴 Token**。
-   客户端会向鉴权服务现取一张 12 小时有效的 token（服务端代码见 `server/`）。
-   勾上「启动时自动连接」，以后开软件就自动鉴权进房。
-
-   手工 Token 仍然可用（写进 `vtr.cfg` 的 `token=`），作为鉴权服务不可达时的兜底。
-5. 手柄靠近头显 < 20cm 持续 80ms → 发射；离开 > 28cm → 停止。
-6. 兜底热键：`Ctrl+Alt+Space` 切换发射（再按一次关闭），用于追踪不可用时。
-7. 右侧「频道成员」里 ▲ 表示**当前真的在输出音频**（按音频峰值判定，不是按帧到达），后面跟着电平百分比。
-8. 「测试播放」会放 440Hz 并用 WASAPI 回环测输出电平 —— 测到才算真的放出来了。
-
-服务器地址（PoC）：
-
-- 纯 HTTP 信令（当前证书过期，浏览器/客户端走这个）：`ws://211.136.195.100:49031/livekit`
-- HTTPS 信令（证书续期后可用）：`wss://liziiptv.site:49030/livekit`
-
-## PTT 实现要点
-
-- 音频轨常驻，**不**在 PTT 时发布/取消发布轨道。
-- PTT 关闭时推**等长静音帧**（不是停止推流），避免对端抖动缓冲饿死。
-- 采集设备常开，只在设备切换时重启。
-- 追踪失效 / 断连 / 退出 → 立即 OFF，且不复用过期坐标。
-
-## 已知问题
-
-见 `KNOWN-ISSUES.md`。
+当前具有多 Room、三种认证、频道配方与 BGM 轮询等代码基础；统一管理员身份、暂停/继续、可靠数据通知及安全闭环仍有缺口。本轮仅做源码与文档核对，没有新增运行通过记录。[历史索引](docs/archive/README.md)保存设计、旧 Prompt、UI计划、PoC和性能资料；OpenVR [故障证据](docs/VTR-Incident/REPORT.md)及[运行时调查](docs/VTR-Multiruntime/HERMES-MULTIRUNTIME-2026-11-03.md)保留原路径以免影响诊断脚本，均为历史证据。

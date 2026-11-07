@@ -1,74 +1,33 @@
-# VTR 鉴权服务（vtr-token）
+# VTR Control Service 运行与部署
 
-客户端不再手工贴 token：带上「服务器 + 房间 + 呼号 + 房间口令」，向这个服务换一张
-短期 LiveKit Token（默认 12 小时），每次连接现取，过期问题从根上消失。
+遵循[唯一设计 v1.3.1](../docs/design/VTR-Design-v1.3.1.md)，当前能力及缺口以[STATUS](../docs/STATUS.md)为准。本文描述现有程序启动方式，不表示最终协议已经实现。早期房间口令换Token的[PoC服务说明](../docs/archive/history/server/README.md)仅用于历史实现。
 
-## 接口
+当前入口为 `server/vtr_control.py`（FastAPI、Pydantic、SQLite、uvicorn），媒体仍由 LiveKit 提供。用独立Python虚拟环境安装 `fastapi uvicorn`；此仓库未锁定Python依赖，部署时记录实际版本。本轮未安装或验证环境。
 
-```
-POST /api/token   {"room":"vtr-poc","identity":"wolf-1","key":"<房间口令>"}
-  → 200 {"token":"...","room":"vtr-poc","url":"ws://.../livekit","expires_at":1762...}
-  → 403 房间不存在 / 口令错误
-  → 429 请求太频繁
-
-GET /healthz → {"ok":true,"rooms":2,"ttl":43200}
-```
-
-不存用户、不建房间、不记 token；`log_message` 被静默，避免口令进 journal。
-每 IP 每分钟 30 次。口令用 `hmac.compare_digest` 常数时间比较。
-
-## 部署（alpha）
+在仓库根目录设置环境变量后启动（占位值需替换，服务端密钥不得给客户端）：
 
 ```bash
-mkdir -p /opt/vtr-token
-cp vtr_token_api.py /opt/vtr-token/
-
-# /etc/vtr-token.env，权限 600
-VTR_API_KEY=<LiveKit key>
-VTR_API_SECRET=<LiveKit secret>
-VTR_ROOMS=vtr-poc=<房间口令>,vtr-test=<另一条>
-VTR_TTL=43200
-VTR_BIND=127.0.0.1
-VTR_PORT=49033
-VTR_WS_URL=ws://211.136.195.100:49031/livekit
+export VTR_API_KEY='<LiveKit API key>'
+export VTR_API_SECRET='<LiveKit API secret>'
+export VTR_LK_HTTP='http://127.0.0.1:7880'
+export VTR_LK_WS='wss://<media-host>'
+export VTR_DB='/absolute/writable/path/vtr-test.db'
+export VTR_MEDIA_TTL='1800'
+export VTR_SESSION_TTL='43200'
+python3 -m uvicorn server.vtr_control:app --host 127.0.0.1 --port 49061
+curl http://127.0.0.1:49061/healthz
 ```
 
-`/etc/systemd/system/vtr-token.service`：
+当前媒体TTL默认1800秒、普通会话闲置期限43200秒；设计建议更短媒体TTL须配套续签及重连验证后启用，不能只改环境值。`VTR_ADMIN_PASSWORD` 是当前代码的独立管理员口令入口，仅供隔离实例复现旧行为；生产统一身份迁移尚待实现，不能作为最终日常管理方案。首管理员安全初始化和旧头/Cookie迁移严格按设计§2.1开发，不存在已可运行的新初始化命令。
 
-```ini
-[Unit]
-Description=VTR auto-auth token API (LiveKit)
-After=network-online.target
+运行用户需能写SQLite目录及音频目录：当前 `_audio_dir` 使用 `VTR_AUDIO_DIR`（默认 `/var/lib/vtr/audio`）。部署前备份数据库与音频，限制文件权限。systemd应指定相同虚拟环境、工作目录、EnvironmentFile，运行uvicorn并配置自动重启；配置文件放密钥并仅允许服务账号读取。生产通常监听loopback，由反向代理提供Control HTTPS及/admin。LiveKit须提供客户端可达WSS及正确媒体/NAT/TURN/防火墙配置；按participant连接与实际ICE范围/Mux模式核对，不按Room数量计算端口。旧公网IP、端口映射和证书故障是历史观测，当前可用性待验证。
 
-[Service]
-Type=simple
-EnvironmentFile=/etc/vtr-token.env
-ExecStart=/usr/bin/python3 /opt/vtr-token/vtr_token_api.py
-Restart=on-failure
-RestartSec=2
-NoNewPrivileges=yes
-PrivateTmp=yes
-ProtectHome=yes
-ProtectSystem=full
+客户端在.NET 10 SDK环境构建：
 
-[Install]
-WantedBy=multi-user.target
+```bash
+dotnet publish src/VTR/VTR.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -o dist/vtr
 ```
 
-对外暴露走 frp（`/etc/frp/frpc.toml`）：
+在Windows保留完整发布目录，启动VTR.exe。选择Control服务地址及开放认证方式，选频道；通过SteamVR/OpenVR检查追踪，切换输入/输出设备后先验证PTT安全关闭。启动失败检查日志、原生库、设备和权限级别，不用历史PoC房间口令流程代替当前Control登录。
 
-```toml
-[[proxies]]
-name = "vtr-api"
-type = "tcp"
-localIP = "127.0.0.1"
-localPort = 49033
-remotePort = 49033
-```
-
-## 已知限制
-
-- 目前走纯 HTTP（49033），口令在传输中不加密。PoC 阶段用长随机口令 + 可随时轮换降低风险；
-  正式版应放到 49030 的 HTTPS 后面，或给 frp 配 TLS。
-- 口令放在客户端 `vtr.cfg` 里，分享配置文件等于分享口令。要换口令就改 env 后
-  `systemctl restart vtr-token`，客户端改一行即可。
+测试只对隔离实例/独立数据库运行；检查每个server/test_*.py的BASE/地址和管理员设置再执行，部分脚本使用旧权限合同，应按v1.3.1更新。严禁把测试数据写入生产。当前/admin静态页与API存在，但users.isAdmin、安全Cookie、暂停/继续及可靠消息未实现；不能据页面可打开声称验收通过。
