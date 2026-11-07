@@ -1,6 +1,6 @@
 """VTR Control Service —— 控制面（身份 / 频道 / 绑定 / 短期媒体凭证 / 在线管理）。
 
-设计依据：docs/design/VTR-Design-v1.1.md
+设计依据：docs/design/VTR-Design-v1.2.md
 - 三种认证：匿名 / 固定 Token / 账号密码
 - 频道：voice / broadcast，绑定只能 voice → broadcast
 - LiveKit：一个频道一个 Room，签发短期 token；权限变更用 Server API 即时生效
@@ -10,6 +10,13 @@
 - 发射频道是唯一的，存在 sessions.tx_channel_id（可为空）；
 - sessions.channel_id 仅作为旧字段镜像发射频道，新代码不要读它做判断；
 - 旧接口 /api/session/select-channel 语义 = 加入并设为发射频道。
+
+v1.2 边界（指挥官 2026-11-07 拍板，含同日修正）：
+- 匿名只能进 public voice 频道，进入后可正常发言；不能进任何广播频道（403），因此也不能控制广播 BGM；
+- 绑定广播的接收由「所在频道绑定了它」推导，不再校验广播频道的 listen（D02）；
+- 匿名封禁按组合设备指纹（MAC + 主板/系统盘序列号）判定，两者都匹配才算同一设备（D24）；
+- BGM 播放控制继承频道权限：能进该广播频道（listen/manage）即可控制；
+- 禁言按 (user_id 或匿名设备指纹, channel_id) 记，跟人不跟会话。
 """
 from __future__ import annotations
 
@@ -18,8 +25,10 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import sqlite3
+import subprocess
 import time
 import urllib.error
 import urllib.request
@@ -162,13 +171,17 @@ CREATE TABLE IF NOT EXISTS sessions(
   sid TEXT PRIMARY KEY, user_id TEXT, callsign TEXT NOT NULL, identity TEXT NOT NULL UNIQUE,
   created REAL NOT NULL, last_seen REAL NOT NULL,
   channel_id TEXT, tx_scopes TEXT DEFAULT '[]',
-  tx_channel_id TEXT);                       -- 唯一发射频道；channel_id 为兼容镜像
+  tx_channel_id TEXT,                        -- 唯一发射频道；channel_id 为兼容镜像
+  device_fp TEXT);                           -- 设备指纹（SHA-256(规范化 MAC) 截断），匿名封禁用
 CREATE TABLE IF NOT EXISTS session_channels(
   sid TEXT NOT NULL, channel_id TEXT NOT NULL, joined_at REAL NOT NULL,
   PRIMARY KEY(sid, channel_id));
 CREATE TABLE IF NOT EXISTS session_mutes(
   sid TEXT NOT NULL, channel_id TEXT NOT NULL, at REAL NOT NULL, by TEXT DEFAULT '',
-  PRIMARY KEY(sid, channel_id));
+  PRIMARY KEY(sid, channel_id));              -- 旧表，仅用于迁移，新代码不读写
+CREATE TABLE IF NOT EXISTS person_mutes(
+  subject TEXT NOT NULL, channel_id TEXT NOT NULL, at REAL NOT NULL, by TEXT DEFAULT '',
+  PRIMARY KEY(subject, channel_id));          -- 禁言跟人：user_id 或 dev:<指纹>
 CREATE INDEX IF NOT EXISTS idx_session_channels_channel ON session_channels(channel_id);
 CREATE TABLE IF NOT EXISTS admin_sessions(sid TEXT PRIMARY KEY, expires REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS audio(
@@ -185,6 +198,8 @@ def migrate(c: sqlite3.Connection) -> None:
     cols = {r["name"] for r in c.execute("PRAGMA table_info(sessions)").fetchall()}
     if "tx_channel_id" not in cols:
         c.execute("ALTER TABLE sessions ADD COLUMN tx_channel_id TEXT")
+    if "device_fp" not in cols:
+        c.execute("ALTER TABLE sessions ADD COLUMN device_fp TEXT")
     if not c.execute("SELECT 1 FROM settings WHERE k='schema_multiroom'").fetchone():
         # 旧会话的 channel_id 就是它的发射频道，同时补一条成员关系
         c.execute("INSERT OR IGNORE INTO session_channels(sid,channel_id,joined_at) "
@@ -193,6 +208,12 @@ def migrate(c: sqlite3.Connection) -> None:
         c.execute("UPDATE sessions SET tx_channel_id=channel_id "
                   "WHERE tx_channel_id IS NULL AND channel_id IS NOT NULL")
         c.execute("INSERT INTO settings(k,v) VALUES('schema_multiroom','1')")
+    if not c.execute("SELECT 1 FROM settings WHERE k='schema_person_mutes'").fetchone():
+        # 旧禁言是按会话记的，迁移成按人记（匿名无指纹时退化为 identity）
+        c.execute("INSERT OR IGNORE INTO person_mutes(subject,channel_id,at,by) "
+                  "SELECT COALESCE(s.user_id, s.identity), sm.channel_id, sm.at, sm.by "
+                  "FROM session_mutes sm LEFT JOIN sessions s ON s.sid = sm.sid")
+        c.execute("INSERT INTO settings(k,v) VALUES('schema_person_mutes','1')")
 
 
 def init_db() -> None:
@@ -233,6 +254,78 @@ def norm_callsign(raw: str | None) -> str:
     return (s or "无名")[:CALLSIGN_MAX]
 
 
+# ---------------------------------------------------------------- 设备指纹
+def norm_mac(raw: str | None) -> str | None:
+    """把任意常见 MAC 写法规范成 aa:bb:cc:dd:ee:ff；非法/占位地址返回 None。"""
+    if not raw:
+        return None
+    hexs = re.sub(r"[^0-9a-fA-F]", "", str(raw))
+    if len(hexs) != 12:
+        return None
+    mac = ":".join(hexs[i:i + 2] for i in range(0, 12, 2)).lower()
+    if mac in ("00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff"):
+        return None
+    return mac
+
+
+_HWID_PLACEHOLDERS = {
+    "", "NONE", "NULL", "0", "N/A", "NA", "UNKNOWN", "DEFAULT STRING",
+    "TO BE FILLED BY O.E.M.", "TO BE FILLED BY OEM", "SYSTEM SERIAL NUMBER",
+    "NOT SPECIFIED", "NOT APPLICABLE", "INVALID",
+}
+
+
+def norm_hwid(raw: str | None) -> str | None:
+    """规范化主板/系统盘序列号；空白、占位值（OEM 默认串）视为缺失。"""
+    if not raw:
+        return None
+    s = re.sub(r"[\s\x00-\x1f]+", "", str(raw)).upper()
+    s = re.sub(r"[^0-9A-Z._:-]", "", s)
+    if s in _HWID_PLACEHOLDERS or len(s) < 4 or len(s) > 64:
+        return None
+    if len(set(s)) <= 2:          # 00000000 / AAAAAAAA 之类的假序列号
+        return None
+    return s
+
+
+def _arp_mac(ip: str | None) -> str | None:
+    """同网段时从邻居表取客户端 MAC（不依赖客户端上报）。"""
+    if not ip or ip.startswith("127.") or ip in ("::1", ""):
+        return None
+    try:
+        out = subprocess.run(["ip", "neigh", "show", ip], capture_output=True,
+                             text=True, timeout=1).stdout
+    except Exception:
+        return None
+    m = re.search(r"lladdr\s+([0-9a-fA-F:]{17})", out)
+    return m.group(1) if m else None
+
+
+def device_fingerprint(raw_mac: str | None, raw_hwid: str | None,
+                       ip: str | None = None) -> str | None:
+    """组合设备指纹 = SHA-256(MAC + 主板/系统盘序列号) 前 40 位；不落明文。
+
+    v1.2/D24 修正：MAC 单独不可靠（Wi-Fi 随机 MAC、换网卡即变），必须 MAC 与
+    硬件序列号**两者都匹配**才视为同一设备；任一不同 → 指纹不同 → 按新设备放行。
+    两个分量缺一（客户端未上报且邻居表也查不到）则返回 None，退化为会话级封禁。
+    """
+    mac = norm_mac(raw_mac) or norm_mac(_arp_mac(ip))
+    hwid = norm_hwid(raw_hwid)
+    if not mac or not hwid:
+        return None
+    return hashlib.sha256(f"vtr-device:{mac}|{hwid}".encode()).hexdigest()[:40]
+
+
+def mute_subject(s: sqlite3.Row) -> str:
+    """禁言主体：认证用户按 user_id，匿名按设备指纹，兜底按会话 identity。"""
+    if s["user_id"]:
+        return s["user_id"]
+    fp = s["device_fp"] if "device_fp" in s.keys() else None
+    if fp:
+        return "dev:" + fp
+    return "id:" + s["identity"]
+
+
 def hash_password(pw: str) -> str:
     salt = secrets.token_bytes(16)
     dk = hashlib.scrypt(pw.encode(), salt=salt, n=16384, r=8, p=1, dklen=32)
@@ -250,9 +343,13 @@ def check_password(pw: str, stored: str) -> bool:
 
 
 def permissions_for(c: sqlite3.Connection, user_id: str | None, channel: sqlite3.Row) -> dict:
-    """某用户在某频道的权限。匿名的公共频道默认可听可说。"""
+    """某用户在某频道的权限。
+
+    匿名（user_id is None）：只能进 public voice 频道，进入后可正常听/说；
+    广播频道对匿名完全关闭（接收走绑定推导，不靠这里的 listen）。
+    """
     if user_id is None:
-        if channel["access"] == "public":
+        if channel["access"] == "public" and channel["kind"] == "voice":
             return {"listen": True, "transmit": True, "manage": False}
         return {"listen": False, "transmit": False, "manage": False}
     row = c.execute("SELECT * FROM channel_perms WHERE user_id=? AND channel_id=?",
@@ -272,7 +369,17 @@ def has_sys(c: sqlite3.Connection, user_id: str | None, perm: str) -> bool:
                      (user_id, perm)).fetchone() is not None
 
 
+def channel_online(c: sqlite3.Connection) -> dict[str, int]:
+    """各频道在线会话数（只算未过期的会话）。"""
+    rows = c.execute(
+        "SELECT sc.channel_id, COUNT(DISTINCT sc.sid) AS n FROM session_channels sc "
+        "JOIN sessions s ON s.sid = sc.sid WHERE s.last_seen > ? GROUP BY sc.channel_id",
+        (now() - SESSION_TTL,)).fetchall()
+    return {r["channel_id"]: r["n"] for r in rows}
+
+
 def visible_channels(c: sqlite3.Connection, user_id: str | None) -> list[dict]:
+    counts = channel_online(c)
     out = []
     for ch in c.execute("SELECT * FROM channels ORDER BY kind DESC, priority DESC, name").fetchall():
         p = permissions_for(c, user_id, ch)
@@ -281,6 +388,7 @@ def visible_channels(c: sqlite3.Connection, user_id: str | None) -> list[dict]:
         out.append({"id": ch["id"], "name": ch["name"], "kind": ch["kind"],
                     "access": ch["access"], "priority": ch["priority"],
                     "tags": json.loads(ch["tags"] or "[]"), "description": ch["description"],
+                    "softLimit": ch["soft_limit"], "online": counts.get(ch["id"], 0),
                     "permissions": p})
     return out
 
@@ -323,15 +431,18 @@ def set_tx(c: sqlite3.Connection, sid: str, cid: str | None) -> None:
               (cid, cid, json.dumps([cid] if cid else []), sid))
 
 
-def is_muted(c: sqlite3.Connection, sid: str, cid: str) -> bool:
-    return c.execute("SELECT 1 FROM session_mutes WHERE sid=? AND channel_id=?",
-                     (sid, cid)).fetchone() is not None
+def is_muted(c: sqlite3.Connection, s: sqlite3.Row, cid: str) -> bool:
+    """禁言按 (人, 频道) 判定：认证用户跟 user_id，匿名跟设备指纹。"""
+    return c.execute("SELECT 1 FROM person_mutes WHERE subject=? AND channel_id=?",
+                     (mute_subject(s), cid)).fetchone() is not None
 
 
 def require_listenable(c: sqlite3.Connection, s: sqlite3.Row, cid: str) -> sqlite3.Row:
     ch = c.execute("SELECT * FROM channels WHERE id=?", (cid,)).fetchone()
     if not ch:
         raise HTTPException(404, "频道不存在")
+    if s["user_id"] is None and ch["kind"] == "broadcast":
+        raise HTTPException(403, "匿名用户不能进入广播频道")
     p = permissions_for(c, s["user_id"], ch)
     if not (p["listen"] or p["manage"]):
         raise HTTPException(403, "无权进入该频道")
@@ -348,6 +459,9 @@ def build_recipe(c: sqlite3.Connection, s: sqlite3.Row) -> dict:
     talk     —— 唯一发射频道（可能为 null）
     listen   —— 其余直接加入的频道，只收
     bindings —— 所有已加入通话频道绑定的广播源，只收（旧客户端只认这个字段）
+
+    v1.2/D02：绑定成立即可接收，不再校验用户对广播频道的 listen。
+    广播频道自己的 listen 只用于「以成员身份主动进入」（require_listenable）。
     """
     rows = session_channels(c, s["sid"])
     tx_id = s["tx_channel_id"]
@@ -361,8 +475,8 @@ def build_recipe(c: sqlite3.Connection, s: sqlite3.Row) -> dict:
                 continue          # 已作为发射频道处理，避免同房间双连接
             bc = c.execute("SELECT * FROM channels WHERE id=? AND kind='broadcast'",
                            (bid,)).fetchone()
-            if not bc or not permissions_for(c, s["user_id"], bc)["listen"]:
-                continue
+            if not bc:
+                continue          # 绑定关系成立就签只收 token（D02）
             bound_ids.add(bid)
             bindings.append({"channelId": bc["id"], "name": bc["name"],
                              "priority": bc["priority"],
@@ -370,7 +484,7 @@ def build_recipe(c: sqlite3.Connection, s: sqlite3.Row) -> dict:
 
     talk, listen = None, []
     for ch in rows:
-        muted = is_muted(c, s["sid"], ch["id"])
+        muted = is_muted(c, s, ch["id"])
         if ch["id"] == tx_id:
             allowed = bool(permissions_for(c, s["user_id"], ch)["transmit"]) and not muted
             talk = {"channelId": ch["id"], "name": ch["name"], "kind": ch["kind"],
@@ -394,7 +508,7 @@ def session_state(c: sqlite3.Connection, s: sqlite3.Row) -> dict:
     out = []
     for ch in session_channels(c, s["sid"]):
         p = permissions_for(c, s["user_id"], ch)
-        muted = is_muted(c, s["sid"], ch["id"])
+        muted = is_muted(c, s, ch["id"])
         out.append({"id": ch["id"], "name": ch["name"], "kind": ch["kind"],
                     "priority": ch["priority"], "joinedAt": ch["joined_at"],
                     "role": "tx" if ch["id"] == tx_id else "listen",
@@ -410,6 +524,8 @@ class JoinIn(BaseModel):
     token: str | None = None
     username: str | None = None
     password: str | None = None
+    device: str | None = None      # 客户端上报的 MAC（可选）；缺省时服务端查邻居表
+    hwid: str | None = None        # 主板或系统盘序列号（可选）；与 MAC 组成双指纹
 
 
 class ChannelRefIn(BaseModel):
@@ -477,7 +593,7 @@ def healthz():
 
 
 @app.post("/api/session/join")
-def join(body: JoinIn):
+def join(body: JoinIn, request: Request):
     with tx() as c:
         user_id, name = None, None
         if body.mode == "anon":
@@ -514,19 +630,29 @@ def join(body: JoinIn):
             user_id, name = user["id"], user["name"]
             callsign = norm_callsign(body.callsign or name)
 
+        client_ip = request.client.host if request.client else None
+        device_fp = device_fingerprint(body.device, body.hwid, client_ip)
+
+        # 封禁：认证用户按 user_id；匿名按 MAC+硬件序列号组合指纹（D24）
         if user_id:
             ban = c.execute("SELECT * FROM bans WHERE subject=? AND until>?",
                             (user_id, now())).fetchone()
-            if ban:
-                raise HTTPException(403, f"你已被移出本次行动，{int((ban['until']-now())/3600+1)} 小时后可再次加入")
+        elif device_fp:
+            ban = c.execute("SELECT * FROM bans WHERE subject=? AND until>?",
+                            ("dev:" + device_fp, now())).fetchone()
+        else:
+            ban = None
+        if ban:
+            raise HTTPException(403, f"你已被移出本次行动，{int((ban['until']-now())/3600+1)} 小时后可再次加入")
 
         sid = secrets.token_urlsafe(18)
         identity = f"u-{sid[:10]}"
-        c.execute("INSERT INTO sessions(sid,user_id,callsign,identity,created,last_seen) "
-                  "VALUES(?,?,?,?,?,?)", (sid, user_id, callsign, identity, now(), now()))
+        c.execute("INSERT INTO sessions(sid,user_id,callsign,identity,created,last_seen,device_fp) "
+                  "VALUES(?,?,?,?,?,?,?)", (sid, user_id, callsign, identity, now(), now(), device_fp))
         chans = visible_channels(c, user_id)
         return {"sid": sid, "identity": identity, "callsign": callsign,
                 "user": None if not user_id else {"id": user_id, "name": name},
+                "deviceBound": bool(device_fp),
                 "channels": chans,
                 "server": {"ws": LIVEKIT_WS,
                            "audioCacheLimitMB": int((c.execute("SELECT v FROM settings WHERE k='audioCacheLimitMB'").fetchone() or {"v": 200})["v"])}}
@@ -617,6 +743,29 @@ def _audio_dir() -> str:
     return AUDIO_DIR
 
 
+def can_enter_channel(c: sqlite3.Connection, s: sqlite3.Row, ch: sqlite3.Row) -> bool:
+    """是否有资格以成员身份进入该频道（匿名对广播频道恒 false）。"""
+    if s["user_id"] is None and ch["kind"] == "broadcast":
+        return False
+    p = permissions_for(c, s["user_id"], ch)
+    return bool(p["listen"] or p["manage"])
+
+
+def receives_binding(c: sqlite3.Connection, s: sqlite3.Row, cid: str) -> bool:
+    """当前会话是否通过「所在 voice 频道绑定」接收该广播（D02 派生接收）。"""
+    for ch in session_channels(c, s["sid"]):
+        if ch["kind"] == "voice" and cid in json.loads(ch["bindings"] or "[]"):
+            return True
+    return False
+
+
+def can_receive_broadcast(c: sqlite3.Connection, s: sqlite3.Row, ch: sqlite3.Row) -> bool:
+    """能听该广播：有成员资格，或所在频道绑定了它。"""
+    if ch["kind"] != "broadcast":
+        return can_enter_channel(c, s, ch)
+    return can_enter_channel(c, s, ch) or receives_binding(c, s, ch["id"])
+
+
 @app.get("/api/channels/{cid}/audio")
 def audio_list(cid: str, sid: str):
     with tx() as c:
@@ -624,7 +773,7 @@ def audio_list(cid: str, sid: str):
         ch = c.execute("SELECT * FROM channels WHERE id=?", (cid,)).fetchone()
         if not ch:
             raise HTTPException(404, "频道不存在")
-        if not permissions_for(c, s["user_id"], ch)["listen"]:
+        if not can_receive_broadcast(c, s, ch):
             raise HTTPException(403, "无权收听该频道")
         rows = c.execute("SELECT id,name,hash,size,created_at FROM audio WHERE channel_id=? ORDER BY created_at",
                          (cid,)).fetchall()
@@ -669,7 +818,7 @@ def audio_download(aid: str, sid: str):
         if not row:
             raise HTTPException(404, "音频不存在")
         ch = c.execute("SELECT * FROM channels WHERE id=?", (row["channel_id"],)).fetchone()
-        if not ch or not permissions_for(c, s["user_id"], ch)["listen"]:
+        if not ch or not can_receive_broadcast(c, s, ch):
             raise HTTPException(403, "无权下载")
         path = os.path.join(_audio_dir(), row["hash"])
     if not os.path.exists(path):
@@ -696,8 +845,9 @@ def playback_set(cid: str, body: dict, sid: str):
         ch = c.execute("SELECT * FROM channels WHERE id=?", (cid,)).fetchone()
         if not ch or ch["kind"] != "broadcast":
             raise HTTPException(400, "只有广播频道能播放")
-        if not permissions_for(c, s["user_id"], ch)["listen"]:
-            raise HTTPException(403, "无权收听该频道")
+        # v1.2/D04：播放控制继承频道权限 —— 能进这个广播频道（listen/manage）就能控
+        if not can_enter_channel(c, s, ch):
+            raise HTTPException(403, "无权控制该频道的播放")
         aid = body.get("assetId")
         if aid:
             row = c.execute("SELECT * FROM audio WHERE id=? AND channel_id=?", (aid, cid)).fetchone()
@@ -761,14 +911,16 @@ def admin_kick(body: KickIn, request: Request):
             raise HTTPException(404, "目标不在线")
         for ch in c.execute("SELECT id FROM channels").fetchall():
             lk_remove(ch["id"], target["identity"])
-        subject = target["user_id"] or target["identity"]
+        subject = (target["user_id"]
+                   or ("dev:" + target["device_fp"] if target["device_fp"] else target["identity"]))
         c.execute("INSERT OR REPLACE INTO bans(subject,until,reason,by,at) VALUES(?,?,?,?,?)",
                   (subject, now() + body.hours * 3600, body.reason, admin["callsign"], now()))
         # 踢出要断掉该会话在所有频道的成员关系，避免残留占位
         c.execute("DELETE FROM session_channels WHERE sid=?", (target["sid"],))
         c.execute("DELETE FROM session_mutes WHERE sid=?", (target["sid"],))
         c.execute("DELETE FROM sessions WHERE sid=?", (target["sid"],))
-        return {"ok": True, "identity": target["identity"], "ban_hours": body.hours}
+        return {"ok": True, "identity": target["identity"], "subject": subject,
+                "ban_hours": body.hours}
 
 
 @app.post("/api/admin/mute")
@@ -787,16 +939,18 @@ def admin_mute(body: MuteIn, request: Request):
         # 只有「解除静音 + 该频道正是发射频道」才恢复发布权；其它情况保持只收
         allow = (not body.muted) and target["tx_channel_id"] == ch["id"]
         ok = lk_set_can_publish(ch["id"], target["identity"], allow)
+        subject = mute_subject(target)          # v1.2/D25：禁言跟人，不跟会话
         if body.muted:
-            c.execute("INSERT OR REPLACE INTO session_mutes(sid,channel_id,at,by) VALUES(?,?,?,?)",
-                      (target["sid"], ch["id"], now(), admin["callsign"]))
+            c.execute("INSERT OR REPLACE INTO person_mutes(subject,channel_id,at,by) VALUES(?,?,?,?)",
+                      (subject, ch["id"], now(), admin["callsign"]))
             # 被静音的就是发射频道时，同时收回发射权，防止重新 select 拿到可发布凭证
             if target["tx_channel_id"] == ch["id"]:
                 set_tx(c, target["sid"], None)
         else:
-            c.execute("DELETE FROM session_mutes WHERE sid=? AND channel_id=?",
-                      (target["sid"], ch["id"]))
-        return {"ok": ok, "muted": body.muted, "txChannelId": reload_session(c, target["sid"])["tx_channel_id"]}
+            c.execute("DELETE FROM person_mutes WHERE subject=? AND channel_id=?",
+                      (subject, ch["id"]))
+        return {"ok": ok, "muted": body.muted, "subject": subject,
+                "txChannelId": reload_session(c, target["sid"])["tx_channel_id"]}
 
 
 @app.post("/api/admin/move")
@@ -874,6 +1028,7 @@ def admin_delete_channel(cid: str, request: Request):
         c.execute("DELETE FROM channel_perms WHERE channel_id=?", (cid,))
         c.execute("DELETE FROM session_channels WHERE channel_id=?", (cid,))
         c.execute("DELETE FROM session_mutes WHERE channel_id=?", (cid,))
+        c.execute("DELETE FROM person_mutes WHERE channel_id=?", (cid,))
         c.execute("UPDATE sessions SET tx_channel_id=NULL, channel_id=NULL, tx_scopes='[]' "
                   "WHERE tx_channel_id=?", (cid,))
     lk_delete_room(cid)
@@ -927,7 +1082,7 @@ def admin_state(request: Request):
         chans = [dict(r) for r in c.execute("SELECT * FROM channels").fetchall()]
         online = []
         for r in c.execute("SELECT sid,user_id,callsign,identity,channel_id,tx_channel_id,"
-                           "created,last_seen FROM sessions").fetchall():
+                           "device_fp,created,last_seen FROM sessions").fetchall():
             d = dict(r)
             d["channels"] = [x["channel_id"] for x in c.execute(
                 "SELECT channel_id FROM session_channels WHERE sid=? ORDER BY joined_at",

@@ -244,7 +244,9 @@ try:
     # leave 接受 {"sid":...} 并清掉成员关系
     st, jl = call("/api/session/join", {"mode": "anon", "callsign": "临时会话"})
     lsid = jl["sid"]
-    call("/api/session/join-channel", {"sid": lsid, "channel_id": b1})
+    pub_voice = next(c["id"] for c in jl["channels"]
+                     if c["kind"] == "voice" and c["access"] == "public")
+    call("/api/session/join-channel", {"sid": lsid, "channel_id": pub_voice})
     st, lv = call("/api/session/leave", {"sid": lsid})
     rows = db_rows("SELECT COUNT(*) FROM session_channels WHERE sid=?", (lsid,))[0][0]
     check("leave 清空成员关系", st == 200 and lv.get("ok") and rows == 0, (st, rows))
@@ -252,7 +254,9 @@ try:
     # 踢出：成员关系必须全部清掉
     st, jk = call("/api/session/join", {"mode": "anon", "callsign": "待踢"})
     ksid, kident = jk["sid"], jk["identity"]
-    st, _ = call("/api/session/join-channel", {"sid": ksid, "channel_id": b1})
+    kpub = next(c["id"] for c in jk["channels"]
+                if c["kind"] == "voice" and c["access"] == "public")
+    st, _ = call("/api/session/join-channel", {"sid": ksid, "channel_id": kpub})
     check("待踢会话加入 1 个频道", st == 200, st)
     st, kk = call("/api/admin/kick", {"sid": sid, "target": kident, "reason": "测试", "hours": 1},
                   headers=ah)
