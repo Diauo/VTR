@@ -31,9 +31,11 @@ public sealed class RoomVoice : IAsyncDisposable
     public event Action<string, short[]>? RemoteAudio;     // key, pcm
     public event Action<string, string>? RemoteStarted;    // key, display
     public event Action<string>? RemoteEnded;              // key
+    public event Action<string, string, byte[]>? DataReceived; // channel, topic, payload
     public event Action<string>? Log;
     public event Action? Changed;
     public event Action? ConnectionLost;
+    public event Action<string>? Connected;
 
     public bool PublisherReady { get { lock (_gate) return _rooms.Values.Any(r => r.CanPublish && r.Room != null && r.Source != null); } }
     public long FramesSent => Interlocked.Read(ref _framesSent);
@@ -87,6 +89,12 @@ public sealed class RoomVoice : IAsyncDisposable
         var room = new Room();
         try
         {
+            room.DataReceived += (_, args) =>
+            {
+                // Server-originated packets have no remote participant. Ignore client packets.
+                if (args.Participant == null && args.Topic == "vtr.bgm.state")
+                    DataReceived?.Invoke(e.ChannelId, args.Topic, args.Data.ToArray());
+            };
             room.TrackSubscribed += (_, args) => OnSubscribed(e, args);
             room.TrackUnsubscribed += (_, args) => Interlocked.Decrement(ref e.Subscriptions);
             room.ParticipantDisconnected += (_, _) => { e.Subscriptions = Math.Max(0, e.Subscriptions); Changed?.Invoke(); };
@@ -115,6 +123,7 @@ public sealed class RoomVoice : IAsyncDisposable
             await connect;
 
             e.Room = room;
+            Connected?.Invoke(e.ChannelId);
             Log?.Invoke($"[{e.Name}] 已连接（{room.RemoteParticipants.Count} 人）");
 
             if (e.CanPublish)

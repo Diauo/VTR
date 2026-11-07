@@ -32,6 +32,8 @@ import os
 import re
 import secrets
 import sqlite3
+import threading
+import subprocess
 import time
 import urllib.error
 import urllib.request
@@ -75,7 +77,7 @@ def media_token(room: str, identity: str, name: str, can_publish: bool) -> str:
     return jwt_sign({
         "iss": API_KEY, "sub": identity, "name": name,
         "video": {"roomJoin": True, "room": room,
-                  "canPublish": can_publish, "canSubscribe": True},
+                  "canPublish": can_publish, "canSubscribe": True, "canPublishData": False},
     }, TOKEN_TTL)
 
 
@@ -110,7 +112,7 @@ def lk_list(room: str) -> list[dict]:
 def lk_set_can_publish(room: str, identity: str, allowed: bool) -> bool:
     try:
         lk_call("UpdateParticipant", {"room": room, "identity": identity,
-                                      "permission": {"canPublish": allowed, "canSubscribe": True}})
+                                      "permission": {"canPublish": allowed, "canSubscribe": True, "canPublishData": False}})
         return True
     except Exception:
         return False
@@ -222,6 +224,13 @@ CREATE TABLE IF NOT EXISTS playback(
 def migrate(c: sqlite3.Connection) -> None:
     """把单频道时代的库升级到多频道模型（幂等）。"""
     c.execute("UPDATE channel_perms SET can_transmit=0 WHERE can_listen=0 AND can_transmit<>0")
+    playback_cols = {r["name"] for r in c.execute("PRAGMA table_info(playback)")}
+    for col, definition in (("status", "TEXT NOT NULL DEFAULT 'stopped'"),
+                            ("revision", "INTEGER NOT NULL DEFAULT 0"), ("duration_ms", "INTEGER")):
+        if col not in playback_cols:
+            c.execute(f"ALTER TABLE playback ADD COLUMN {col} {definition}")
+            if col == "status":
+                c.execute("UPDATE playback SET asset_id=NULL,started_at=NULL,offset_ms=0,loop=0")
     session_cols = {r["name"] for r in c.execute("PRAGMA table_info(sessions)")}
     for col in ("auth_mode", "credential_secret"):
         if col not in session_cols:
@@ -954,12 +963,15 @@ def select_channel(body: SelectIn):
     with tx() as c:
         s = get_session(c, body.sid)
         ch = require_listenable(c, s, body.channel_id)
-        if not permissions_for(c, s["user_id"], ch)["transmit"]:
+        can_tx = permissions_for(c, s["user_id"], ch)["transmit"]
+        # 双击 voice 频道 = 加入并设为发射频道，无发射权限就没有可执行的语义；
+        # 广播频道可以被仅收听的成员独占进入（用于协同控制 BGM），此时不设发射目标。
+        if ch["kind"] == "voice" and not can_tx:
             raise HTTPException(403, "无发射权限")
         with relationship_change(c, s):
             replace = body.replace or ch["kind"] == "broadcast" or current_broadcast(c, s["sid"]) is not None
             add_member(c, s["sid"], ch["id"])
-            set_tx(c, s["sid"], ch["id"])
+            set_tx(c, s["sid"], ch["id"] if can_tx else None)
             if replace:
                 clear_other_channels(c, s, ch["id"])
             out = build_recipe(c, reload_session(c, s["sid"]))
@@ -1051,7 +1063,8 @@ def can_receive_broadcast(c: sqlite3.Connection, s: sqlite3.Row, ch: sqlite3.Row
 
 @app.get("/api/channels/{cid}/audio")
 def audio_list(cid: str, sid: str):
-    with tx() as c:
+    with bgm_lock(cid), tx() as c:
+        c.execute("BEGIN IMMEDIATE")
         s = get_session(c, sid)
         ch = c.execute("SELECT * FROM channels WHERE id=?", (cid,)).fetchone()
         if not ch:
@@ -1060,13 +1073,14 @@ def audio_list(cid: str, sid: str):
             raise HTTPException(403, "无权收听该频道")
         rows = c.execute("SELECT id,name,hash,size,created_at FROM audio WHERE channel_id=? ORDER BY created_at",
                          (cid,)).fetchall()
-        st = c.execute("SELECT * FROM playback WHERE channel_id=?", (cid,)).fetchone()
-        pb = None
-        if st and st["asset_id"]:
-            pb = {"assetId": st["asset_id"], "startedAt": st["started_at"],
-                  "offsetMs": st["offset_ms"], "loop": bool(st["loop"]), "by": st["by"]}
-        return {"assets": [dict(r) for r in rows], "playback": pb,
+        previous = c.execute("SELECT revision FROM playback WHERE channel_id=?", (cid,)).fetchone()
+        pb = playback_snapshot(c, cid, time.time())
+        result = {"assets": [dict(r) for r in rows], "playback": pb,
                 "cacheLimitMB": int((c.execute("SELECT v FROM settings WHERE k='audioCacheLimitMB'").fetchone() or {"v": 200})["v"])}
+
+    if previous and pb["revision"] != previous["revision"]:
+        notify_playback(cid, pb)
+    return result
 
 
 @app.post("/api/channels/{cid}/audio")
@@ -1119,26 +1133,145 @@ def audio_delete(cid: str, aid: str, sid: str, request: Request):
         return {"ok": True}
 
 
+# Channel locks also cover notification order. SQLite serializes persistent revisions.
+_bgm_locks: dict[str, threading.RLock] = {}
+_bgm_gate = threading.Lock()
+
+
+def bgm_lock(cid):
+    with _bgm_gate:
+        return _bgm_locks.setdefault(cid, threading.RLock())
+
+
+def playback_snapshot(c, cid, stamp):
+    row = c.execute("SELECT * FROM playback WHERE channel_id=?", (cid,)).fetchone()
+    if row is None:
+        return dict(channelId=cid, revision=0, status="stopped", assetId=None,
+                    startedAt=None, offsetMs=0, loop=False, by=None, serverTime=stamp, durationMs=None)
+    r = dict(row)
+    if (r["status"] == "playing" and not r["loop"] and r["duration_ms"] is not None
+            and playback_position(r, stamp) >= r["duration_ms"]):
+        c.execute("UPDATE playback SET status='stopped',asset_id=NULL,started_at=NULL,offset_ms=0,"
+                  "loop=0,duration_ms=NULL,by='system',revision=revision+1,updated_at=? WHERE channel_id=?", (stamp, cid))
+        return playback_snapshot(c, cid, stamp)
+    return dict(channelId=cid, revision=r["revision"], status=r["status"], assetId=r["asset_id"],
+                startedAt=r["started_at"], offsetMs=r["offset_ms"], loop=bool(r["loop"]),
+                by=r["by"], serverTime=stamp, durationMs=r["duration_ms"])
+
+
+def playback_position(r, stamp):
+    pos = r["offset_ms"] + max(0, stamp - (r["started_at"] or stamp)) * 1000
+    if r["loop"] and r["duration_ms"]:
+        pos %= r["duration_ms"]
+    return int(pos)
+
+
+def audio_duration(row):
+    """Returns duration in ms, or None when the file has no readable audio header.
+    Unknown duration must not block playback: the server simply never auto-ends it."""
+    try:
+        result = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                                 "-of", "default=noprint_wrappers=1:nokey=1",
+                                 os.path.join(_audio_dir(), row["hash"])], capture_output=True, text=True, timeout=10, check=True)
+        duration = round(float(result.stdout.strip()) * 1000)
+        if duration > 0:
+            return duration
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def playback_channel(c, cid, sid, control=False):
+    s = get_session(c, sid)
+    ch = c.execute("SELECT * FROM channels WHERE id=?", (cid,)).fetchone()
+    if not ch or ch["kind"] != "broadcast":
+        raise HTTPException(400, "只有广播频道能播放")
+    if control:
+        if s["user_id"] is None or not is_member(c, sid, cid):
+            raise HTTPException(403, "必须主动加入广播频道才能控制播放")
+    elif not can_receive_broadcast(c, s, ch):
+        raise HTTPException(403, "无权收听该频道")
+    return s
+
+
+@app.get("/api/channels/{cid}/playback")
+def playback_get(cid: str, sid: str):
+    with bgm_lock(cid):
+        with tx() as c:
+            c.execute("BEGIN IMMEDIATE")
+            playback_channel(c, cid, sid)
+            previous = c.execute("SELECT revision FROM playback WHERE channel_id=?", (cid,)).fetchone()
+            pb = playback_snapshot(c, cid, time.time())
+        if previous and pb["revision"] != previous["revision"]:
+            notify_playback(cid, pb)
+        return pb
+
+
+def notify_playback(cid, pb):
+    try:
+        lk_call("SendData", {"room": cid, "topic": "vtr.bgm.state", "kind": 0,
+                             "data": base64.b64encode(json.dumps(pb).encode()).decode()})
+        return True
+    except Exception:
+        logging.warning("BGM SendData failed for %s", cid, exc_info=True)
+        return False
+
+
 @app.post("/api/channels/{cid}/playback")
 def playback_set(cid: str, body: dict, sid: str):
-    with tx() as c:
-        s = get_session(c, sid)
-        ch = c.execute("SELECT * FROM channels WHERE id=?", (cid,)).fetchone()
-        if not ch or ch["kind"] != "broadcast":
-            raise HTTPException(400, "只有广播频道能播放")
-        # v1.2/D04：播放控制继承频道权限 —— 能进这个广播频道（listen/manage）就能控
-        if not can_enter_channel(c, s, ch):
-            raise HTTPException(403, "无权控制该频道的播放")
-        aid = body.get("assetId")
-        if aid:
-            row = c.execute("SELECT * FROM audio WHERE id=? AND channel_id=?", (aid, cid)).fetchone()
-            if not row:
-                raise HTTPException(404, "该音频不在这个频道里")
-        c.execute("INSERT OR REPLACE INTO playback(channel_id,asset_id,started_at,offset_ms,loop,by,updated_at) "
-                  "VALUES(?,?,?,?,?,?,?)",
-                  (cid, aid, now(), int(body.get("offsetMs") or 0), int(bool(body.get("loop"))),
-                   s["callsign"], now()))
-        return {"ok": True, "assetId": aid, "startedAt": now()}
+    with bgm_lock(cid):
+        with tx() as c:
+            c.execute("BEGIN IMMEDIATE")
+            s = playback_channel(c, cid, sid, True)
+            stamp = time.time()
+            pb = playback_snapshot(c, cid, stamp)
+            action = body.get("action") or ("play" if body.get("assetId") else "stop")
+            if (action not in ("play", "pause", "resume", "stop", "set-loop")
+                    or action == "pause" and pb["status"] != "playing"
+                    or action == "resume" and pb["status"] != "paused"
+                    or action == "set-loop" and pb["status"] == "stopped"):
+                return JSONResponse(pb, status_code=409)
+            changed = not (action == "stop" and pb["status"] == "stopped")
+            if action == "play":
+                row = c.execute("SELECT * FROM audio WHERE id=? AND channel_id=?", (body.get("assetId"), cid)).fetchone()
+                if not row:
+                    raise HTTPException(404, "该音频不在这个频道里")
+                duration = audio_duration(row)
+                stamp = time.time()
+                pb["serverTime"] = stamp
+                offset = body.get("offsetMs", 0)
+                if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+                    raise HTTPException(400, "播放偏移越界")
+                if duration is not None and offset >= duration:
+                    raise HTTPException(400, "播放偏移越界")
+                pb.update(status="playing", assetId=row["id"], startedAt=stamp, offsetMs=offset,
+                          loop=bool(body.get("loop", False)), durationMs=duration)
+            elif action == "stop":
+                pb.update(status="stopped", assetId=None, startedAt=None, offsetMs=0, loop=False, durationMs=None)
+            elif action == "resume":
+                pb.update(status="playing", startedAt=stamp)
+            else:
+                if pb["status"] == "playing":
+                    r = dict(offset_ms=pb["offsetMs"], started_at=pb["startedAt"], loop=pb["loop"], duration_ms=pb["durationMs"])
+                    pb.update(offsetMs=playback_position(r, stamp), startedAt=stamp)
+                if action == "pause":
+                    pb.update(status="paused", startedAt=None)
+                else:
+                    changed = pb["loop"] != bool(body.get("loop"))
+                    pb["loop"] = bool(body.get("loop"))
+            if changed:
+                pb.update(revision=pb["revision"] + 1, by=s["user_id"])
+                c.execute("INSERT OR REPLACE INTO playback(channel_id,asset_id,started_at,offset_ms,loop,by,updated_at,status,revision,duration_ms) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                          (cid, pb["assetId"], pb["startedAt"], pb["offsetMs"], int(pb["loop"]), pb["by"], stamp, pb["status"], pb["revision"], pb["durationMs"]))
+            else:
+                pb = playback_snapshot(c, cid, stamp)
+        # Never allow a transport failure to roll back committed state.
+        return dict(pb, notified=notify_playback(cid, pb))
+
+
+@app.post("/api/channels/{cid}/playback/{action}")
+def playback_action(cid: str, action: str, sid: str):
+    return playback_set(cid, {"action": action}, sid)
 
 
 @app.get("/api/channels")

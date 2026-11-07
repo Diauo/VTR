@@ -5,7 +5,7 @@
 - 匿名只能进 public voice，进入后可发言；不能进任何广播频道（403）
 - 绑定广播的接收不再校验广播频道的 listen（D02 回归：受限广播 + 公共频道）
 - 匿名封禁按 MAC + 主板/系统盘序列号组合指纹，两者都匹配才拒绝
-- BGM 播放控制继承频道权限：能进该广播频道即可控制
+- BGM 播放控制要求主动加入广播频道
 - 禁言按 (user_id 或匿名设备指纹, channel_id) 跟人，不跟会话
 - 频道列表下发 softLimit 与在线人数
 
@@ -177,9 +177,13 @@ try:
     check("BGM 测试用户登录", st == 200 and st2 == 200 and st3 == 200, (st, st2, st3))
 
     st, _ = call(f"/api/channels/{b_restricted}/playback?sid={ju['sid']}", {"assetId": None})
-    check("D04：有 listen 即可控制播放", st == 200, st)
+    check("有 listen 但未加入不能控制播放", st == 403, st)
+    st, _ = call("/api/session/select-channel", {"sid": ju['sid'], "channel_id": b_restricted})
+    check("listen 用户主动加入广播", st == 200, st)
+    st, _ = call(f"/api/channels/{b_restricted}/playback?sid={ju['sid']}", {"assetId": None})
+    check("主动广播成员可以控制播放", st == 200, st)
     st, _ = call(f"/api/channels/{b_restricted}/playback?sid={jm['sid']}", {"assetId": None})
-    check("D04：有 manage 无 listen 也可控制", st == 200, st)
+    check("有 manage 但未加入也不能控制", st == 403, st)
     st, _ = call(f"/api/channels/{b_restricted}/playback?sid={jn['sid']}", {"assetId": None})
     check("D04：无频道权限不能控制", st == 403, st)
     st, lst = call(f"/api/channels/{b_restricted}/audio?sid={ju['sid']}")

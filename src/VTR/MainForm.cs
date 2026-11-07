@@ -62,8 +62,11 @@ public sealed partial class MainForm : Form
             float target = _drawerOpen ? 1 : 0;
             _drawerProgress += Math.Clamp(target - _drawerProgress, -.16f, .16f);
             UpdateInputs();
-            bool duck = _ptt.IsOn || _lastAudio.Any(a => DateTime.UtcNow - a.Value < TimeSpan.FromMilliseconds(700));
-            _bgm.SetDucked(duck); foreach (var music in _otherMusic.Values) music.SetDucked(duck);
+            bool Duck(string cid) => (_ptt.IsOn && _txId == cid) || _lastAudio.Any(a => a.Key.StartsWith(cid + "|", StringComparison.Ordinal) && DateTime.UtcNow - a.Value < TimeSpan.FromMilliseconds(700));
+            _bgm.SetDucked(Duck(_bgm.ChannelId));
+            foreach (var music in _otherMusic.Values) music.SetDucked(Duck(music.ChannelId));
+            await _bgm.SyncPlaybackAsync();
+            foreach (var music in _otherMusic.Values.ToArray()) await music.SyncPlaybackAsync();
             await PollAsync();
             if (!IsDisposed) Invalidate();
         };
@@ -98,6 +101,11 @@ public sealed partial class MainForm : Form
     private void Wire()
     {
         _ctl.BaseUrl = _cfg.ServerApi;
+        _bgm.Subscribe(_voice);
+        _voice.Connected += cid => Ui(() =>
+        {
+            _lastBgmPoll = DateTime.MinValue;
+        });
         _voice.Log += message => Ui(() => Push(message));
         _voice.RemoteAudio += (key, pcm) =>
         {
@@ -128,7 +136,7 @@ public sealed partial class MainForm : Form
         _audio.MicLevel += level => _micLevel = level;
         _ptt.Changed += on => Ui(() =>
         {
-            _voice.SetTalking(on); _bgm.SetDucked(on);
+            _voice.SetTalking(on); _bgm.SetDucked(on && _txId == _bgm.ChannelId);
             if (on) _txSince = DateTime.UtcNow;
             Push(on ? "开始发言" : "结束发言");
         });
@@ -201,6 +209,7 @@ public sealed partial class MainForm : Form
         _txId = recipe.Talk?.ChannelId; _talkAllowed = recipe.Talk?.TalkAllowed == true;
         _joined = (recipe.Channels ?? recipe.Rooms().Select(r => r.ChannelId).ToList()).ToHashSet();
         _bindings = recipe.Bindings;
+        _lastBgmPoll = DateTime.MinValue;
         _bgm.OutputDeviceNumber = _cfg.Output;
         _bgm.ApiBase = _ctl.BaseUrl; _bgm.Sid = _ctl.Sid ?? "";
         foreach (var stale in _otherMusic.Keys.Where(id => !recipe.Rooms().Any(r => r.ChannelId == id)).ToList()) { _otherMusic[stale].Dispose(); _otherMusic.Remove(stale); }
@@ -239,7 +248,7 @@ public sealed partial class MainForm : Form
                     }
                 }
             }
-            if (DateTime.UtcNow - _lastBgmPoll > TimeSpan.FromSeconds(2) && _bgm.ChannelId.Length > 0)
+            if (DateTime.UtcNow - _lastBgmPoll > TimeSpan.FromSeconds(30) && _bgm.ChannelId.Length > 0)
             {
                 _lastBgmPoll = DateTime.UtcNow;
                 var ids = _bindings.Select(b => b.ChannelId).Concat(_ctl.Channels.Where(c => c.Kind == "broadcast" && _joined.Contains(c.Id)).Select(c => c.Id)).Distinct().ToHashSet();
@@ -247,7 +256,7 @@ public sealed partial class MainForm : Form
                 await _bgm.LoadAsync(_bgm.ChannelId);
                 foreach (var id in ids.Where(id => id != _bgm.ChannelId))
                 {
-                    if (!_otherMusic.TryGetValue(id, out var music)) _otherMusic[id] = music = new BgmService { ApiBase = _ctl.BaseUrl, Sid = _ctl.Sid ?? "", OutputDeviceNumber = _cfg.Output };
+                    if (!_otherMusic.TryGetValue(id, out var music)) { _otherMusic[id] = music = new BgmService { ApiBase = _ctl.BaseUrl, Sid = _ctl.Sid ?? "", OutputDeviceNumber = _cfg.Output }; music.Subscribe(_voice); }
                     if (music.OutputDeviceNumber != _cfg.Output) music.ConfigureOutput(_cfg.Output);
                     await music.LoadAsync(id);
                 }
@@ -461,7 +470,7 @@ public sealed partial class MainForm : Form
                 var broadcastChoices = _ctl.Channels.Where(c => c.Kind == "broadcast" && (_joined.Contains(c.Id) || _bindings.Any(b => b.ChannelId == c.Id))).Select(c => (c.Id, c.Name)).ToList();
                 if (broadcastChoices.Count == 0) { Toast("加入频道后可查看关联广播"); break; }
                 if (_playlist != null) { _playlist.Activate(); break; }
-                _playlist = new BgmForm(_bgm, broadcastChoices, _operations, () => _members, id => _joined.Contains(id) && _ctl.Channels.Any(c => c.Id == id && c.CanManage), () => _ctl.IsAdmin);
+                _playlist = new BgmForm(_bgm, broadcastChoices, _operations, () => _members, id => _joined.Contains(id), () => _ctl.IsAdmin);
                 _playlist.FormClosed += (_, _) => _playlist = null; _playlist.Show(this); break;
             case "dismiss": _management = null; break;
             default:

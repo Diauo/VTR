@@ -5,7 +5,7 @@ using NAudio.Wave;
 namespace VTR.Services;
 
 public sealed record BgmAsset(string Id, string Name, string Hash, long Size);
-public sealed record BgmPlayback(string? AssetId, double StartedAt, int OffsetMs, bool Loop, string? By);
+public sealed record BgmPlayback(string? AssetId, double? StartedAt, int OffsetMs, bool Loop, string? By, string ChannelId = "", long Revision = 0, string Status = "playing", double ServerTime = 0, int? DurationMs = null);
 
 /// <summary>
 /// 广播频道的播放列表：先下载缓存、再本地播放，按服务器时间同步。
@@ -19,13 +19,53 @@ public sealed class BgmService : IDisposable
     private WaveOutEvent? _out;
     private AudioFileReader? _reader;
     private string? _playingAsset;
-    private double _playingStartedAt;
-    private int _playingOffsetMs;
+    private bool _disposed;
+    private int _generation;
+    private double _serverOffset;
+    private readonly SemaphoreSlim _sync = new(1, 1);
+    private RoomVoice? _voice;
+    private SynchronizationContext? _context = SynchronizationContext.Current;
+    public void Subscribe(RoomVoice voice)
+    {
+        if (_voice != null) _voice.DataReceived -= OnData;
+        _context = SynchronizationContext.Current ?? _context;
+        _voice = voice;
+        voice.DataReceived += OnData;
+    }
+    private void OnData(string channelId, string topic, byte[] data)
+    {
+        if (_disposed || topic != "vtr.bgm.state" || channelId != ChannelId) return;
+        async void Apply(object? _)
+        {
+            try
+            {
+                var pb = JsonSerializer.Deserialize<BgmPlayback>(data, J);
+                if (_disposed || ChannelId != channelId || pb == null || pb.ChannelId != channelId) return;
+                ApplySnapshot(pb);
+                if (pb.AssetId != null && !Assets.Any(a => a.Id == pb.AssetId)) await LoadAsync(channelId);
+                else await SyncPlaybackAsync();
+            }
+            catch (Exception ex) { Log?.Invoke("BGM 数据消息：" + ex.Message); }
+        }
+        if (_context != null) _context.Post(Apply, null); else Apply(null);
+    }
+    private void ApplySnapshot(BgmPlayback pb)
+    {
+        if (_disposed || pb.ChannelId != ChannelId || Playback != null && pb.Revision <= Playback.Revision) return;
+        _serverOffset = pb.ServerTime - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0;
+        Playback = pb;
+        Changed?.Invoke();
+    }
     private bool _ducked;
 
     public string ApiBase { get; set; } = "";
     public string Sid { get; set; } = "";
-    public string ChannelId { get; set; } = "";
+    private string _channelId = "";
+    public string ChannelId
+    {
+        get => _channelId;
+        set { if (_channelId == value) return; _channelId = value; _generation++; Playback = null; StopInternal(); }
+    }
     public List<BgmAsset> Assets { get; private set; } = new();
     public BgmPlayback? Playback { get; private set; }
     public int CacheLimitMb { get; private set; } = 200;
@@ -56,22 +96,33 @@ public sealed class BgmService : IDisposable
         }
     }
 
-    private sealed record ListDto(List<AssetDto> Assets, PbDto? Playback, int CacheLimitMB);
+    private sealed record ListDto(List<AssetDto> Assets, BgmPlayback? Playback, int CacheLimitMB);
     private sealed record AssetDto(string Id, string Name, string Hash, long Size);
-    private sealed record PbDto(string? AssetId, double StartedAt, int OffsetMs, bool Loop, string? By);
 
     public async Task LoadAsync(string channelId, CancellationToken ct = default)
     {
+        if (_disposed) return;
         ChannelId = channelId;
+        var generation = _generation;
         try
         {
             using var res = await _http.GetAsync($"{ApiBase}/api/channels/{channelId}/audio?sid={Uri.EscapeDataString(Sid)}", ct);
+            if (_disposed || generation != _generation) return;
             if (!res.IsSuccessStatusCode) { Assets = new(); Playback = null; StopInternal(); Changed?.Invoke(); throw new InvalidOperationException("获取广播列表失败：" + res.StatusCode); }
             var d = JsonSerializer.Deserialize<ListDto>(await res.Content.ReadAsStringAsync(ct), J);
+            if (_disposed || generation != _generation) return;
             Assets = (d?.Assets ?? new()).Select(a => new BgmAsset(a.Id, a.Name, a.Hash, a.Size)).ToList();
             CacheLimitMb = d?.CacheLimitMB is > 0 ? d.CacheLimitMB : 200;
-            var pb = d?.Playback;
-            Playback = pb?.AssetId is null ? null : new BgmPlayback(pb.AssetId, pb.StartedAt, pb.OffsetMs, pb.Loop, pb.By);
+            using var state = await _http.GetAsync($"{ApiBase}/api/channels/{channelId}/playback?sid={Uri.EscapeDataString(Sid)}", ct);
+            state.EnsureSuccessStatusCode();
+            var pb = await state.Content.ReadFromJsonAsync<BgmPlayback>(J, ct);
+            if (_disposed || generation != _generation) return;
+            if (pb != null)
+            {
+                // HTTP refreshes the clock even when the revision has not changed.
+                _serverOffset = pb.ServerTime - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0;
+                ApplySnapshot(pb);
+            }
             Changed?.Invoke();
             await SyncPlaybackAsync(ct);
         }
@@ -81,42 +132,54 @@ public sealed class BgmService : IDisposable
     /// <summary>按服务器播放状态对齐本地播放（换曲/停止/追帧）。</summary>
     public async Task SyncPlaybackAsync(CancellationToken ct = default)
     {
-        var pb = Playback;
-        if (pb?.AssetId is null)
+        if (_disposed) return;
+        if (!await _sync.WaitAsync(0, ct)) return;
+        try
         {
-            if (_out is not null) { StopInternal(); Changed?.Invoke(); }
-            return;
-        }
+            var pb = Playback;
+            if (pb?.AssetId is null || pb.Status == "stopped")
+            {
+                if (_out is not null) { StopInternal(); Changed?.Invoke(); }
+                return;
+            }
 
-        if (_playingAsset != pb.AssetId)
-        {
-            var asset = Assets.FirstOrDefault(a => a.Id == pb.AssetId);
-            if (asset is null) return;
-            var path = await EnsureCachedAsync(asset, ct);
-            if (path is null) return;
-            StopInternal();
-            _reader = new AudioFileReader(path) { Volume = (DuckingEnabled && _ducked ? .25f : 1f) * Volume };
-            _out = new WaveOutEvent { DesiredLatency = 200, DeviceNumber = OutputDeviceNumber };
-            _out.Init(_reader);
-            _out.Play();
-            _playingAsset = pb.AssetId;
-            _playingStartedAt = pb.StartedAt;
-            _playingOffsetMs = pb.OffsetMs;
-            SeekToExpected(pb);
-            Log?.Invoke($"BGM 开始：{asset.Name}");
-            Changed?.Invoke();
-            return;
-        }
+            if (_playingAsset != pb.AssetId)
+            {
+                var asset = Assets.FirstOrDefault(a => a.Id == pb.AssetId);
+                if (asset is null) return;
+                var path = await EnsureCachedAsync(asset, ct);
+                if (path is null) return;
+                if (_disposed || !ReferenceEquals(pb, Playback)) return;
+                StopInternal();
+                _reader = new AudioFileReader(path) { Volume = (DuckingEnabled && _ducked ? .25f : 1f) * Volume };
+                _out = new WaveOutEvent { DesiredLatency = 200, DeviceNumber = OutputDeviceNumber };
+                _out.Init(_reader);
+                _playingAsset = pb.AssetId;
+                SeekToExpected(pb);
+                if (pb.Status == "playing") _out.Play();
+                Log?.Invoke($"BGM 开始：{asset.Name}");
+                Changed?.Invoke();
+                return;
+            }
 
-        // 同一首：追帧（偏差 > 300 ms 才纠正，避免频繁抖动）
-        if (_reader is not null && Math.Abs(_reader.CurrentTime.TotalSeconds - ExpectedSeconds(pb)) > 0.3)
-            SeekToExpected(pb);
+            if (!pb.Loop && pb.DurationMs.HasValue && ExpectedSeconds(pb) * 1000 >= pb.DurationMs.Value)
+            { _out?.Stop(); return; }
+            if (pb.Status == "paused") _out?.Pause();
+            else if (_out?.PlaybackState != PlaybackState.Playing) _out?.Play();
+            // 同一首：追帧（偏差 > 300 ms 才纠正，避免频繁抖动）
+            if (_reader is not null && Math.Abs(_reader.CurrentTime.TotalSeconds - ExpectedSeconds(pb)) > 0.3)
+                SeekToExpected(pb);
+        }
+        finally { _sync.Release(); }
     }
 
     private double ExpectedSeconds(BgmPlayback pb)
     {
-        var elapsed = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0 - pb.StartedAt;
-        return Math.Max(0, elapsed) + pb.OffsetMs / 1000.0;
+        var elapsed = pb.Status == "playing" && pb.StartedAt.HasValue
+            ? Math.Max(0, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0 + _serverOffset - pb.StartedAt.Value) : 0;
+        var pos = elapsed + pb.OffsetMs / 1000.0;
+        if (pb.Loop && pb.DurationMs is > 0) pos %= pb.DurationMs.Value / 1000.0;
+        return pos;
     }
 
     private void SeekToExpected(BgmPlayback pb)
@@ -184,12 +247,20 @@ public sealed class BgmService : IDisposable
         else await LoadAsync(ChannelId, ct);
     }
 
-    public async Task StopPlaybackAsync(CancellationToken ct = default)
+    public Task StopPlaybackAsync(CancellationToken ct = default) => CommandAsync("stop", ct: ct);
+    public Task PauseAsync(CancellationToken ct = default) => CommandAsync("pause", ct: ct);
+    public Task ResumeAsync(CancellationToken ct = default) => CommandAsync("resume", ct: ct);
+    public Task SetLoopAsync(bool loop, CancellationToken ct = default) => CommandAsync("set-loop", loop, ct);
+    private async Task CommandAsync(string action, bool loop = false, CancellationToken ct = default)
     {
-        var body = new { assetId = (string?)null };
-        using var res = await _http.PostAsJsonAsync($"{ApiBase}/api/channels/{ChannelId}/playback?sid={Uri.EscapeDataString(Sid)}", body, J, ct);
-        if (!res.IsSuccessStatusCode) throw new InvalidOperationException("停止 BGM 失败：" + res.StatusCode);
-        await LoadAsync(ChannelId, ct);
+        using var res = await _http.PostAsJsonAsync($"{ApiBase}/api/channels/{ChannelId}/playback?sid={Uri.EscapeDataString(Sid)}", new { action, loop }, J, ct);
+        if (res.IsSuccessStatusCode || res.StatusCode == System.Net.HttpStatusCode.Conflict)
+        {
+            var pb = await res.Content.ReadFromJsonAsync<BgmPlayback>(J, ct);
+            if (pb != null) ApplySnapshot(pb);
+            await SyncPlaybackAsync(ct);
+        }
+        if (!res.IsSuccessStatusCode) throw new InvalidOperationException("BGM 控制失败：" + res.StatusCode);
     }
 
     public async Task DeleteAsync(string assetId)
@@ -226,6 +297,8 @@ public sealed class BgmService : IDisposable
 
     public void Dispose()
     {
+        _disposed = true;
+        if (_voice != null) _voice.DataReceived -= OnData;
         StopInternal();
         _http.Dispose();
     }

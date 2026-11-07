@@ -74,7 +74,7 @@ check("电台兵登录", st == 200, (st, j))
 sid = j.get("sid")
 
 # 上传
-data = wav()
+data = wav(seconds=30)  # 时长要够长，否则 0.3s 素材在断言前就自然播完
 st, up = call(f"/api/channels/{bcid}/audio?sid={sid}&name=test-tone.wav", raw=data, headers={**ah, "Content-Type": "application/octet-stream"})
 check("上传音频", st == 200 and isinstance(up, dict) and up.get("id"), (st, up))
 aid = up.get("id") if isinstance(up, dict) else None
@@ -83,6 +83,10 @@ aid = up.get("id") if isinstance(up, dict) else None
 st, lst = call(f"/api/channels/{bcid}/audio?sid={sid}")
 check("列表含该音频", st == 200 and any(a["id"] == aid for a in lst.get("assets", [])), (st, lst))
 check("缓存上限下发", isinstance(lst, dict) and lst.get("cacheLimitMB", 0) > 0, lst.get("cacheLimitMB") if isinstance(lst, dict) else "")
+
+# Control requires active membership, independently of eligibility.
+st, _ = call("/api/session/select-channel", {"sid": sid, "channel_id": bcid})
+check("主动加入广播", st == 200, st)
 
 # 播放
 st, pb = call(f"/api/channels/{bcid}/playback?sid={sid}", {"assetId": aid, "loop": True})
