@@ -33,7 +33,9 @@ public sealed class RoomVoice : IAsyncDisposable
     public event Action<string>? RemoteEnded;              // key
     public event Action<string>? Log;
     public event Action? Changed;
+    public event Action? ConnectionLost;
 
+    public bool PublisherReady { get { lock (_gate) return _rooms.Values.Any(r => r.CanPublish && r.Room != null && r.Source != null); } }
     public long FramesSent => Interlocked.Read(ref _framesSent);
     public long VoiceFramesSent => Interlocked.Read(ref _framesVoice);
     public float TxPeak => _txPeak;
@@ -54,6 +56,7 @@ public sealed class RoomVoice : IAsyncDisposable
     public async Task ApplyRecipeAsync(IEnumerable<(string ChannelId, string Name, int Priority, string Token, bool CanPublish)> specs,
                                        string identity, string url)
     {
+        SetTalking(false);
         _identity = identity;
         var wanted = specs.ToDictionary(s => s.ChannelId, s => s);
         _url = url;
@@ -61,7 +64,7 @@ public sealed class RoomVoice : IAsyncDisposable
 
         // 1) 移除配方里没有的房间
         List<Entry> toRemove;
-        lock (_gate) toRemove = _rooms.Values.Where(r => !wanted.ContainsKey(r.ChannelId)).ToList();
+        lock (_gate) toRemove = _rooms.Values.Where(r => !wanted.TryGetValue(r.ChannelId, out var spec) || spec.CanPublish != r.CanPublish).ToList();
         foreach (var e in toRemove) await RemoveAsync(e);
 
         // 2) 并发加入新房间（每个独立超时）
@@ -89,6 +92,8 @@ public sealed class RoomVoice : IAsyncDisposable
             room.ParticipantDisconnected += (_, _) => { e.Subscriptions = Math.Max(0, e.Subscriptions); Changed?.Invoke(); };
             room.Disconnected += (_, _) =>
             {
+                lock (_gate) if (!_rooms.TryGetValue(e.ChannelId, out var current) || !ReferenceEquals(current, e)) return;
+                SetTalking(false); ConnectionLost?.Invoke();
                 Log?.Invoke($"[{e.Name}] 连接断开，准备重连");
                 e.Room = null;
                 e.Track = null;
@@ -195,7 +200,7 @@ public sealed class RoomVoice : IAsyncDisposable
             catch (OperationCanceledException) { }
             finally
             {
-                lock (_gate) _retry.Remove(channelId);
+                lock (_gate) if (_retry.TryGetValue(channelId, out var current) && ReferenceEquals(current, cts)) _retry.Remove(channelId);
             }
         });
     }
@@ -223,16 +228,8 @@ public sealed class RoomVoice : IAsyncDisposable
         lock (_gate) list = _rooms.Values.Where(r => r.Track is not null).ToList();
         foreach (var e in list)
         {
-            _ = Task.Run(async () =>
-            {
-                try
-                {
-                    if (on) e.Track!.Unmute();
-                    else e.Track!.Mute();
-                    await Task.CompletedTask;
-                }
-                catch (Exception ex) { Log?.Invoke($"[{e.Name}] 静音切换失败：{ex.Message}"); }
-            });
+            try { if (on && e.CanPublish) e.Track!.Unmute(); else e.Track!.Mute(); }
+            catch (Exception ex) { Log?.Invoke($"[{e.Name}] 静音切换失败：{ex.Message}"); }
         }
     }
 
@@ -245,7 +242,7 @@ public sealed class RoomVoice : IAsyncDisposable
         if (!_talking) return;
 
         List<Entry> targets;
-        lock (_gate) targets = _rooms.Values.Where(r => r.Room is not null).ToList();
+        lock (_gate) targets = _rooms.Values.Where(r => r.Room is not null && r.CanPublish).ToList();
         foreach (var e in targets)
         {
             if (e.Source is null) continue;

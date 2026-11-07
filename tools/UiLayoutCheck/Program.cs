@@ -2,34 +2,23 @@ using System.Drawing;
 using VTR.UI;
 
 int checks = 0;
-void Require(bool condition, string message)
+void Require(bool condition, string message) { checks++; if (!condition) throw new InvalidOperationException(message); }
+foreach (var (width, height) in new[] { (1120, 760), (1400, 950), (1680, 1140), (960, 700) })
+foreach (float requested in new[] { 1f, 1.25f, 1.5f })
 {
-    checks++;
-    if (!condition) throw new InvalidOperationException(message);
-}
-foreach (var (width, height, scale) in new[] { (1120, 760, 1f), (1400, 950, 1.25f), (1680, 1140, 1.5f), (960, 700, 1f) })
-{
+    float scale = ConsoleLayout.Scale(width, height, requested);
     var viewport = new RectangleF(0, 0, width / scale, height / scale);
     var layout = new ConsoleLayout(viewport.Width, viewport.Height);
-    foreach (var region in new[] { layout.Sidebar, layout.Dock, layout.Ptt, layout.Meter, layout.Bgm, layout.Members })
+    foreach (var region in new[] { layout.Sidebar, layout.Content, layout.Devices, layout.Details, layout.Bindings, layout.Members, layout.Join, layout.Leave, layout.Select, layout.Ptt, layout.Emergency })
     {
         Require(region.Width > 0 && region.Height > 0, "Nonpositive region");
         Require(viewport.Contains(region), "Region escapes viewport");
     }
-    Require(layout.Dock.Contains(layout.Ptt) && layout.Dock.Contains(layout.Meter) && layout.Dock.Contains(layout.Bgm), "Dock escapes");
-    Require(!layout.Ptt.IntersectsWith(layout.Meter) && !layout.Meter.IntersectsWith(layout.Bgm), "Dock overlaps");
-    Require(!layout.Members.IntersectsWith(layout.Dock), "Members overlap dock");
-    foreach (int count in new[] { 0, 1, 8, 9, 80 })
-    foreach (float desiredWidth in new[] { 80f, 143f, 5000f })
-    {
-        var arranged = layout.ArrangeMembers(Enumerable.Repeat(desiredWidth, Math.Min(count, 8)).ToArray(), count);
-        Require(arranged.Visible.Length == Math.Min(count, 8), "Incorrect visible member count");
-        Require(arranged.Overflow.HasValue == (count > 8), "Incorrect collapse behavior");
-        var regions = arranged.Visible.Concat(arranged.Overflow.HasValue ? new[] { arranged.Overflow.Value } : Array.Empty<RectangleF>()).ToArray();
-        foreach (var region in regions) Require(layout.Members.Contains(region), "Member escapes available space");
-        for (int i = 0; i < regions.Length; i++)
-        for (int j = i + 1; j < regions.Length; j++) Require(!regions[i].IntersectsWith(regions[j]), "Members overlap");
-    }
-    Console.WriteLine($"PASS {width}x{height}@{scale}: dock, wrapping, long callsigns, collapse");
+    Require(!layout.Content.IntersectsWith(layout.Sidebar) && !layout.Content.IntersectsWith(layout.Devices), "Columns overlap");
+    var lobby = new[] { layout.Details, layout.Bindings, layout.Members, layout.Join, layout.Leave, layout.Select };
+    for (int i = 0; i < lobby.Length; i++)
+    for (int j = i + 1; j < lobby.Length; j++) Require(!lobby[i].IntersectsWith(lobby[j]), "Lobby actions overlap");
+    Require(!layout.Ptt.IntersectsWith(layout.Emergency), "PTT overlaps emergency mute");
+    Console.WriteLine($"PASS {width}x{height}@{requested}: lobby, VR, action bounds (effective {scale:0.00})");
 }
 Console.WriteLine($"PASS {checks} geometry assertions");

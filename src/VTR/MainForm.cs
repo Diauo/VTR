@@ -7,7 +7,7 @@ using VTR.UI;
 
 namespace VTR;
 
-public sealed class MainForm : Form
+public sealed partial class MainForm : Form
 {
     private readonly SemaphoreSlim _operations = new(1, 1);
     private readonly AppConfig _cfg = AppConfig.Load();
@@ -17,6 +17,7 @@ public sealed class MainForm : Form
     private readonly VrInputService _vr = new();
     private readonly PttController _ptt = new();
     private readonly BgmService _bgm = new();
+    private readonly Dictionary<string, BgmService> _otherMusic = new();
     private readonly System.Windows.Forms.Timer _tick = new() { Interval = 60 };
     private readonly ConcurrentDictionary<string, DateTime> _lastAudio = new();
     private readonly List<string> _events = new();
@@ -24,8 +25,9 @@ public sealed class MainForm : Form
     private readonly Dictionary<string, RectangleF> _hits = new();
     private readonly List<(RectangleF Rect, ControlClient.Member Member)> _chips = new();
     private string? _channelId;
+    private string _recipeSignature = "";
     private string _channelName = "", _state = "未连接", _hover = "", _pressed = "", _toast = "";
-    private int _channelNo, _channelScroll, _eventScroll;
+    private int _channelScroll, _eventScroll, _memberScroll;
     private List<BindingTarget> _bindings = new();
     private bool _demo, _drawerOpen, _switching, _polling, _closing, _closed;
     private float _drawerProgress, _micLevel, _scale;
@@ -39,7 +41,7 @@ public sealed class MainForm : Form
     public static bool RenderOnly { get; set; }
     public static Size? SimulatedWorkArea { get; set; }
     private bool Connected => _ctl.Sid != null || _demo;
-    private bool CanTransmit => _ctl.Sid != null && _channelId != null && _ptt.Enabled && !_switching && !_closing;
+    private bool CanTransmit => _ctl.Sid != null && _txId != null && _talkAllowed && _voice.PublisherReady && !_emergency && !_switching && !_closing && !_inputTesting && !_needsRelease;
 
     public MainForm()
     {
@@ -52,12 +54,16 @@ public sealed class MainForm : Form
         _ptt.OnThresholdM = Math.Clamp(_cfg.OnM, .05, 1);
         _ptt.OffThresholdM = Math.Clamp(_cfg.OffM, _ptt.OnThresholdM + .02, 1.5);
         _ptt.DebounceMs = _cfg.DebounceMs; _ptt.Enabled = false;
+        ApplyMapping();
+        _mapping.Switch += direction => { if (!_switching && !_ptt.IsOn) _ = CycleTransmitAsync(direction); };
         if (!RenderOnly) Wire();
         _tick.Tick += async (_, _) =>
         {
             float target = _drawerOpen ? 1 : 0;
             _drawerProgress += Math.Clamp(target - _drawerProgress, -.16f, .16f);
-            if (CanTransmit) _ptt.Update(_snapshot);
+            UpdateInputs();
+            bool duck = _ptt.IsOn || _lastAudio.Any(a => DateTime.UtcNow - a.Value < TimeSpan.FromMilliseconds(700));
+            _bgm.SetDucked(duck); foreach (var music in _otherMusic.Values) music.SetDucked(duck);
             await PollAsync();
             if (!IsDisposed) Invalidate();
         };
@@ -99,7 +105,7 @@ public sealed class MainForm : Form
             _audio.TouchRemote(key); _audio.PushRemote(key, pcm);
             var now = DateTime.UtcNow;
             bool started = !_lastAudio.TryGetValue(key, out var previous) || now - previous > TimeSpan.FromMilliseconds(600);
-            _lastAudio[key] = now;
+            if (pcm.Any(value => Math.Abs((int)value) > 330)) _lastAudio[key] = now;
             if (started) Ui(() =>
             {
                 var member = _members.FirstOrDefault(m => key.EndsWith("|" + m.Identity, StringComparison.Ordinal));
@@ -107,8 +113,17 @@ public sealed class MainForm : Form
             });
         };
         _voice.RemoteStarted += (key, _) => { if (!_closing) _audio.TouchRemote(key); };
-        _voice.RemoteEnded += key => { if (_closing) return; _audio.RemoveRemote(key); _lastAudio.TryRemove(key, out _); };
+        _voice.RemoteEnded += key =>
+        {
+            if (_closing) return;
+            if (key.EndsWith("|*"))
+            {
+                foreach (var actual in _lastAudio.Keys.Where(k => k.StartsWith(key[..^1], StringComparison.Ordinal))) { _audio.RemoveRemote(actual); _lastAudio.TryRemove(actual, out _); }
+            }
+            else { _audio.RemoveRemote(key); _lastAudio.TryRemove(key, out _); }
+        };
         _voice.Changed += () => Ui(Invalidate);
+        _voice.ConnectionLost += () => Ui(() => { ReleasePtt(); _needsRelease = true; Toast("语音连接中断 · 请松开按键并将手柄移出激活区后重试"); });
         _audio.FrameReady += frame => { if (!_closing) _voice.PushMicFrame(frame); };
         _audio.MicLevel += level => _micLevel = level;
         _ptt.Changed += on => Ui(() =>
@@ -117,7 +132,7 @@ public sealed class MainForm : Form
             if (on) _txSince = DateTime.UtcNow;
             Push(on ? "开始发言" : "结束发言");
         });
-        _vr.Updated += snapshot => Ui(() => { _snapshot = snapshot; _ptt.Update(snapshot); });
+        _vr.Updated += snapshot => Ui(() => { _snapshot = snapshot; UpdateInputs(); });
         _bgm.Log += message => Ui(() => Push("BGM · " + message));
         _bgm.Changed += () => Ui(Invalidate);
     }
@@ -128,10 +143,14 @@ public sealed class MainForm : Form
         try { _audio.StartPlayback(); } catch (Exception ex) { Toast("输出不可用：" + ex.Message); }
         try { _vr.Start(); } catch (Exception ex) { Toast("SteamVR：" + ex.Message); }
         _tick.Start();
+        if (_cfg.AutoLogin && _cfg.RememberLogin) _ = TryAutoConnectAsync();
     }
     private async Task ConnectAsync()
     {
-        ReleasePtt();
+        ReleasePtt(); _talkAllowed = false;
+        await _operations.WaitAsync();
+        try { _playlist?.Close(); foreach (var music in _otherMusic.Values) music.Dispose(); _otherMusic.Clear(); _bgm.PlaybackOverride(new(null, 0, 0, false, null)); await _bgm.SyncPlaybackAsync(); await _voice.LeaveAllAsync(); await _ctl.LeaveAsync(); _joined.Clear(); _txId = null; _bindings.Clear(); }
+        finally { _operations.Release(); }
         using var dialog = new ConnectDialog(_cfg, async dlg =>
         {
             _ctl.BaseUrl = dlg.Server;
@@ -142,41 +161,55 @@ public sealed class MainForm : Form
                 _ => await _ctl.JoinAnonAsync(dlg.Callsign)
             };
             _cfg.ServerApi = dlg.Server; _cfg.Callsign = dlg.Callsign;
-            _cfg.AuthMode = dlg.AuthMode; _cfg.AuthSecret = dlg.Secret; _cfg.Save();
+            _cfg.AuthMode = dlg.AuthMode; _cfg.AuthSecret = dlg.RememberLogin ? dlg.Secret : ""; _cfg.RememberLogin = dlg.RememberLogin; _cfg.AutoLogin = dlg.AutoLogin; _cfg.Save();
             _state = "已连接"; Push("已加入服务器 · " + result.Callsign);
         });
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         var channel = _ctl.Channels.FirstOrDefault(c => c.Kind != "broadcast");
-        if (channel != null) await JoinChannelAsync(channel);
+        if (channel != null) { _channelId = channel.Id; _channelName = channel.Name; await JoinChannelAsync(channel); }
         Invalidate();
     }
-    private async Task JoinChannelAsync(ChannelInfo channel)
+    private Task JoinChannelAsync(ChannelInfo channel) => ChangeMembershipAsync(channel, "select");
+    private async Task ChangeMembershipAsync(ChannelInfo channel, string operation)
     {
         if (_switching || _closing) return;
+        if (_ptt.IsOn) { Toast("正在发射，请松开 PTT 后再切换频道"); return; }
         _switching = true; ReleasePtt(); _ptt.Enabled = false;
         await _operations.WaitAsync();
         try
         {
             if (_closing) return;
-            var recipe = await _ctl.SelectChannelAsync(channel.Id);
-            if (!RenderOnly) await _voice.ApplyRecipeAsync(recipe.Rooms(), _ctl.Identity ?? "", _ctl.ServerWs ?? "");
-            _channelId = channel.Id; _channelName = channel.Name;
-            _channelNo = Math.Max(1, _ctl.Channels.FindIndex(c => c.Id == channel.Id) + 1);
-            _bindings = recipe.Bindings; _lastAudio.Clear();
-            _bgm.ApiBase = _ctl.BaseUrl; _bgm.Sid = _ctl.Sid ?? "";
-            _bgm.ChannelId = recipe.Bindings.FirstOrDefault()?.ChannelId ?? "";
-            if (!string.IsNullOrEmpty(_bgm.ChannelId)) await _bgm.LoadAsync(_bgm.ChannelId);
-            else
+            var recipe = operation switch
             {
-                _bgm.PlaybackOverride(new BgmPlayback(null, 0, 0, false, null));
-                if (!RenderOnly) await _bgm.SyncPlaybackAsync();
-            }
-            if (!RenderOnly) { _audio.StopCapture(); _audio.StartCapture(); }
-            _ptt.Enabled = recipe.Talk.TalkAllowed;
-            Push($"切换到 {channel.Name} · 绑定 {_bindings.Count} 个广播");
+                "join" => await _ctl.JoinChannelAsync(channel.Id),
+                "leave" => await _ctl.LeaveChannelAsync(channel.Id),
+                _ => await _ctl.SelectChannelAsync(channel.Id)
+            };
+            await ApplyRecipeAsync(recipe);
+            Push($"{(operation == "join" ? "加入收听" : operation == "leave" ? "退出收听" : "当前发射")} · {channel.Name}");
+            if (operation == "select") _feedback.Play(_cfg.Feedback, _cfg.ShortNames.GetValueOrDefault(channel.Id, channel.Name), channel.Name);
         }
-        catch (Exception ex) { Toast("切换失败：" + ex.Message); }
+        catch (Exception ex) { _talkAllowed = false; Toast("频道操作失败：" + ex.Message); }
         finally { _operations.Release(); _switching = false; if (!IsDisposed) Invalidate(); }
+    }
+    private static string RecipeSignature(Recipe recipe) => string.Join(";", recipe.Rooms().OrderBy(r => r.ChannelId).Select(r => $"{r.ChannelId}:{r.CanPublish}:{r.Name}:{r.Priority}"));
+    private async Task ApplyRecipeAsync(Recipe recipe)
+    {
+        ReleasePtt(); _talkAllowed = false;
+        _recipeSignature = RecipeSignature(recipe);
+        if (!RenderOnly) await _voice.ApplyRecipeAsync(recipe.Rooms(), _ctl.Identity ?? "", _ctl.ServerWs ?? "");
+        _txId = recipe.Talk?.ChannelId; _talkAllowed = recipe.Talk?.TalkAllowed == true;
+        _joined = (recipe.Channels ?? recipe.Rooms().Select(r => r.ChannelId).ToList()).ToHashSet();
+        _bindings = recipe.Bindings;
+        _bgm.OutputDeviceNumber = _cfg.Output;
+        _bgm.ApiBase = _ctl.BaseUrl; _bgm.Sid = _ctl.Sid ?? "";
+        foreach (var stale in _otherMusic.Keys.Where(id => !recipe.Rooms().Any(r => r.ChannelId == id)).ToList()) { _otherMusic[stale].Dispose(); _otherMusic.Remove(stale); }
+        var musicChannel = _ctl.Channels.FirstOrDefault(c => c.Id == _txId && c.Kind == "broadcast")?.Id ?? recipe.Bindings.FirstOrDefault()?.ChannelId ?? "";
+        _bgm.ChannelId = musicChannel;
+        if (musicChannel.Length > 0) await _bgm.LoadAsync(musicChannel);
+        else { _bgm.PlaybackOverride(new(null, 0, 0, false, null)); if (!RenderOnly) await _bgm.SyncPlaybackAsync(); }
+        if (!RenderOnly && _talkAllowed && !_audio.Capturing) _audio.StartCapture();
+        _ptt.Enabled = CanTransmit;
     }
     private async Task PollAsync()
     {
@@ -189,11 +222,38 @@ public sealed class MainForm : Form
             {
                 _lastMembersPoll = DateTime.UtcNow; _members = await _ctl.MembersAsync();
                 await _ctl.RefreshChannelsAsync();
+                var session = await _ctl.SessionChannelsAsync();
+                bool allowed = session.Channels.Any(c => c.Id == session.TxChannelId && c.TalkAllowed);
+                var remaining = session.Channels.FirstOrDefault();
+                var recipe = remaining == null ? null : await _ctl.JoinChannelAsync(remaining.Id); // idempotent recipe refresh, preserves TX
+                if (session.TxChannelId != _txId || !_joined.SetEquals(session.Channels.Select(c => c.Id)) || allowed != _talkAllowed || (recipe != null && RecipeSignature(recipe) != _recipeSignature))
+                {
+                    if (_ptt.IsOn) _needsRelease = true;
+                    ReleasePtt(); _talkAllowed = false;
+                    if (recipe != null) await ApplyRecipeAsync(recipe);
+                    else
+                    {
+                        await _voice.LeaveAllAsync(); _joined.Clear(); _txId = null; _bindings.Clear();
+                        foreach (var music in _otherMusic.Values) music.Dispose(); _otherMusic.Clear();
+                        _bgm.ChannelId = ""; _bgm.PlaybackOverride(new(null, 0, 0, false, null)); await _bgm.SyncPlaybackAsync();
+                    }
+                }
             }
-            if (_playlist == null && DateTime.UtcNow - _lastBgmPoll > TimeSpan.FromSeconds(2) && _bgm.ChannelId.Length > 0)
-            { _lastBgmPoll = DateTime.UtcNow; await _bgm.LoadAsync(_bgm.ChannelId); }
+            if (DateTime.UtcNow - _lastBgmPoll > TimeSpan.FromSeconds(2) && _bgm.ChannelId.Length > 0)
+            {
+                _lastBgmPoll = DateTime.UtcNow;
+                var ids = _bindings.Select(b => b.ChannelId).Concat(_ctl.Channels.Where(c => c.Kind == "broadcast" && _joined.Contains(c.Id)).Select(c => c.Id)).Distinct().ToHashSet();
+                foreach (var stale in _otherMusic.Keys.Where(id => !ids.Contains(id) || id == _bgm.ChannelId).ToList()) { _otherMusic[stale].Dispose(); _otherMusic.Remove(stale); }
+                await _bgm.LoadAsync(_bgm.ChannelId);
+                foreach (var id in ids.Where(id => id != _bgm.ChannelId))
+                {
+                    if (!_otherMusic.TryGetValue(id, out var music)) _otherMusic[id] = music = new BgmService { ApiBase = _ctl.BaseUrl, Sid = _ctl.Sid ?? "", OutputDeviceNumber = _cfg.Output };
+                    if (music.OutputDeviceNumber != _cfg.Output) music.ConfigureOutput(_cfg.Output);
+                    await music.LoadAsync(id);
+                }
+            }
         }
-        catch (Exception ex) { Push("刷新失败：" + ex.Message); }
+        catch (Exception ex) { ReleasePtt(); _talkAllowed = false; Push("刷新失败：" + ex.Message); }
         finally { _polling = false; _operations.Release(); }
     }
 
@@ -201,16 +261,16 @@ public sealed class MainForm : Form
     protected override void OnPaint(PaintEventArgs e) => PaintCore(e.Graphics, ClientSize);
     public void PaintCore(Graphics graphics, Size canvas)
     {
-        Theme.Init(DeviceDpi); _scale = Theme.S;
+        Theme.Init(DeviceDpi); _scale = ConsoleLayout.Scale(canvas.Width, canvas.Height, Theme.S);
         var saved = graphics.Save();
         try
         {
-            graphics.Clear(Theme.Bg); graphics.ScaleTransform(Theme.S, Theme.S);
+            graphics.Clear(Theme.Bg); graphics.ScaleTransform(_scale, _scale);
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
             graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
             _hits.Clear(); _chips.Clear();
             // Fonts already contain the scale; undo it locally in the text helpers.
-            float w = canvas.Width / Theme.S, h = canvas.Height / Theme.S;
+            float w = canvas.Width / _scale, h = canvas.Height / _scale;
             _layout = new ConsoleLayout(w, h);
             Sidebar(graphics, h); Titlebar(graphics, w);
             if (Connected) Context(graphics, w, h); else Welcome(graphics, w, h);
@@ -235,9 +295,9 @@ public sealed class MainForm : Form
     private void Button(Graphics g, string id, RectangleF r, string text, bool primary = false)
     {
         _hits[id] = r;
-        Draw.Fill(g, r, primary ? Theme.Text : _hover == id ? Theme.PanelAlt : Theme.Panel, 8);
+        Draw.Fill(g, r, primary ? Theme.AccentBg : _hover == id ? Theme.PanelAlt : Theme.Panel, 8);
         Draw.Stroke(g, r, Theme.Stroke, 8);
-        T(g, text, Theme.BodyBold, primary ? Theme.Bg : Theme.TextDim, r, alignment: StringAlignment.Center);
+        T(g, text, Theme.BodyBold, primary ? Theme.Accent : Theme.TextDim, r, alignment: StringAlignment.Center);
     }
     private void Titlebar(Graphics g, float w)
     {
@@ -260,122 +320,16 @@ public sealed class MainForm : Form
             if (id == "settings") Draw.Circle(g, x + (i == 1 ? 10 : 4), yy, 2, Theme.TextDim);
         }
     }
-    private void Sidebar(Graphics g, float h)
-    {
-        Draw.Fill(g, new RectangleF(0, 0, 252, h), Theme.Side);
-        using var pen = new Pen(Theme.Stroke); g.DrawLine(pen, 251, 0, 251, h);
-        TextAt(g, "VTR", Theme.Brand, Theme.Text, 24, 24, 100, 28);
-        TextAt(g, "VOICE TERMINAL", Theme.Tiny, Theme.TextFaint, 24, 56, 204);
-        Draw.Circle(g, 29, 110, 3, Theme.TextMuted);
-        TextAt(g, _demo ? "炎黄" : _ctl.Callsign is { Length: > 0 } name ? name : "尚未登录", Theme.BodyBold, Theme.TextDim, 44, 96, 184);
-        TextAt(g, _state, Theme.Tiny, Theme.TextFaint, 44, 120, 184);
-        float bottom = h - 136;
-        var clip = g.Save(); g.SetClip(new RectangleF(12, 168, 228, Math.Max(1, bottom - 180)));
-        float y = 168 - _channelScroll;
-        var channels = _ctl.Channels.ToList();
-        if (_demo) channels = new() { new("demo-ch", "公共频道", "voice", "public", 50, true, true, false), new("squad", "行动小队", "voice", "public", 50, true, true, false), new("demo-b1", "全体广播", "broadcast", "public", 80, true, false, false), new("demo-b2", "玩家指挥部", "broadcast", "public", 60, true, false, false) };
-        foreach (bool broadcast in new[] { false, true })
-        {
-            TextAt(g, broadcast ? "广播只收" : "小队频道", Theme.Tiny, Theme.TextFaint, 24, y, 204); y += 32;
-            foreach (var channel in channels.Where(c => (c.Kind == "broadcast") == broadcast))
-            {
-                var r = new RectangleF(16, y, 220, 40); bool selected = channel.Id == _channelId;
-                if (selected || _hover == "channel:" + channel.Id) Draw.Fill(g, r, Theme.Panel, 8);
-                if (selected) Draw.Fill(g, new RectangleF(16, y + 12, 3, 16), Theme.Text, 1);
-                TextAt(g, channel.Name, Theme.Body, selected ? Theme.Text : Theme.TextDim, 32, y, 150, 40);
-                T(g, broadcast ? "RX" : _members.Count(m => m.ChannelId == channel.Id).ToString(), Theme.NumSmall, Theme.TextMuted, new RectangleF(188, y, 32, 40), alignment: StringAlignment.Far);
-                if (r.Y >= 168 && r.Bottom <= bottom - 12) _hits["channel:" + channel.Id] = r;
-                y += 44;
-            }
-            y += 20;
-        }
-        g.Restore(clip);
-        g.DrawLine(pen, 24, bottom, 228, bottom);
-        TextAt(g, _vr.IsInitialized ? "SteamVR · 已连接" : "SteamVR · 未连接", Theme.Small, Theme.TextMuted, 24, bottom + 16, 204);
-        TextAt(g, $"上行 {_voice.FramesSent * 960L / 1048576d:0.0} MB", Theme.NumSmall, Theme.TextFaint, 24, bottom + 44, 204);
-        TextAt(g, $"{(_demo ? 3 : _voice.RoomCount)} 个房间 · 私有 {PrivateMb()} MB", Theme.Tiny, Theme.TextFaint, 24, bottom + 72, 204);
-    }
-    private void Welcome(Graphics g, float w, float h)
-    {
-        float x = 284, width = w - x - 32;
-        TextAt(g, "准备就绪", Theme.Tiny, Theme.TextMuted, x, 104, width);
-        TextAt(g, "加入频道，保持联络", Theme.H1, Theme.Text, x, 144, width, 56);
-        TextAt(g, "使用呼号连接服务器，与小队共享同一个频道。", Theme.Body, Theme.TextMuted, x, 216, width);
-        TextAt(g, "匿名连接无需账号，也可以使用令牌或账号登录。", Theme.Small, Theme.TextFaint, x, 248, width);
-        Button(g, "connect", new RectangleF(x, 312, 168, 48), "连接服务器", true);
-        TextAt(g, _cfg.ServerApi, Theme.NumSmall, Theme.TextFaint, x, 376, width);
-    }
     private List<ControlClient.Member> Members()
     {
         var result = _members.Where(m => m.ChannelId == _channelId).ToList();
-        if (_ctl.Sid != null && _channelId != null && result.All(m => m.Identity != _ctl.Identity))
+        if (_ctl.Sid != null && _channelId != null && _joined.Contains(_channelId) && result.All(m => m.Identity != _ctl.Identity))
             result.Insert(0, new(_ctl.Identity ?? "", _ctl.Callsign, _channelId, _channelName));
         return result;
     }
     private bool Speaking(ControlClient.Member member)
         => (member.Identity == _ctl.Identity && _ptt.IsOn) || (_demo && member.Identity == "a") ||
             _lastAudio.Any(k => k.Key.EndsWith("|" + member.Identity, StringComparison.Ordinal) && DateTime.UtcNow - k.Value < TimeSpan.FromMilliseconds(600));
-    private void Context(Graphics g, float w, float h)
-    {
-        float x = 284, width = w - x - 32;
-        var members = Members();
-        TextAt(g, $"CH {_channelNo:00} · VOICE", Theme.NumSmall, Theme.TextMuted, x, 88, width);
-        TextAt(g, _channelName.Length == 0 ? "选择一个频道" : _channelName, Theme.H1, Theme.Text, x, 120, width, 56);
-        TextAt(g, $"{members.Count} 人在线 · 绑定 {_bindings.Count} 个广播", Theme.Small, Theme.TextMuted, x, 188, width);
-        TextAt(g, "成员", Theme.Tiny, Theme.TextFaint, x, 244, width);
-        using var font = new Font(Theme.UiFont, 12.5f, GraphicsUnit.Pixel);
-        var labels = members.Take(8).Select(member => member.Name +
-            (member.Identity == _ctl.Identity || (_demo && member.Identity == "me") ? " · 你" : "")).ToArray();
-        var desired = members.Take(8).Select((member, i) => g.MeasureString(labels[i], font).Width + (Speaking(member) ? 88 : 56)).ToArray();
-        var placement = _layout.ArrangeMembers(desired, members.Count);
-        for (int i = 0; i < placement.Visible.Length; i++)
-        {
-            var member = members[i]; bool speaking = Speaking(member);
-            var r = placement.Visible[i];
-            Draw.Fill(g, r, speaking ? Theme.AccentBg : Theme.Panel, 10);
-            Draw.Stroke(g, r, speaking ? Theme.AccentDim : Theme.Stroke, 10);
-            Draw.Circle(g, r.X + 20, r.Y + 20, 12, speaking ? Theme.Accent : Theme.Stroke);
-            var initial = System.Globalization.StringInfo.GetNextTextElement(string.IsNullOrEmpty(member.Name) ? "?" : member.Name);
-            T(g, initial, Theme.Small, speaking ? Theme.Bg : Theme.TextDim, new RectangleF(r.X + 8, r.Y + 8, 24, 24), alignment: StringAlignment.Center);
-            TextAt(g, labels[i], Theme.Body, Theme.TextDim, r.X + 40, r.Y, r.Width - (speaking ? 76 : 48), 40);
-            if (speaking) TextAt(g, "TX", Theme.NumSmall, Theme.Accent, r.Right - 30, r.Y, 24, 40);
-            _chips.Add((r, member));
-        }
-        if (placement.Overflow is { } more)
-            T(g, $"+{members.Count - 8} 人", Theme.Small, Theme.TextMuted, more, alignment: StringAlignment.Center);
-        DrawDock(g, w, h);
-    }
-    private void DrawDock(Graphics g, float w, float h)
-    {
-        // Two rows avoid competing minimum widths at 960 logical pixels.
-        float x = 284, width = w - x - 32, y = h - 184;
-        Draw.Fill(g, new RectangleF(252, y, w - 252, 184), Theme.Side);
-        using var pen = new Pen(Theme.Stroke); g.DrawLine(pen, 252, y, w, y);
-        var ptt = _layout.Ptt; _hits["ptt"] = ptt;
-        Draw.Fill(g, ptt, _ptt.IsOn ? Theme.AccentBg : Theme.Panel, 14);
-        Draw.Stroke(g, ptt, _ptt.IsOn ? Theme.AccentDim : Theme.Stroke, 14);
-        string timer = (DateTime.UtcNow - _txSince).ToString(@"mm\:ss");
-        TextAt(g, _ptt.IsOn ? "正在发射 " + timer : "按住说话", Theme.Ptt, _ptt.IsOn ? Theme.Accent : Theme.Text, x + 16, y + 36, 208, 28);
-        TextAt(g, "鼠标按住 / 空格 · 松开结束", Theme.Tiny, Theme.TextMuted, x + 16, y + 72, 208);
-        float mx = x + 264, mw = width - 264;
-        TextAt(g, "麦克风", Theme.Small, Theme.TextMuted, mx, y + 28, mw * .55f);
-        T(g, _micLevel < .0001f ? "无输入" : $"{20 * Math.Log10(_micLevel):0} dB", Theme.NumSmall, Theme.TextFaint, new RectangleF(mx + mw * .55f, y + 28, mw * .45f, 24), alignment: StringAlignment.Far);
-        Draw.Bar(g, new RectangleF(mx, y + 64, mw, 6), Math.Clamp(_micLevel * 6, 0, 1), _ptt.IsOn ? Theme.Accent : Theme.TextMuted, Theme.Stroke);
-        TextAt(g, $"{(_demo ? 3 : _voice.RoomCount)} 个房间 · 按住即可发言", Theme.Tiny, Theme.TextFaint, mx, y + 84, mw);
-        var bgm = _layout.Bgm; _hits["bgm"] = bgm;
-        if (_hover == "bgm") Draw.Fill(g, bgm, Theme.Panel, 8);
-        var playback = _bgm.Playback;
-        string track = playback?.AssetId == null ? "未播放" : _bgm.Assets.FirstOrDefault(a => a.Id == playback.AssetId)?.Name ?? "音频";
-        TextAt(g, "BGM", Theme.NumSmall, Theme.TextFaint, x, bgm.Y, 48, 40);
-        TextAt(g, track, Theme.Body, Theme.TextDim, x + 56, bgm.Y, Math.Max(40, width - 310), 40);
-        string detail = "打开播放列表  ›";
-        if (playback?.AssetId != null)
-        {
-            var elapsed = TimeSpan.FromSeconds(Math.Max(0, DateTimeOffset.UtcNow.ToUnixTimeSeconds() - playback.StartedAt + playback.OffsetMs / 1000d));
-            detail = $"{elapsed:mm\\:ss} · {playback.By}  ›";
-        }
-        T(g, detail, Theme.Small, Theme.TextMuted, new RectangleF(x + width - 240, bgm.Y, 240, 40), alignment: StringAlignment.Far);
-    }
     private void Drawer(Graphics g, float w, float h)
     {
         float x = w - 320 * _drawerProgress;
@@ -398,7 +352,7 @@ public sealed class MainForm : Form
     private void Management(Graphics g)
     {
         Draw.Fill(g, _managementRect, Theme.PanelAlt, 10); Draw.Stroke(g, _managementRect, Theme.Stroke, 10);
-        string[] labels = { "禁言", "解除禁言", "移到我的频道", "踢出 · 24 小时" };
+        string[] labels = { "禁言当前频道", "解除禁言", "移出服务器（不封禁）", "封禁服务器 · 24 小时" };
         for (int i = 0; i < labels.Length; i++) Button(g, "manage:" + i, new RectangleF(_managementRect.X + 8, _managementRect.Y + 8 + i * 40, 184, 36), labels[i]);
     }
     private static int PrivateMb()
@@ -421,7 +375,7 @@ public sealed class MainForm : Form
         if (e.Button == MouseButtons.Right && !_drawerOpen)
         {
             var member = _chips.FirstOrDefault(c => c.Rect.Contains(Logical(e.Location))).Member;
-            if (member != null && _ctl.Channels.FirstOrDefault(c => c.Id == _channelId)?.CanManage == true)
+            if (member != null && (_ctl.IsAdmin || _ctl.Channels.FirstOrDefault(c => c.Id == _channelId)?.CanManage == true))
             {
                 ReleasePtt(); _management = member;
                 var point = Logical(e.Location);
@@ -451,21 +405,47 @@ public sealed class MainForm : Form
             case "events": _drawerOpen = !_drawerOpen; break;
             case "drawer-close": _drawerOpen = false; break;
             case "connect": await ConnectAsync(); break;
+            case "lobby": _vrPage = false; break;
+            case "vr": _vrPage = true; break;
+            case "emergency": _emergency = !_emergency; ReleasePtt(); UpdateInputs(); break;
+            case "next": await CycleTransmitAsync(1); break;
+            case "previous": await CycleTransmitAsync(-1); break;
+            case "input":
+                ReleasePtt(); _inputTesting = true;
+                try { using var dlg = new InputDialog(_cfg, () => _snapshot); dlg.ShowDialog(this); }
+                finally { _inputTesting = false; ApplyMapping(); } break;
+            case "members":
+                ReleasePtt(); using (var dlg = new MembersDialog(_ctl)) dlg.ShowDialog(this); break;
+            case "direct":
+                var menu = new ContextMenuStrip { BackColor = Theme.Panel, ForeColor = Theme.Text };
+                foreach (var candidate in _ctl.Channels.Where(c => _joined.Contains(c.Id) && c.CanTransmit))
+                { var c = candidate; menu.Items.Add(c.Name, null, async (_, _) => await ChangeMembershipAsync(c, "select")); }
+                if (menu.Items.Count == 0) menu.Items.Add("请先加入可发射频道").Enabled = false;
+                menu.Closed += (_, _) => menu.Dispose(); menu.Show(this, PointToClient(Cursor.Position)); break;
+            case "admin":
+                ReleasePtt();
+                using (var dlg = new ChannelEditorDialog(_ctl)) dlg.ShowDialog(this);
+                _cfg.ShortNames = Config.AppConfig.Load().ShortNames;
+                await _ctl.RefreshChannelsAsync(); break;
+            case "join": case "leave": case "select":
+                var selected = _ctl.Channels.FirstOrDefault(c => c.Id == _channelId);
+                if (selected != null) await ChangeMembershipAsync(selected, action); break;
             case "settings":
-                ReleasePtt(); using (var dlg = new SettingsDialog(_cfg, _audio, _ptt, _vr, _bgm)) dlg.ShowDialog(this);
-                Push("设置已更新"); break;
+                ReleasePtt(); using (var dlg = new SettingsDialog(_cfg, _audio, _ptt, _vr, _bgm, () => { using var admin = new ChannelEditorDialog(_ctl); admin.ShowDialog(this); })) dlg.ShowDialog(this);
+                _cfg.ShortNames = Config.AppConfig.Load().ShortNames; ApplyMapping(); Push("设置已更新"); break;
             case "bgm":
                 ReleasePtt();
-                if (_bindings.Count == 0) { Toast("当前频道没有绑定广播"); break; }
+                var broadcastChoices = _ctl.Channels.Where(c => c.Kind == "broadcast" && (_joined.Contains(c.Id) || _bindings.Any(b => b.ChannelId == c.Id))).Select(c => (c.Id, c.Name)).ToList();
+                if (broadcastChoices.Count == 0) { Toast("加入频道后可查看关联广播"); break; }
                 if (_playlist != null) { _playlist.Activate(); break; }
-                _playlist = new BgmForm(_bgm, _bindings.Select(b => (b.ChannelId, b.Name)).ToList(), _operations);
+                _playlist = new BgmForm(_bgm, broadcastChoices, _operations, () => _members, id => _joined.Contains(id) && _ctl.Channels.Any(c => c.Id == id && c.CanManage));
                 _playlist.FormClosed += (_, _) => _playlist = null; _playlist.Show(this); break;
             case "dismiss": _management = null; break;
             default:
                 if (action.StartsWith("channel:"))
                 {
                     var channel = _ctl.Channels.FirstOrDefault(c => c.Id == action[8..]);
-                    if (channel != null) { _playlist?.Close(); await JoinChannelAsync(channel); }
+                    if (channel != null) { _channelId = channel.Id; _channelName = channel.Name; _memberScroll = 0; }
                 }
                 else if (action.StartsWith("manage:") && _management is { } member)
                 {
@@ -474,8 +454,10 @@ public sealed class MainForm : Form
                     {
                         case "manage:0": await _ctl.MuteAsync(member.Identity, member.ChannelId, true); break;
                         case "manage:1": await _ctl.MuteAsync(member.Identity, member.ChannelId, false); break;
-                        case "manage:2": if (_channelId != null) await _ctl.MoveAsync(member.Identity, _channelId); break;
-                        case "manage:3": await _ctl.KickAsync(member.Identity, 24, "管理员操作"); break;
+                        case "manage:2":
+                            if (MessageBox.Show(this, $"将 {member.Name} 从服务器所有频道移出，不封禁？", "确认移出", MessageBoxButtons.OKCancel) == DialogResult.OK) await _ctl.KickAsync(member.Identity, 0, "现场移出"); break;
+                        case "manage:3":
+                            if (MessageBox.Show(this, $"封禁 {member.Name} 24 小时并从所有频道移出？", "确认封禁", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) == DialogResult.OK) await _ctl.KickAsync(member.Identity, 24, "管理员操作"); break;
                     }
                     Push("管理操作完成 · " + member.Name);
                 }
@@ -484,7 +466,7 @@ public sealed class MainForm : Form
         Invalidate();
     }
     private void UpdateManualPtt()
-    { _ptt.ManualPtt = CanTransmit && (_mousePtt || _keyPtt); _ptt.Update(_snapshot); Invalidate(); }
+    { _ptt.ManualPtt = CanTransmit && (_mousePtt || _keyPtt); UpdateInputs(); Invalidate(); }
     private void ReleasePtt()
     { _mousePtt = _keyPtt = false; _ptt.ManualPtt = false; _ptt.ForceOff("松开 / 窗口失焦"); }
     protected override void OnMouseCaptureChanged(EventArgs e)
@@ -503,8 +485,9 @@ public sealed class MainForm : Form
         base.OnMouseWheel(e); var p = Logical(e.Location);
         if (_drawerOpen && p.X > ClientSize.Width / _scale - 320)
             _eventScroll = Math.Clamp(_eventScroll - Math.Sign(e.Delta), 0, Math.Max(0, _events.Count - 1));
-        else if (p.X < 252)
-            _channelScroll = Math.Clamp(_channelScroll - Math.Sign(e.Delta) * 44, 0, Math.Max(0, _ctl.Channels.Count * 44 + 128 - (int)(ClientSize.Height / _scale - 316)));
+        else if (p.X < 220)
+            _channelScroll = Math.Clamp(_channelScroll - Math.Sign(e.Delta) * 44, 0, Math.Max(0, DisplayChannels().Count * 68 + 120 - (int)(ClientSize.Height / _scale - 338)));
+        else _memberScroll = Math.Clamp(_memberScroll - Math.Sign(e.Delta), 0, Math.Max(0, Members().Count - 1));
         Invalidate();
     }
     protected override void WndProc(ref Message m)
@@ -516,7 +499,7 @@ public sealed class MainForm : Form
     }
     public void DemoPopulate(string fixture = "demo")
     {
-        _demo = true; _state = "已连接"; _channelId = "demo-ch"; _channelName = "公共频道"; _channelNo = 1;
+        _demo = true; _txId = "demo-ch"; _joined = new() { "demo-ch", "squad" }; _vrPage = fixture == "demo-vr"; _state = "已连接"; _channelId = "demo-ch"; _channelName = "绿队";
         _bindings = new() { new("demo-b1", "全体广播", 80, "t"), new("demo-b2", "玩家指挥部", 60, "t") };
         string[] names = { "炎黄", "栗子", "雷子", "Kestrel", "阿岚", "老鹰", "小满", "北风" };
         _members = names.Select((name, index) => new ControlClient.Member(index == 0 ? "me" : ((char)('a' + index - 1)).ToString(), name, "demo-ch", "公共频道")).ToList();
@@ -538,7 +521,7 @@ public sealed class MainForm : Form
         var result = await _ctl.JoinAnonAsync(string.IsNullOrWhiteSpace(_cfg.Callsign) ? "界面自检" : _cfg.Callsign);
         _state = "已连接"; Push("已加入服务器 · " + result.Callsign);
         var channel = result.Channels.FirstOrDefault(c => c.Kind != "broadcast");
-        if (channel != null) await JoinChannelAsync(channel);
+        if (channel != null) { _channelId = channel.Id; _channelName = channel.Name; await JoinChannelAsync(channel); }
         await PollAsync();
     }
     protected override async void OnFormClosing(FormClosingEventArgs e)
@@ -554,7 +537,7 @@ public sealed class MainForm : Form
     }
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { _tick.Dispose(); _bgm.Dispose(); _audio.Dispose(); _vr.Dispose(); _ctl.Dispose(); }
+        if (disposing) { _tick.Dispose(); foreach (var music in _otherMusic.Values) music.Dispose(); _feedback.Dispose(); _bgm.Dispose(); _audio.Dispose(); _vr.Dispose(); _ctl.Dispose(); }
         base.Dispose(disposing);
     }
 }

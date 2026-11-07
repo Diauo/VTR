@@ -6,19 +6,39 @@ namespace VTR;
 public sealed class BgmForm : SurfaceForm
 {
     private readonly BgmService _bgm;
+    private readonly Func<List<ControlClient.Member>> _members;
+    private readonly Func<string, bool> _canControl;
     private readonly SemaphoreSlim _operations;
     private readonly List<(string Id, string Name)> _channels;
     private readonly FlatButton _channel = new(""), _play = new("播放") { Primary = true },
         _stop = new("停止"), _upload = new("上传音频"), _close = new("关闭");
+    private readonly FlatButton _next = new("下一曲"), _delete = new("移除曲目"), _clear = new("清空列表");
+    private readonly CheckBox _loop = new() { Text = "循环", ForeColor = Theme.TextDim, BackColor = Theme.Side }, _duck = new() { Text = "讲话压低 BGM", Checked = true, ForeColor = Theme.TextDim, BackColor = Theme.Side };
+    private readonly TrackBar _volume = new() { Minimum = 0, Maximum = 100, Value = 80, TickStyle = TickStyle.None, BackColor = Theme.Side };
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 2000 };
     private readonly List<(RectangleF Rect, BgmAsset Asset)> _hits = new();
     private string? _selected;
     private int _offset;
     private bool _busy;
-    public BgmForm(BgmService bgm, List<(string Id, string Name)> channels, SemaphoreSlim? operations = null) : base("播放列表", 600, 560)
+    public BgmForm(BgmService bgm, List<(string Id, string Name)> channels, SemaphoreSlim? operations = null, Func<List<ControlClient.Member>>? members = null, Func<string, bool>? canControl = null) : base("多人广播与 BGM 控制台", 600, 650)
     {
+        _members = members ?? (() => new()); _canControl = canControl ?? (_ => false);
         _bgm = bgm; _channels = channels; _operations = operations ?? new SemaphoreSlim(1, 1);
-        Controls.AddRange(new Control[] { _channel, _play, _stop, _upload, _close });
+        Controls.AddRange(new Control[] { _channel, _play, _stop, _upload, _close, _next, _delete, _clear, _loop, _duck, _volume });
+        _volume.ValueChanged += (_, _) => { bgm.Volume = _volume.Value / 100f; bgm.UpdateVolume(); };
+        _duck.CheckedChanged += (_, _) => bgm.DuckingEnabled = _duck.Checked;
+        _next.Click += async (_, _) => await ExecuteAsync(async () =>
+        {
+            if (bgm.Assets.Count == 0) return;
+            int index = bgm.Assets.FindIndex(a => a.Id == bgm.Playback?.AssetId);
+            await bgm.PlayAsync(bgm.Assets[(index + 1) % bgm.Assets.Count], _loop.Checked);
+        });
+        _delete.Click += async (_, _) => await ExecuteAsync(async () => { if (_selected != null) await bgm.DeleteAsync(_selected); });
+        _clear.Click += async (_, _) => await ExecuteAsync(async () =>
+        {
+            if (MessageBox.Show(this, "清空此广播频道的所有曲目？", "确认清空", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
+            await bgm.StopPlaybackAsync(); foreach (var asset in bgm.Assets.ToArray()) await bgm.DeleteAsync(asset.Id);
+        });
         _channel.Click += async (_, _) => await ExecuteAsync(async () =>
         {
             if (_channels.Count == 0) return;
@@ -31,7 +51,7 @@ public sealed class BgmForm : SurfaceForm
         {
             var asset = bgm.Assets.FirstOrDefault(a => a.Id == _selected);
             if (asset == null) { StatusText = "请先选择曲目"; return; }
-            await bgm.PlayAsync(asset, false);
+            await bgm.PlayAsync(asset, _loop.Checked);
         });
         _stop.Click += async (_, _) => await ExecuteAsync(() => bgm.StopPlaybackAsync());
         _upload.Click += async (_, _) =>
@@ -51,6 +71,7 @@ public sealed class BgmForm : SurfaceForm
     {
         _channel.Text = (_channels.FirstOrDefault(c => c.Id == _bgm.ChannelId).Name ?? "选择广播频道") + "  ›";
         _channel.Invalidate();
+        _next.Enabled = _delete.Enabled = _clear.Enabled = _play.Enabled = _stop.Enabled = _upload.Enabled = _canControl(_bgm.ChannelId) && !_busy;
     }
     private void Changed()
     {
@@ -67,21 +88,25 @@ public sealed class BgmForm : SurfaceForm
     {
         if (_busy || IsDisposed) return;
         _busy = true;
-        foreach (var c in new[] { _channel, _play, _stop, _upload }) c.Enabled = false;
+        foreach (var c in new[] { _channel, _play, _stop, _upload, _next, _delete, _clear }) c.Enabled = false;
         await _operations.WaitAsync();
         try { if (!IsDisposed) await RunAsync(action); }
         finally
         {
             _operations.Release();
             _busy = false;
-            if (!IsDisposed) foreach (var c in new[] { _channel, _play, _stop, _upload }) c.Enabled = true;
+            if (!IsDisposed) { _channel.Enabled = true; RefreshChannel(); }
         }
     }
     protected override void LayoutSurface()
     {
+        Place(_next, 352, 586, 112, 40);
+        Place(_delete, 24, 458, 112, 32); Place(_clear, 148, 458, 112, 32);
+        Place(_loop, 282, 458, 80, 32); Place(_duck, 370, 458, 206, 32);
+        Place(_volume, 370, 548, 206, 28);
         Place(_channel, 24, 76, 552, 40);
-        Place(_play, 24, 496, 88, 40); Place(_stop, 124, 496, 88, 40);
-        Place(_upload, 224, 496, 120, 40); Place(_close, 488, 496, 88, 40);
+        Place(_play, 24, 586, 88, 40); Place(_stop, 124, 586, 88, 40);
+        Place(_upload, 224, 586, 120, 40); Place(_close, 488, 586, 88, 40);
     }
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -100,7 +125,11 @@ public sealed class BgmForm : SurfaceForm
         }
         if (assets.Length == 0) Label(g, "暂无曲目 · 上传音频后选择并播放", 24, 152, 552);
         Label(g, $"{assets.Length} 首 · 滚轮翻页 · 缓存上限 {_bgm.CacheLimitMb} MB", 24, 424, 552);
-        Label(g, StatusText.Length > 0 ? StatusText : _bgm.Playback?.AssetId != null ? $"正在播放 · 由 {_bgm.Playback.By} 发起" : "当前没有播放", 24, 456, 552);
+        var participants = _members().Where(m => m.ChannelId == _bgm.ChannelId).ToList();
+        Label(g, "在线广播成员 / 收听者：" + (participants.Count == 0 ? "暂无在线数据" : string.Join("、", participants.Select(m => m.Name).Distinct())), 24, 490, 552);
+        Label(g, _canControl(_bgm.ChannelId) ? "已加入且有控制权 · 多位成员可共同控制播放列表" : "只读收听 · 加入广播频道且有管理权后可控制", 24, 522, 552);
+
+        Label(g, StatusText.Length > 0 ? StatusText : _bgm.Playback?.AssetId != null ? $"正在播放 · 由 {_bgm.Playback.By} 发起" : "当前没有播放", 24, 550, 330);
     }
     protected override void OnMouseUp(MouseEventArgs e)
     {

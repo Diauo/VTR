@@ -13,11 +13,12 @@ public abstract class SurfaceForm : Form
         AutoScaleMode = AutoScaleMode.None; FormBorderStyle = FormBorderStyle.None;
         SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
         Theme.Init(DeviceDpi); BackColor = Theme.Side; StartPosition = FormStartPosition.CenterParent;
-        KeyPreview = true;
+        KeyPreview = true; AutoScroll = true; AutoScrollMinSize = new Size(Theme.Px(width), Theme.Px(height));
         SizeSurface();
     }
     private void SizeSurface()
     {
+        AutoScrollMinSize = new Size(Theme.Px(LogicalWidth), Theme.Px(LogicalHeight));
         var area = Screen.FromControl(this).WorkingArea;
         ClientSize = new Size(Math.Min(Theme.Px(LogicalWidth), area.Width), Math.Min(Theme.Px(LogicalHeight), area.Height));
     }
@@ -40,7 +41,7 @@ public abstract class SurfaceForm : Form
     protected override void OnPaint(PaintEventArgs e)
     {
         Theme.Init(DeviceDpi);
-        base.OnPaint(e); var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
+        base.OnPaint(e); var g = e.Graphics; g.TranslateTransform(AutoScrollPosition.X, AutoScrollPosition.Y); g.SmoothingMode = SmoothingMode.AntiAlias;
         Draw.Stroke(g, new RectangleF(0, 0, Width - Theme.Fx(1), Height - Theme.Fx(1)), Theme.Stroke);
         Draw.Text(g, Text, Theme.H2, Theme.Text, Theme.Fx(24), Theme.Fx(24), width: Width - Theme.Fx(48));
     }

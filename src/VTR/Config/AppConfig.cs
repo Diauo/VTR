@@ -19,7 +19,15 @@ public sealed class AppConfig
     public string AuthSecret { get; set; } = "";
 
     /// <summary>0=靠近头显 1=靠近+扳机 2=按住扳机 3=按住握持</summary>
-    public int PttMode { get; set; } = 0;
+    public int PttMode { get; set; } = 1;
+    public bool MappingEnabled { get; set; } = true;
+    public bool LeftHand { get; set; } = true;
+    public bool RightHand { get; set; } = true;
+    public int[] Mapping { get; set; } = { 0, 1, 2, 0 };
+    public int Feedback { get; set; } = 2;
+    public bool RememberLogin { get; set; } = true;
+    public bool AutoLogin { get; set; }
+    public Dictionary<string, string> ShortNames { get; set; } = new();
 
     public double OnM { get; set; } = 0.20;
     public double OffM { get; set; } = 0.28;
@@ -47,6 +55,17 @@ public sealed class AppConfig
                 var v = line[(i + 1)..].Trim();
                 switch (k)
                 {
+                    case "remember_login": cfg.RememberLogin = v == "1"; break;
+                    case "auto_login": cfg.AutoLogin = v == "1"; break;
+                    case "mapping_enabled": cfg.MappingEnabled = v == "1"; break;
+                    case "left_hand": cfg.LeftHand = v == "1"; break;
+                    case "right_hand": cfg.RightHand = v == "1"; break;
+                    case "feedback": if (int.TryParse(v, out var fb)) cfg.Feedback = Math.Clamp(fb, 0, 4); break;
+                    case "mapping":
+                        var values = v.Split(',').Select(x => int.TryParse(x, out var n) ? Math.Clamp(n, 0, 3) : 0).ToArray();
+                        if (values.Length == 4) cfg.Mapping = values;
+                        break;
+                    case "short_names": cfg.ShortNames = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(v) ?? new(); break;
                     case "api": cfg.ServerApi = v; break;
                     case "callsign": cfg.Callsign = v; break;
                     case "auth_mode": if (int.TryParse(v, out var am)) cfg.AuthMode = am; break;
@@ -61,6 +80,7 @@ public sealed class AppConfig
             }
         }
         catch { /* 配置损坏时用默认值，不阻塞启动 */ }
+        cfg.AuthSecret = cfg.RememberLogin ? CredentialStore.Load(cfg.ServerApi, cfg.AuthMode) : "";
         return cfg;
     }
 
@@ -73,7 +93,16 @@ public sealed class AppConfig
             sb.AppendLine("api=" + ServerApi);
             sb.AppendLine("callsign=" + Callsign);
             sb.AppendLine("auth_mode=" + AuthMode);
-            sb.AppendLine("auth_secret=" + AuthSecret);
+            // Credentials use current-user Windows DPAPI; never persist cleartext credentials.
+            CredentialStore.Save(ServerApi, AuthMode, AuthSecret, RememberLogin);
+            sb.AppendLine("remember_login=" + (RememberLogin ? "1" : "0"));
+            sb.AppendLine("auto_login=" + (AutoLogin && RememberLogin ? "1" : "0"));
+            sb.AppendLine("mapping_enabled=" + (MappingEnabled ? "1" : "0"));
+            sb.AppendLine("left_hand=" + (LeftHand ? "1" : "0"));
+            sb.AppendLine("right_hand=" + (RightHand ? "1" : "0"));
+            sb.AppendLine("feedback=" + Feedback);
+            sb.AppendLine("mapping=" + string.Join(',', Mapping));
+            sb.AppendLine("short_names=" + System.Text.Json.JsonSerializer.Serialize(ShortNames));
             sb.AppendLine("ptt_mode=" + PttMode);
             sb.AppendLine("on_m=" + OnM.ToString("0.00", CultureInfo.InvariantCulture));
             sb.AppendLine("off_m=" + OffM.ToString("0.00", CultureInfo.InvariantCulture));

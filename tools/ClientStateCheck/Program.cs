@@ -1,0 +1,65 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using VTR.Services;
+
+int checks = 0;
+void Check(bool ok, string message) { checks++; if (!ok) throw new Exception(message); }
+long now = 1000;
+var mapping = new InputMapping(() => now);
+int switches = 0; mapping.Switch += n => switches += n;
+VrSnapshot S(float left = .1f, float right = float.NaN, bool lt = false, bool rt = false, bool lg = false, bool rg = false)
+    => new(true, left, right, lt, rt, lg, rg, 0, 0, "test");
+void Eval(VrSnapshot s, bool tx = false) { mapping.Evaluate(s, .2, .28, tx); now += 100; }
+Eval(S(lg: true)); Eval(S(lg: true));
+Check(switches == 0, "Entering zone with grip held must not switch");
+Eval(S()); Eval(S(lg: true)); Eval(S(lg: true)); Eval(S(lg: true));
+Check(switches == 1, "Held grip switches exactly once");
+Eval(S()); Eval(S(lg: true), true); Eval(S(lg: true), true); Eval(S(lg: true));
+Check(switches == 1, "Switch during transmission must be consumed without deferred switching");
+Eval(S()); Eval(S(lg: true)); now -= 60; Eval(S(lt: true, lg: true)); Eval(S(lt: true, lg: true));
+Check(switches == 1, "Trigger + grip must suppress grip action during disambiguation");
+mapping.Reset();
+var crossed = mapping.Evaluate(S(left: .1f, right: 1f, rt: true), .2, .28, false);
+Check(!crossed.AnyHandValid, "Far hand trigger cannot activate near hand PTT");
+mapping.LeftEnabled = false;
+Check(!mapping.Evaluate(S(lt: true), .2, .28, false).AnyHandValid, "Disabled hand cannot PTT");
+mapping.LeftEnabled = true; mapping.Reset(); Eval(S()); Eval(S(lt: true));
+var pttSample = mapping.Evaluate(S(lt: true), .2, .28, false);
+Check(pttSample.AnyHandValid, "Near trigger maps to PTT");
+var ptt = new PttController { DebounceMs = 0 };
+ptt.Update(pttSample); Check(ptt.IsOn, "Mapped trigger turns on PTT");
+ptt.Enabled = false; ptt.ManualPtt = true; ptt.Update(pttSample); Check(!ptt.IsOn, "Emergency mute overrides manual and VR PTT");
+ptt.Enabled = true; ptt.ManualPtt = false; ptt.Update(S() with { HmdValid = false }); Check(!ptt.IsOn, "HMD tracking loss stops PTT");
+ptt.TriggerMode = PttTrigger.TriggerOnly; ptt.Update(S(left: float.NaN, lt: true)); Check(!ptt.IsOn, "Untracked controller cannot trigger legacy PTT");
+
+var handler = new ScriptedHandler();
+using var ctl = new ControlClient(handler) { BaseUrl = "http://test" };
+handler.Response = """{"sid":"s","identity":"me","callsign":"Test","channels":[],"server":{"ws":"ws://test","audioCacheLimitMb":200}}""";
+await ctl.JoinAnonAsync("Test");
+handler.Response = """{"version":1,"txChannelId":null,"talk":null,"listen":[{"channelId":"a","name":"A","priority":50,"token":"rx-a"}],"bindings":[{"channelId":"b","name":"B","priority":80,"token":"rx-b"}],"channels":["a"]}""";
+var join = await ctl.JoinChannelAsync("a");
+Check(handler.Path == "/api/session/join-channel", "Join must use server join API");
+Check(join.Talk == null && join.Rooms().Count() == 2 && join.Rooms().All(r => !r.CanPublish), "Join without TX retains all receive rooms");
+handler.Response = """{"version":2,"txChannelId":"a","talk":{"channelId":"a","name":"A","talkAllowed":true,"token":"tx-a"},"listen":[{"channelId":"c","name":"C","token":"rx-c"}],"bindings":[{"channelId":"b","name":"B","token":"rx-b"},{"channelId":"b","name":"B","token":"rx-b"},{"channelId":"a","name":"A","token":"rx-a"}],"channels":["a","c"]}""";
+var selected = await ctl.SelectChannelAsync("a");
+Check(handler.Path == "/api/session/select-channel", "Select must use server select API");
+Check(selected.Rooms().Count() == 3 && selected.Rooms().Count(r => r.CanPublish) == 1, "Recipe deduplicates all rooms and publishes only talk");
+using (var body = JsonDocument.Parse(handler.Body)) Check(!body.RootElement.TryGetProperty("replace", out _), "Select must preserve listening membership");
+handler.Response = """{"version":3,"txChannelId":null,"talk":null,"listen":[],"bindings":[],"channels":[]}""";
+var leave = await ctl.LeaveChannelAsync("a");
+Check(handler.Path == "/api/session/leave-channel" && !leave.Rooms().Any(), "Leaving last channel produces empty recipe");
+handler.Response = """{"txChannelId":null,"channels":[{"id":"c","name":"C","kind":"voice","role":"listen","muted":true,"talkAllowed":false}]}""";
+var session = await ctl.SessionChannelsAsync();
+Check(handler.Path == "/api/session/channels" && session.Channels[0].Muted && !session.Channels[0].TalkAllowed, "Session state preserves server mute");
+Console.WriteLine($"PASS {checks} client state / API assertions");
+
+sealed class ScriptedHandler : HttpMessageHandler
+{
+    public string Response = "{}", Path = "", Body = "";
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+    {
+        Path = request.RequestUri!.AbsolutePath; Body = request.Content == null ? "" : await request.Content.ReadAsStringAsync(ct);
+        return new(HttpStatusCode.OK) { Content = new StringContent(Response, Encoding.UTF8, "application/json") };
+    }
+}

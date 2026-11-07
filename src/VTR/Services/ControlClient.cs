@@ -11,12 +11,13 @@ public sealed record ChannelInfo(
 public sealed record TalkTarget(string ChannelId, string Name, bool TalkAllowed, string Token);
 public sealed record BindingTarget(string ChannelId, string Name, int Priority, string Token);
 
-public sealed record Recipe(long Version, TalkTarget Talk, List<BindingTarget> Bindings)
+public sealed record Recipe(long Version, TalkTarget? Talk, List<BindingTarget> Bindings,
+    List<BindingTarget>? Listen = null, List<string>? Channels = null, string? TxChannelId = null)
 {
     public IEnumerable<(string ChannelId, string Name, int Priority, string Token, bool CanPublish)> Rooms()
     {
-        yield return (Talk.ChannelId, Talk.Name, 50, Talk.Token, Talk.TalkAllowed);
-        foreach (var b in Bindings) yield return (b.ChannelId, b.Name, b.Priority, b.Token, false);
+        if (Talk != null) yield return (Talk.ChannelId, Talk.Name, 50, Talk.Token, Talk.TalkAllowed);
+        foreach (var b in Bindings.Concat(Listen ?? new()).DistinctBy(b => b.ChannelId).Where(b => b.ChannelId != Talk?.ChannelId)) yield return (b.ChannelId, b.Name, b.Priority, b.Token, false);
     }
 }
 
@@ -27,10 +28,17 @@ public sealed record JoinResult(
 /// <summary>VTR 控制服务客户端。所有鉴权/频道/媒体凭证都由服务端决定，本地不做权限判断。</summary>
 public sealed class ControlClient : IDisposable
 {
-    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(12) };
+    private readonly HttpClient _http;
+    public ControlClient(HttpMessageHandler? handler = null)
+        => _http = handler == null ? new HttpClient { Timeout = TimeSpan.FromSeconds(12) } : new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(12) };
     private static readonly JsonSerializerOptions J = new(JsonSerializerDefaults.Web);
 
-    public string BaseUrl { get; set; } = "http://211.136.195.100:49060";
+    private string _baseUrl = "http://211.136.195.100:49060";
+    public string BaseUrl
+    {
+        get => _baseUrl;
+        set { if (_baseUrl != value) { _http.DefaultRequestHeaders.Remove("x-vtr-admin"); IsAdmin = false; } _baseUrl = value; }
+    }
 
     public string? Sid { get; private set; }
     public string? Identity { get; private set; }
@@ -66,7 +74,7 @@ public sealed class ControlClient : IDisposable
     private sealed record ChannelDto(string Id, string Name, string Kind, string Access, int Priority,
         Dictionary<string, bool> Permissions);
     private sealed record ServerDto(string Ws, int AudioCacheLimitMb);
-    private sealed record RecipeDto(long Version, TalkDto Talk, List<BindDto> Bindings);
+    private sealed record RecipeDto(long Version, TalkDto? Talk, List<BindDto> Bindings, List<BindDto>? Listen, List<string>? Channels, string? TxChannelId);
     private sealed record TalkDto(string ChannelId, string Name, bool TalkAllowed, string Token);
     private sealed record BindDto(string ChannelId, string Name, int Priority, string Token);
 
@@ -95,13 +103,56 @@ public sealed class ControlClient : IDisposable
         return new JoinResult(d.Sid, d.Identity, d.Callsign, Channels, ServerWs, CacheLimitMb);
     }
 
-    public async Task<Recipe> SelectChannelAsync(string channelId, CancellationToken ct = default)
+    public Task<Recipe> SelectChannelAsync(string channelId, CancellationToken ct = default)
+        => ChangeChannelAsync("select-channel", channelId, ct);
+    public Task<Recipe> JoinChannelAsync(string channelId, CancellationToken ct = default)
+        => ChangeChannelAsync("join-channel", channelId, ct);
+    public Task<Recipe> LeaveChannelAsync(string channelId, CancellationToken ct = default)
+        => ChangeChannelAsync("leave-channel", channelId, ct);
+    private async Task<Recipe> ChangeChannelAsync(string operation, string channelId, CancellationToken ct)
     {
         if (Sid is null) throw new ApiException("尚未加入服务器");
-        var d = await PostAsync<RecipeDto>("/api/session/select-channel", new { sid = Sid, channel_id = channelId }, ct);
-        return new Recipe(d.Version, new TalkTarget(d.Talk.ChannelId, d.Talk.Name, d.Talk.TalkAllowed, d.Talk.Token),
-            d.Bindings.Select(b => new BindingTarget(b.ChannelId, b.Name, b.Priority, b.Token)).ToList());
+        var d = await PostAsync<RecipeDto>("/api/session/" + operation, new { sid = Sid, channel_id = channelId }, ct);
+        return new Recipe(d.Version, d.Talk == null ? null : new(d.Talk.ChannelId, d.Talk.Name, d.Talk.TalkAllowed, d.Talk.Token),
+            d.Bindings.Select(b => new BindingTarget(b.ChannelId, b.Name, b.Priority, b.Token)).ToList(),
+            d.Listen?.Select(b => new BindingTarget(b.ChannelId, b.Name, b.Priority, b.Token)).ToList(), d.Channels, d.TxChannelId);
     }
+    public sealed record SessionChannel(string Id, string Name, string Kind, string Role, bool Muted, bool TalkAllowed);
+    public sealed record SessionState(string? TxChannelId, List<SessionChannel> Channels);
+    public async Task<SessionState> SessionChannelsAsync()
+    {
+        using var res = await _http.GetAsync($"{BaseUrl}/api/session/channels?sid={Uri.EscapeDataString(Sid ?? "")}");
+        if (!res.IsSuccessStatusCode) throw new ApiException("会话已失效，请重新连接");
+        return await res.Content.ReadFromJsonAsync<SessionState>(J) ?? new(null, new());
+    }
+    public bool IsAdmin { get; private set; }
+    public async Task AdminLoginAsync(string password)
+    {
+        var result = await PostAsync<JsonElement>("/api/admin/login", new { password });
+        _http.DefaultRequestHeaders.Remove("x-vtr-admin");
+        _http.DefaultRequestHeaders.Add("x-vtr-admin", result.GetProperty("admin").GetString());
+        IsAdmin = true;
+    }
+    public async Task<JsonElement> AdminStateAsync()
+    {
+        using var res = await _http.GetAsync(BaseUrl + "/api/admin/state");
+        if (!res.IsSuccessStatusCode) throw new ApiException("管理员会话无效");
+        return JsonSerializer.Deserialize<JsonElement>(await res.Content.ReadAsStringAsync());
+    }
+    public async Task SaveChannelAsync(string? id, object body)
+    {
+        using var req = new HttpRequestMessage(id == null ? HttpMethod.Post : HttpMethod.Patch,
+            BaseUrl + "/api/admin/channels" + (id == null ? "" : "/" + Uri.EscapeDataString(id))) { Content = JsonContent.Create(body) };
+        using var res = await _http.SendAsync(req);
+        if (!res.IsSuccessStatusCode) throw new ApiException(ExtractError(await res.Content.ReadAsStringAsync()) ?? "保存失败");
+    }
+    public async Task DeleteChannelAsync(string id)
+    {
+        using var res = await _http.DeleteAsync(BaseUrl + "/api/admin/channels/" + Uri.EscapeDataString(id));
+        if (!res.IsSuccessStatusCode) throw new ApiException("删除失败");
+    }
+    public Task GrantAsync(string channel, string user, bool listen, bool transmit, bool manage)
+        => PostAsync<JsonElement>("/api/admin/grants?cid=" + Uri.EscapeDataString(channel), new { user_id = user, listen, transmit, manage });
 
     public async Task<List<ChannelInfo>> RefreshChannelsAsync(CancellationToken ct = default)
     {
@@ -158,7 +209,7 @@ public sealed class ControlClient : IDisposable
     {
         if (Sid is null) return;
         try { await PostAsync<JsonElement>("/api/session/leave", new { sid = Sid }, ct); } catch { }
-        Sid = null;
+        Sid = null; Identity = null; Channels.Clear(); Callsign = "";
     }
 
     public void Dispose() => _http.Dispose();

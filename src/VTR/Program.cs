@@ -25,7 +25,7 @@ internal static class Program
         {
             try
             {
-                if (args.Length < 4) throw new ArgumentException("Usage: --render <png> <WxH> <scale> [demo|dialog|connect|playlist]");
+                if (args.Length < 4) throw new ArgumentException("Usage: --render <png> <WxH> <scale> [demo|demo-vr|dialog|input|channels|connect|playlist]");
                 var wh = args[2].Split('x');
                 if (wh.Length != 2) throw new ArgumentException("Canvas must be WxH");
                 int width = int.Parse(wh[0]), height = int.Parse(wh[1]);
@@ -49,6 +49,8 @@ internal static class Program
                 {
                     "dialog" => new SettingsDialog(cfg, audio, new PttController(), vr, bgm),
                     "connect" => new ConnectDialog(cfg),
+                    "input" => new InputDialog(cfg, () => new(true, .18f, .24f, true, false, false, true, 1, 0, "预览")),
+                    "channels" => new ChannelEditorDialog(new ControlClient()),
                     "playlist" => new BgmForm(bgm, new() { ("preview", "全体广播") }),
                     _ => null
                 };
@@ -154,8 +156,8 @@ internal static class SelfTest
             if (voiceCh is null) return 1;
 
             var recipe = await ctl.SelectChannelAsync(voiceCh.Id);
-            Check("配方含通话房间", recipe.Talk.Token.Length > 0);
-            Check("通话权限正确", recipe.Talk.TalkAllowed);
+            Check("配方含通话房间", recipe.Talk!.Token.Length > 0);
+            Check("通话权限正确", recipe.Talk!.TalkAllowed);
 
             await voice.ApplyRecipeAsync(recipe.Rooms(), ctl.Identity ?? "", ctl.ServerWs ?? "");
             await Task.Delay(1500);

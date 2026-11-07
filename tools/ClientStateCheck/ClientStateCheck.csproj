@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/VTR/Services/ControlClient.cs" Link="ControlClient.cs" />
+    <Compile Include="../../src/VTR/Services/InputMapping.cs" Link="InputMapping.cs" />
+    <Compile Include="../../src/VTR/Services/VrSnapshot.cs" Link="VrSnapshot.cs" />
+    <Compile Include="../../src/VTR/Services/PttController.cs" Link="PttController.cs" />
+  </ItemGroup>
+</Project>

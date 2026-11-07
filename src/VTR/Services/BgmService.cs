@@ -29,6 +29,14 @@ public sealed class BgmService : IDisposable
     public List<BgmAsset> Assets { get; private set; } = new();
     public BgmPlayback? Playback { get; private set; }
     public int CacheLimitMb { get; private set; } = 200;
+    public float Volume { get; set; } = .8f;
+    public int OutputDeviceNumber { get; set; } = -1;
+    public bool DuckingEnabled { get; set; } = true;
+    public void ConfigureOutput(int device) { OutputDeviceNumber = device; StopInternal(); }
+    public void UpdateVolume()
+    {
+        if (_reader != null) _reader.Volume += ((DuckingEnabled && _ducked ? .25f : 1f) * Volume - _reader.Volume) * .18f;
+    }
     public bool Playing => _out is not null && _out.PlaybackState == PlaybackState.Playing;
 
     /// <summary>仅用于界面预览：直接设定播放状态，不发网络请求。</summary>
@@ -58,7 +66,7 @@ public sealed class BgmService : IDisposable
         try
         {
             using var res = await _http.GetAsync($"{ApiBase}/api/channels/{channelId}/audio?sid={Uri.EscapeDataString(Sid)}", ct);
-            if (!res.IsSuccessStatusCode) { Assets = new(); Playback = null; Changed?.Invoke(); return; }
+            if (!res.IsSuccessStatusCode) { Assets = new(); Playback = null; StopInternal(); Changed?.Invoke(); throw new InvalidOperationException("获取广播列表失败：" + res.StatusCode); }
             var d = JsonSerializer.Deserialize<ListDto>(await res.Content.ReadAsStringAsync(ct), J);
             Assets = (d?.Assets ?? new()).Select(a => new BgmAsset(a.Id, a.Name, a.Hash, a.Size)).ToList();
             CacheLimitMb = d?.CacheLimitMB is > 0 ? d.CacheLimitMB : 200;
@@ -87,8 +95,8 @@ public sealed class BgmService : IDisposable
             var path = await EnsureCachedAsync(asset, ct);
             if (path is null) return;
             StopInternal();
-            _reader = new AudioFileReader(path) { Volume = _ducked ? 0.25f : 0.9f };
-            _out = new WaveOutEvent { DesiredLatency = 200 };
+            _reader = new AudioFileReader(path) { Volume = (DuckingEnabled && _ducked ? .25f : 1f) * Volume };
+            _out = new WaveOutEvent { DesiredLatency = 200, DeviceNumber = OutputDeviceNumber };
             _out.Init(_reader);
             _out.Play();
             _playingAsset = pb.AssetId;
@@ -126,7 +134,7 @@ public sealed class BgmService : IDisposable
     public void SetDucked(bool ducked)
     {
         _ducked = ducked;
-        if (_reader is not null) _reader.Volume = ducked ? 0.25f : 0.9f;
+        UpdateVolume();
     }
 
     public async Task<string?> EnsureCachedAsync(BgmAsset a, CancellationToken ct = default)
@@ -172,7 +180,7 @@ public sealed class BgmService : IDisposable
     {
         var body = new { assetId = asset.Id, loop, offsetMs = 0 };
         using var res = await _http.PostAsJsonAsync($"{ApiBase}/api/channels/{ChannelId}/playback?sid={Uri.EscapeDataString(Sid)}", body, J, ct);
-        if (!res.IsSuccessStatusCode) Log?.Invoke("切换 BGM 失败：" + res.StatusCode);
+        if (!res.IsSuccessStatusCode) throw new InvalidOperationException("切换 BGM 失败：" + res.StatusCode);
         else await LoadAsync(ChannelId, ct);
     }
 
@@ -180,7 +188,15 @@ public sealed class BgmService : IDisposable
     {
         var body = new { assetId = (string?)null };
         using var res = await _http.PostAsJsonAsync($"{ApiBase}/api/channels/{ChannelId}/playback?sid={Uri.EscapeDataString(Sid)}", body, J, ct);
-        if (res.IsSuccessStatusCode) await LoadAsync(ChannelId, ct);
+        if (!res.IsSuccessStatusCode) throw new InvalidOperationException("停止 BGM 失败：" + res.StatusCode);
+        await LoadAsync(ChannelId, ct);
+    }
+
+    public async Task DeleteAsync(string assetId)
+    {
+        using var res = await _http.DeleteAsync($"{ApiBase}/api/channels/{ChannelId}/audio/{Uri.EscapeDataString(assetId)}?sid={Uri.EscapeDataString(Sid)}");
+        if (!res.IsSuccessStatusCode) throw new InvalidOperationException("删除曲目失败：" + res.StatusCode);
+        await LoadAsync(ChannelId);
     }
 
     public async Task<bool> UploadAsync(string filePath, CancellationToken ct = default)

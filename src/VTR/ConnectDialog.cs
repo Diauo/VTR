@@ -12,6 +12,11 @@ public sealed class ConnectDialog : SurfaceForm
     private readonly FlatButton _connect = new("连接") { Primary = true }, _cancel = new("取消");
     private readonly Func<ConnectDialog, Task>? _join;
     private bool _busy;
+    private readonly CheckBox _remember = new() { Text = "记住登录（Windows 加密）", ForeColor = Theme.TextDim, BackColor = Theme.Side };
+    public bool RememberLogin => _remember.Checked;
+    private readonly CheckBox _auto = new() { Text = "自动登录", ForeColor = Theme.TextDim, BackColor = Theme.Side };
+    private readonly FlatButton _test = new("测试连接");
+    public bool AutoLogin => _auto.Checked && _remember.Checked;
     public string Server => _server.Value.Trim().TrimEnd('/');
     public string Callsign => _callsign.Value.Trim();
     public int AuthMode { get; private set; }
@@ -20,7 +25,7 @@ public sealed class ConnectDialog : SurfaceForm
     public string Password => _password.Value;
     public ConnectDialog(AppConfig cfg, Func<ConnectDialog, Task>? join = null) : base("连接服务器", 520, 560)
     {
-        _join = join; _server.Value = cfg.ServerApi; _callsign.Value = cfg.Callsign;
+        _join = join; _auto.Checked = cfg.AutoLogin; _remember.Checked = cfg.RememberLogin; _server.Value = cfg.ServerApi; _callsign.Value = cfg.Callsign;
         _callsign.Placeholder = "你的呼号 · 支持中文";
         _token.Value = cfg.AuthMode == 1 ? cfg.AuthSecret : "";
         if (cfg.AuthMode == 2)
@@ -28,7 +33,14 @@ public sealed class ConnectDialog : SurfaceForm
             var parts = cfg.AuthSecret.Split(':', 2); _user.Value = parts[0];
             if (parts.Length == 2) _password.Value = parts[1];
         }
-        Controls.AddRange(new Control[] { _server, _callsign, _token, _user, _password, _connect, _cancel });
+        Controls.AddRange(new Control[] { _server, _callsign, _token, _user, _password, _connect, _cancel, _test, _auto, _remember });
+        _test.Click += async (_, _) => await RunAsync(async () =>
+        {
+            using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(6) };
+            var started = System.Diagnostics.Stopwatch.StartNew();
+            using var result = await http.GetAsync(Server + "/healthz");
+            result.EnsureSuccessStatusCode(); StatusText = $"服务器可达 · {started.ElapsedMilliseconds} ms；登录方式由服务器认证时校验";
+        });
         for (int i = 0; i < _modes.Length; i++)
         {
             int index = i; Controls.Add(_modes[i]);
@@ -50,6 +62,7 @@ public sealed class ConnectDialog : SurfaceForm
         Place(_server, 24, 104, 472, 44); Place(_callsign, 24, 184, 472, 44);
         for (int i = 0; i < 3; i++) Place(_modes[i], 24 + i * 160, 268, 152, 40);
         Place(_token, 24, 352, 472, 44); Place(_user, 24, 352, 224, 44); Place(_password, 264, 352, 232, 44);
+        Place(_test, 24, 492, 140, 40); Place(_remember, 24, 446, 310, 32); Place(_auto, 348, 446, 148, 32);
         Place(_cancel, 272, 492, 104, 40); Place(_connect, 388, 492, 108, 40);
     }
     private async Task AcceptAsync()

@@ -16,8 +16,8 @@ public sealed class SettingsDialog : SurfaceForm
     private readonly FlatButton _close = new("完成") { Primary = true };
     private readonly string[] _inputs, _outputs;
     private bool _busy;
-    public SettingsDialog(AppConfig cfg, AudioService audio, PttController ptt, VrInputService vr, BgmService bgm)
-        : base("设置", 560, 620)
+    public SettingsDialog(AppConfig cfg, AudioService audio, PttController ptt, VrInputService vr, BgmService bgm, Action? admin = null)
+        : base("设备与设置", 560, 660)
     {
         _cfg = cfg; _audio = audio; _ptt = ptt; _vr = vr; _bgm = bgm;
         _inputs = Devices(AudioService.InputDevices); _outputs = Devices(AudioService.OutputDevices);
@@ -29,7 +29,7 @@ public sealed class SettingsDialog : SurfaceForm
         Add("输出设备", () => _outputs[Math.Clamp(cfg.Output + 1, 0, _outputs.Length - 1)], () =>
         {
             cfg.Output = (cfg.Output + 2) % _outputs.Length - 1; audio.OutputDeviceNumber = cfg.Output;
-            audio.StopPlayback(); audio.StartPlayback();
+            audio.StopPlayback(); audio.StartPlayback(); bgm.ConfigureOutput(cfg.Output);
         });
         AddAsync("测试输出", () => "播放测试音", async () =>
         {
@@ -38,7 +38,7 @@ public sealed class SettingsDialog : SurfaceForm
         });
         string[] modes = { "靠近头显", "靠近 + 扳机", "按住扳机", "按住握持" };
         Add("PTT 触发方式", () => modes[(int)ptt.TriggerMode], () =>
-        { ptt.TriggerMode = (PttTrigger)(((int)ptt.TriggerMode + 1) % modes.Length); cfg.PttMode = (int)ptt.TriggerMode; });
+        { ptt.TriggerMode = (PttTrigger)(((int)ptt.TriggerMode + 1) % modes.Length); cfg.PttMode = (int)ptt.TriggerMode; cfg.MappingEnabled = false; });
         Add("进入距离", () => $"{ptt.OnThresholdM * 100:0} cm · 点击 +2", () =>
         {
             ptt.OnThresholdM = ptt.OnThresholdM >= 1 ? .06 : Math.Min(1, ptt.OnThresholdM + .02);
@@ -57,6 +57,7 @@ public sealed class SettingsDialog : SurfaceForm
             var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VTR", "audio");
             Directory.CreateDirectory(dir); Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true });
         });
+        if (admin != null) Add("服务器管理", () => "管理员登录 / 频道与授权", admin);
         Controls.Add(_close); _close.Click += (_, _) => Close(); LayoutSurface();
     }
     private static string[] Devices(Func<string[]> get)
@@ -80,11 +81,11 @@ public sealed class SettingsDialog : SurfaceForm
     protected override void LayoutSurface()
     {
         for (int i = 0; i < _rows.Count; i++) Place(_rows[i].Row, 16, 80 + i * 48, 528, 46);
-        Place(_close, 424, 556, 112, 40);
+        Place(_close, 424, 612, 112, 40);
     }
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e); Label(e.Graphics, "点击设置行切换 · 即时生效并保存", 24, 52);
-        Label(e.Graphics, StatusText, 24, 524, 512);
+        Label(e.Graphics, StatusText, 24, 580, 512);
     }
 }

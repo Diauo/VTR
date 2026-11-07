@@ -64,7 +64,7 @@ public sealed class PttController
         else
         {
             bool trigger = TriggerHeld(s);
-            bool grip = s.LeftGrip || s.RightGrip;
+            bool grip = s.HmdValid && ((!float.IsNaN(s.LeftDist) && s.LeftGrip) || (!float.IsNaN(s.RightDist) && s.RightGrip));
 
             switch (TriggerMode)
             {
@@ -109,13 +109,13 @@ public sealed class PttController
     }
 
     private static bool TriggerHeld(VrSnapshot s) =>
-        s.LeftTrigger || s.RightTrigger ||
-        s.LeftTriggerAxis > TriggerAxisThreshold || s.RightTriggerAxis > TriggerAxisThreshold;
+        s.HmdValid && ((!float.IsNaN(s.LeftDist) && (s.LeftTrigger || s.LeftTriggerAxis > TriggerAxisThreshold)) ||
+        (!float.IsNaN(s.RightDist) && (s.RightTrigger || s.RightTriggerAxis > TriggerAxisThreshold)));
 
     /// <summary>原来的"靠近头显"判定，带迟滞与去抖。</summary>
     private bool DistanceGate(VrSnapshot s, out string reason)
     {
-        if (!s.AnyHandValid)
+        if (!s.HmdValid || !s.AnyHandValid)
         {
             // 追踪失效：立刻关，且不允许沿用上一帧坐标
             _arming = false;
