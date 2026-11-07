@@ -5,5 +5,5 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
-  <ItemGroup><Compile Include="../../src/VTR/UI/ConsoleLayout.cs" Link="ConsoleLayout.cs" /></ItemGroup>
+  <ItemGroup><Compile Include="../../src/VTR/UI/ConsoleLayout.cs" Link="ConsoleLayout.cs" /><Compile Include="../../src/VTR/UI/ChannelActions.cs" Link="ChannelActions.cs" /></ItemGroup>
 </Project>

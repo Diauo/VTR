@@ -6,10 +6,10 @@ namespace VTR.UI;
 internal sealed class ConsoleLayout(float width, float height)
 {
     public RectangleF Sidebar => new(0, 0, 220, height);
-    public RectangleF Content => new(236, 80, width - 500, height - 100);
-    public RectangleF Devices => new(width - 248, 80, 232, height - 80);
-    public RectangleF Details => new(Content.X, 80, Content.Width, 128);
-    public RectangleF Bindings => new(Content.X, 220, Content.Width, 104);
+    public RectangleF Content => new(244, 80, width - 524, height - 100);
+    public RectangleF Devices => new(width - 256, 80, 232, height - 80);
+    public RectangleF Details => new(Content.X, 80, Content.Width, 152);
+    public RectangleF Bindings => new(Content.X, 244, Content.Width, 80);
     public RectangleF Members => new(Content.X, 336, Content.Width, Math.Max(132, height - 524));
     public RectangleF Join => new(Content.X, height - 138, (Content.Width - 12) / 2, 40);
     public RectangleF Leave => new(Join.Right + 12, Join.Y, Join.Width, 40);

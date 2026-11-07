@@ -169,11 +169,11 @@ public sealed partial class MainForm : Form
         if (channel != null) { _channelId = channel.Id; _channelName = channel.Name; await JoinChannelAsync(channel); }
         Invalidate();
     }
-    private Task JoinChannelAsync(ChannelInfo channel) => ChangeMembershipAsync(channel, "select");
+    private Task JoinChannelAsync(ChannelInfo channel) => ChangeMembershipAsync(channel, channel.CanTransmit ? "select" : "join");
     private async Task ChangeMembershipAsync(ChannelInfo channel, string operation)
     {
-        if (_switching || _closing) return;
         if (_ptt.IsOn) { Toast("正在发射，请松开 PTT 后再切换频道"); return; }
+        if (!CanChangeMembership(channel, operation)) return;
         _switching = true; ReleasePtt(); _ptt.Enabled = false;
         await _operations.WaitAsync();
         try
@@ -292,12 +292,34 @@ public sealed partial class MainForm : Form
     }
     private static void TextAt(Graphics g, string text, Font font, Color color, float x, float y, float width, float height = 24)
         => T(g, text, font, color, new RectangleF(x, y, Math.Max(1, width), height));
+    private bool CanChangeMembership(ChannelInfo channel, string operation)
+        => new ChannelActions(Connected, _switching || _closing, _ptt.IsOn,
+            _joined.Contains(channel.Id), channel.Id == _txId, channel.CanListen, channel.CanTransmit).Enabled(operation);
+    private bool ActionEnabled(string id)
+    {
+        var selected = DisplayChannels().FirstOrDefault(c => c.Id == _channelId);
+        bool canSwitch = Connected && !_switching && !_closing && !_ptt.IsOn;
+        return id switch
+        {
+            "join" or "leave" or "select" => selected != null && CanChangeMembership(selected, id),
+            "previous" or "next" or "direct" => canSwitch && DisplayChannels().Any(c => _joined.Contains(c.Id) && c.CanTransmit && c.Id != _txId),
+            "ptt" => CanTransmit,
+            "members" => !_demo && Connected && (_ctl.IsAdmin || selected?.CanManage == true),
+            "admin" => !_demo && Connected && (_ctl.IsAdmin || _ctl.Channels.Any(c => c.CanManage)),
+            "bgm" => !_demo && Connected && _ctl.Channels.Any(c => c.Kind == "broadcast" && (_joined.Contains(c.Id) || _bindings.Any(b => b.ChannelId == c.Id))),
+            "connect" => !_switching && !_closing,
+            _ => !_closing
+        };
+    }
     private void Button(Graphics g, string id, RectangleF r, string text, bool primary = false)
     {
-        _hits[id] = r;
-        Draw.Fill(g, r, primary ? Theme.AccentBg : _hover == id ? Theme.PanelAlt : Theme.Panel, 8);
-        Draw.Stroke(g, r, Theme.Stroke, 8);
-        T(g, text, Theme.BodyBold, primary ? Theme.Accent : Theme.TextDim, r, alignment: StringAlignment.Center);
+        bool enabled = ActionEnabled(id);
+        if (enabled) _hits[id] = r;
+        bool selected = (id == "lobby" && !_vrPage) || (id == "vr" && _vrPage);
+        Draw.Fill(g, r, enabled && primary ? Theme.AccentBg : selected || (enabled && _hover == id) ? Theme.PanelAlt : Theme.Panel, 8);
+        Draw.Stroke(g, r, selected ? Theme.TextMuted : Theme.Stroke, 8);
+        if (selected) Draw.Fill(g, new RectangleF(r.X, r.Y + 10, 3, r.Height - 20), Theme.TextDim, 1);
+        T(g, text, Theme.BodyBold, !enabled ? Theme.TextFaint : primary ? Theme.Accent : Theme.TextDim, r, alignment: StringAlignment.Center);
     }
     private void Titlebar(Graphics g, float w)
     {
@@ -398,6 +420,7 @@ public sealed partial class MainForm : Form
     }
     private async Task ActivateAsync(string action)
     {
+        if (!ActionEnabled(action)) return;
         switch (action)
         {
             case "close": Close(); break;
@@ -419,7 +442,7 @@ public sealed partial class MainForm : Form
             case "direct":
                 var menu = new ContextMenuStrip { BackColor = Theme.Panel, ForeColor = Theme.Text };
                 foreach (var candidate in _ctl.Channels.Where(c => _joined.Contains(c.Id) && c.CanTransmit))
-                { var c = candidate; menu.Items.Add(c.Name, null, async (_, _) => await ChangeMembershipAsync(c, "select")); }
+                { var c = candidate; menu.Items.Add(c.Name, null, async (_, _) => await ChangeMembershipAsync(c, "select")).Enabled = CanChangeMembership(c, "select"); }
                 if (menu.Items.Count == 0) menu.Items.Add("请先加入可发射频道").Enabled = false;
                 menu.Closed += (_, _) => menu.Dispose(); menu.Show(this, PointToClient(Cursor.Position)); break;
             case "admin":
