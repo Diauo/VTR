@@ -27,6 +27,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -78,17 +79,20 @@ def media_token(room: str, identity: str, name: str, can_publish: bool) -> str:
     }, TOKEN_TTL)
 
 
-def admin_token() -> str:
-    return jwt_sign({"iss": API_KEY, "sub": "vtr-control",
-                     "video": {"roomAdmin": True, "roomCreate": True, "roomList": True}}, 300)
+def admin_token(room: str | None = None) -> str:
+    video: dict[str, object] = {"roomAdmin": True, "roomCreate": True, "roomList": True}
+    if room:
+        # LiveKit scopes admin grants to the room named in the token.
+        video["room"] = room
+    return jwt_sign({"iss": API_KEY, "sub": "vtr-control", "video": video}, 300)
 
 
 # ---------------------------------------------------------------- LiveKit Server API
-def lk_call(method: str, body: dict, timeout: float = 5) -> dict:
+def lk_call(method: str, body: dict, timeout: float = 5, room: str | None = None) -> dict:
     req = urllib.request.Request(
         f"{LIVEKIT_URL}/twirp/livekit.RoomService/{method}",
         data=json.dumps(body).encode(),
-        headers={"Authorization": "Bearer " + admin_token(),
+        headers={"Authorization": "Bearer " + admin_token(room or body.get("room")),
                  "Content-Type": "application/json"},
         method="POST")
     with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -112,11 +116,22 @@ def lk_set_can_publish(room: str, identity: str, allowed: bool) -> bool:
         return False
 
 
+def _lk_absent(exc: Exception) -> bool:
+    """Removal is idempotent: absent room/participant is success, not failure."""
+    text = str(exc).lower()
+    if "404" in text or "not found" in text or "does not exist" in text or "not_found" in text:
+        return True
+    return isinstance(exc, urllib.error.HTTPError) and exc.code == 404
+
+
 def lk_remove(room: str, identity: str) -> bool:
     try:
         lk_call("RemoveParticipant", {"room": room, "identity": identity})
         return True
-    except Exception:
+    except Exception as exc:
+        if _lk_absent(exc):
+            return True
+        logging.warning("RemoveParticipant failed for %s/%s: %s", room, identity, exc)
         return False
 
 
@@ -124,7 +139,10 @@ def lk_delete_room(room: str) -> bool:
     try:
         lk_call("DeleteRoom", {"room": room})
         return True
-    except Exception:
+    except Exception as exc:
+        if _lk_absent(exc):
+            return True  # deleting an absent room is a no-op
+        logging.warning("DeleteRoom failed for %s: %s", room, exc)
         return False
 
 
@@ -142,6 +160,10 @@ def tx():
     c = db()
     try:
         yield c
+        # Persist revisions at every committed mutation, including admin changes
+        # between polls. Token renewal and last_seen never enter the fingerprint.
+        for session in c.execute("SELECT * FROM sessions").fetchall():
+            recipe_version(c, session)
         c.commit()
     finally:
         c.close()
@@ -178,6 +200,8 @@ CREATE TABLE IF NOT EXISTS sessions(
 CREATE TABLE IF NOT EXISTS session_channels(
   sid TEXT NOT NULL, channel_id TEXT NOT NULL, joined_at REAL NOT NULL,
   PRIMARY KEY(sid, channel_id));
+CREATE TABLE IF NOT EXISTS recipe_versions(
+  sid TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, version INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS session_mutes(
   sid TEXT NOT NULL, channel_id TEXT NOT NULL, at REAL NOT NULL, by TEXT DEFAULT '',
   PRIMARY KEY(sid, channel_id));              -- 旧表，仅用于迁移，新代码不读写
@@ -197,6 +221,7 @@ CREATE TABLE IF NOT EXISTS playback(
 
 def migrate(c: sqlite3.Connection) -> None:
     """把单频道时代的库升级到多频道模型（幂等）。"""
+    c.execute("UPDATE channel_perms SET can_transmit=0 WHERE can_listen=0 AND can_transmit<>0")
     session_cols = {r["name"] for r in c.execute("PRAGMA table_info(sessions)")}
     for col in ("auth_mode", "credential_secret"):
         if col not in session_cols:
@@ -387,7 +412,7 @@ def permissions_for(c: sqlite3.Connection, user_id: str | None, channel: sqlite3
     row = c.execute("SELECT * FROM channel_perms WHERE user_id=? AND channel_id=?",
                     (user_id, channel["id"])).fetchone()
     if row:
-        return {"listen": bool(row["can_listen"]), "transmit": bool(row["can_transmit"]),
+        return {"listen": bool(row["can_listen"]), "transmit": bool(row["can_listen"] and row["can_transmit"]),
                 "manage": bool(row["can_manage"])}
     if channel["access"] == "public":
         return {"listen": True, "transmit": True, "manage": False}
@@ -415,7 +440,7 @@ def visible_channels(c: sqlite3.Connection, user_id: str | None) -> list[dict]:
     out = []
     for ch in c.execute("SELECT * FROM channels ORDER BY kind DESC, priority DESC, name").fetchall():
         p = permissions_for(c, user_id, ch)
-        if not (p["listen"] or p["manage"]):
+        if not p["listen"]:
             continue
         out.append({"id": ch["id"], "name": ch["name"], "kind": ch["kind"],
                     "access": ch["access"], "priority": ch["priority"],
@@ -545,14 +570,73 @@ def block_if_broadcast_exclusive(c: sqlite3.Connection, s: sqlite3.Row, target_i
         raise HTTPException(403, "广播频道独占，请先退出")
 
 
+def media_rooms(c, sid):
+    """Direct memberships plus reference-counted broadcast receivers."""
+    rooms = {ch["id"] for ch in session_channels(c, sid)}
+    for ch in session_channels(c, sid):
+        if ch["kind"] == "voice":
+            for bid in json.loads(ch["bindings"] or "[]"):
+                if c.execute("SELECT 1 FROM channels WHERE id=? AND kind='broadcast'", (bid,)).fetchone():
+                    rooms.add(bid)
+    return rooms
+
+
+def remove_rooms(rooms, identity, removed):
+    for room in sorted(rooms):
+        for attempt in range(2):
+            try:
+                if lk_remove(room, identity):
+                    removed.append(room)
+                    break
+            except Exception:
+                logging.exception("Room removal raised: %s", room)
+            logging.warning("Room removal failed: %s (attempt %s)", room, attempt + 1)
+        else:
+            raise RuntimeError("Room removal failed: " + room)
+
+
 def clear_other_channels(c: sqlite3.Connection, s: sqlite3.Row, keep_id: str) -> None:
-    """退出除 keep_id 以外的全部频道，并让客户端离开对应 Room。"""
-    for old in session_channels(c, s["sid"]):
-        if old["id"] == keep_id:
-            continue
-        c.execute("DELETE FROM session_channels WHERE sid=? AND channel_id=?",
-                  (s["sid"], old["id"]))
-        lk_remove(old["id"], s["identity"])
+    # Media cleanup is deferred until the new relationship and recipe validate.
+    c.execute("DELETE FROM session_channels WHERE sid=? AND channel_id<>?", (s["sid"], keep_id))
+
+
+@contextmanager
+def relationship_change(c, s):
+    before = media_rooms(c, s["sid"])
+    removed = []
+    # Initialize the old revision before opening the rollback boundary.
+    build_recipe(c, s)
+    c.execute("SAVEPOINT relationship")
+    try:
+        yield
+        remove_rooms(before - media_rooms(c, s["sid"]), s["identity"], removed)
+        c.execute("RELEASE relationship")
+    except Exception as exc:
+        c.execute("ROLLBACK TO relationship")
+        c.execute("RELEASE relationship")
+        snapshot = build_recipe(c, reload_session(c, s["sid"]))
+        # RemoveParticipant cannot be undone by RoomService. These tokens are
+        # compensation credentials; the client must reconnect removed Rooms.
+        raise HTTPException(409, {"error": str(exc), "snapshot": snapshot,
+                                  "reconnectRooms": removed,
+                                  "mediaRestored": not removed}) from exc
+
+
+def recipe_version(c, s):
+    rows = session_channels(c, s["sid"])
+    ids = media_rooms(c, s["sid"])
+    config = [dict(r) for r in c.execute("SELECT * FROM channels ORDER BY id") if r["id"] in ids]
+    for ch in config:
+        ch.pop("created_at", None)
+        ch.pop("updated_at", None)
+    state = {"channels": config, "members": [r["id"] for r in rows],
+             "tx": s["tx_channel_id"], "muted": is_muted(c, s),
+             "permissions": [permissions_for(c, s["user_id"], r) for r in rows]}
+    fingerprint = json.dumps(state, sort_keys=True)
+    old = c.execute("SELECT * FROM recipe_versions WHERE sid=?", (s["sid"],)).fetchone()
+    version = 1 if old is None else old["version"] + (old["fingerprint"] != fingerprint)
+    c.execute("INSERT OR REPLACE INTO recipe_versions VALUES(?,?,?)", (s["sid"], fingerprint, version))
+    return version
 
 
 def enter_broadcast_exclusive(c: sqlite3.Connection, s: sqlite3.Row, ch: sqlite3.Row) -> None:
@@ -569,7 +653,7 @@ def require_listenable(c: sqlite3.Connection, s: sqlite3.Row, cid: str) -> sqlit
     if s["user_id"] is None and ch["kind"] == "broadcast":
         raise HTTPException(403, "匿名用户不能进入广播频道")
     p = permissions_for(c, s["user_id"], ch)
-    if not (p["listen"] or p["manage"]):
+    if not p["listen"]:
         raise HTTPException(403, "无权进入该频道")
     return ch
 
@@ -603,7 +687,7 @@ def build_recipe(c: sqlite3.Connection, s: sqlite3.Row) -> dict:
         talk = {"channelId": bc["id"], "name": bc["name"], "kind": bc["kind"],
                 "talkAllowed": allowed, "muted": muted,
                 "token": checked_media_token(c, s["sid"], bc["id"], allowed)}
-        return {"version": int(now() * 1000), "txChannelId": bc["id"],
+        return {"version": recipe_version(c, s), "txChannelId": bc["id"],
                 "talk": talk, "listen": [], "bindings": [], "channels": [bc["id"]],
                 "exclusive": True, "muted": muted}
 
@@ -637,13 +721,14 @@ def build_recipe(c: sqlite3.Connection, s: sqlite3.Row) -> dict:
                            "priority": ch["priority"], "talkAllowed": False, "muted": muted,
                            "token": checked_media_token(c, s["sid"], ch["id"])})
 
-    return {"version": int(now() * 1000), "txChannelId": tx_id,
+    return {"version": recipe_version(c, s), "txChannelId": tx_id,
             "talk": talk, "listen": listen, "bindings": bindings,
             "channels": [r["id"] for r in rows], "exclusive": False, "muted": muted}
 
 
 def session_state(c: sqlite3.Connection, s: sqlite3.Row) -> dict:
     """不带媒体凭证的成员关系视图（给客户端/管理端看状态）。"""
+    version = recipe_version(c, s)
     tx_id = s["tx_channel_id"]
     muted = is_muted(c, s)
     rows = session_channels(c, s["sid"])
@@ -656,7 +741,7 @@ def session_state(c: sqlite3.Connection, s: sqlite3.Row) -> dict:
                     "role": "tx" if ch["id"] == tx_id else "listen",
                     "muted": muted,
                     "talkAllowed": bool(p["transmit"]) and not muted})
-    return {"sid": s["sid"], "txChannelId": tx_id, "muted": muted,
+    return {"version": version, "sid": s["sid"], "txChannelId": tx_id, "muted": muted,
             "exclusive": exclusive, "channels": out}
 
 
@@ -869,15 +954,16 @@ def select_channel(body: SelectIn):
     with tx() as c:
         s = get_session(c, body.sid)
         ch = require_listenable(c, s, body.channel_id)
-        if ch["kind"] == "broadcast":
-            enter_broadcast_exclusive(c, s, ch)
-        else:
-            # 从广播切到普通频道：自动退出广播（清空独占关系），不是报错
-            if body.replace or current_broadcast(c, s["sid"]) is not None:
-                clear_other_channels(c, s, ch["id"])
+        if not permissions_for(c, s["user_id"], ch)["transmit"]:
+            raise HTTPException(403, "无发射权限")
+        with relationship_change(c, s):
+            replace = body.replace or ch["kind"] == "broadcast" or current_broadcast(c, s["sid"]) is not None
             add_member(c, s["sid"], ch["id"])
             set_tx(c, s["sid"], ch["id"])
-        return build_recipe(c, reload_session(c, s["sid"]))
+            if replace:
+                clear_other_channels(c, s, ch["id"])
+            out = build_recipe(c, reload_session(c, s["sid"]))
+        return out
 
 
 @app.post("/api/session/join-channel")
@@ -892,11 +978,12 @@ def join_channel(body: ChannelRefIn):
         ch = require_listenable(c, s, body.channel_id)
         block_if_broadcast_exclusive(c, s, ch["id"])
         already = is_member(c, s["sid"], ch["id"])
-        if ch["kind"] == "broadcast":
-            enter_broadcast_exclusive(c, s, ch)
-        else:
-            add_member(c, s["sid"], ch["id"])
-        out = build_recipe(c, reload_session(c, s["sid"]))
+        with relationship_change(c, s):
+            if ch["kind"] == "broadcast":
+                enter_broadcast_exclusive(c, s, ch)
+            else:
+                add_member(c, s["sid"], ch["id"])
+            out = build_recipe(c, reload_session(c, s["sid"]))
         out.update({"ok": True, "already": already})
         return out
 
@@ -913,12 +1000,12 @@ def leave_channel(body: ChannelRefIn):
         ch = c.execute("SELECT * FROM channels WHERE id=?", (body.channel_id,)).fetchone()
         if not ch:
             raise HTTPException(404, "频道不存在")
-        removed = c.execute("DELETE FROM session_channels WHERE sid=? AND channel_id=?",
-                            (s["sid"], ch["id"])).rowcount > 0
-        if s["tx_channel_id"] == ch["id"]:
-            set_tx(c, s["sid"], None)
-        lk_remove(ch["id"], s["identity"])
-        out = build_recipe(c, reload_session(c, s["sid"]))
+        with relationship_change(c, s):
+            removed = c.execute("DELETE FROM session_channels WHERE sid=? AND channel_id=?",
+                                (s["sid"], ch["id"])).rowcount > 0
+            if s["tx_channel_id"] == ch["id"]:
+                set_tx(c, s["sid"], None)
+            out = build_recipe(c, reload_session(c, s["sid"]))
         out.update({"ok": True, "left": removed})
         return out
 
@@ -1222,9 +1309,22 @@ def admin_patch_channel(cid: str, body: dict, request: Request):
             raise HTTPException(404, "频道不存在")
         if ch["kind"] == "broadcast" and "bindings" in patch:
             raise HTTPException(400, "广播频道不允许绑定")
+        sessions = c.execute("SELECT * FROM sessions").fetchall()
+        before = {s["sid"]: media_rooms(c, s["sid"]) for s in sessions}
         sets = ", ".join(f"{k}=?" for k in patch) + ", updated_at=?"
         vals = [json.dumps(v) if isinstance(v, (list, dict)) else v for v in patch.values()]
         c.execute(f"UPDATE channels SET {sets} WHERE id=?", (*vals, now(), cid))
+        removed = {}
+        try:
+            for session in sessions:
+                done = removed.setdefault(session["sid"], [])
+                remove_rooms(before[session["sid"]] - media_rooms(c, session["sid"]), session["identity"], done)
+        except Exception as exc:
+            c.rollback()
+            snapshots = {session["sid"]: session_state(c, reload_session(c, session["sid"]))
+                         for session in sessions}
+            raise HTTPException(409, {"error": str(exc), "snapshots": snapshots,
+                                      "reconnectRooms": removed, "mediaRestored": not any(removed.values())}) from exc
         return {"ok": True, "changed": len(patch)}
 
 
@@ -1255,6 +1355,10 @@ def admin_delete_channel(cid: str, request: Request):
 def admin_grant(body: GrantIn, request: Request, cid: str):
     require_admin(request)
     with tx() as c:
+        if body.transmit and not body.listen:
+            old = c.execute("SELECT * FROM channel_perms WHERE user_id=? AND channel_id=?",
+                            (body.user_id, cid)).fetchone()
+            raise HTTPException(400, {"error": "transmit requires listen", "record": dict(old) if old else None})
         c.execute("INSERT OR REPLACE INTO channel_perms(user_id,channel_id,can_listen,can_transmit,can_manage) "
                   "VALUES(?,?,?,?,?)", (body.user_id, cid, int(body.listen), int(body.transmit), int(body.manage)))
         return {"ok": True}
