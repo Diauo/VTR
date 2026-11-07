@@ -4,6 +4,12 @@
 - 三种认证：匿名 / 固定 Token / 账号密码
 - 频道：voice / broadcast，绑定只能 voice → broadcast
 - LiveKit：一个频道一个 Room，签发短期 token；权限变更用 Server API 即时生效
+
+多频道模型（2026-11）：
+- 一个会话可以同时加入多个频道「收听」，成员关系存在 session_channels；
+- 发射频道是唯一的，存在 sessions.tx_channel_id（可为空）；
+- sessions.channel_id 仅作为旧字段镜像发射频道，新代码不要读它做判断；
+- 旧接口 /api/session/select-channel 语义 = 加入并设为发射频道。
 """
 from __future__ import annotations
 
@@ -154,7 +160,16 @@ CREATE TABLE IF NOT EXISTS bans(
 CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions(
   sid TEXT PRIMARY KEY, user_id TEXT, callsign TEXT NOT NULL, identity TEXT NOT NULL UNIQUE,
-  created REAL NOT NULL, last_seen REAL NOT NULL, channel_id TEXT, tx_scopes TEXT DEFAULT '[]');
+  created REAL NOT NULL, last_seen REAL NOT NULL,
+  channel_id TEXT, tx_scopes TEXT DEFAULT '[]',
+  tx_channel_id TEXT);                       -- 唯一发射频道；channel_id 为兼容镜像
+CREATE TABLE IF NOT EXISTS session_channels(
+  sid TEXT NOT NULL, channel_id TEXT NOT NULL, joined_at REAL NOT NULL,
+  PRIMARY KEY(sid, channel_id));
+CREATE TABLE IF NOT EXISTS session_mutes(
+  sid TEXT NOT NULL, channel_id TEXT NOT NULL, at REAL NOT NULL, by TEXT DEFAULT '',
+  PRIMARY KEY(sid, channel_id));
+CREATE INDEX IF NOT EXISTS idx_session_channels_channel ON session_channels(channel_id);
 CREATE TABLE IF NOT EXISTS admin_sessions(sid TEXT PRIMARY KEY, expires REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS audio(
   id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, name TEXT NOT NULL,
@@ -165,9 +180,25 @@ CREATE TABLE IF NOT EXISTS playback(
 """
 
 
+def migrate(c: sqlite3.Connection) -> None:
+    """把单频道时代的库升级到多频道模型（幂等）。"""
+    cols = {r["name"] for r in c.execute("PRAGMA table_info(sessions)").fetchall()}
+    if "tx_channel_id" not in cols:
+        c.execute("ALTER TABLE sessions ADD COLUMN tx_channel_id TEXT")
+    if not c.execute("SELECT 1 FROM settings WHERE k='schema_multiroom'").fetchone():
+        # 旧会话的 channel_id 就是它的发射频道，同时补一条成员关系
+        c.execute("INSERT OR IGNORE INTO session_channels(sid,channel_id,joined_at) "
+                  "SELECT sid, channel_id, created FROM sessions "
+                  "WHERE channel_id IS NOT NULL AND channel_id<>''")
+        c.execute("UPDATE sessions SET tx_channel_id=channel_id "
+                  "WHERE tx_channel_id IS NULL AND channel_id IS NOT NULL")
+        c.execute("INSERT INTO settings(k,v) VALUES('schema_multiroom','1')")
+
+
 def init_db() -> None:
     with tx() as c:
         c.executescript(SCHEMA)
+        migrate(c)
         if not c.execute("SELECT 1 FROM settings WHERE k='defaults_ready'").fetchone():
             now = time.time()
             c.execute("INSERT INTO settings(k,v) VALUES('defaults_ready','1')")
@@ -259,10 +290,117 @@ def get_session(c: sqlite3.Connection, sid: str) -> sqlite3.Row:
     if not s:
         raise HTTPException(401, "会话不存在或已失效")
     if now() - s["last_seen"] > SESSION_TTL:
+        c.execute("DELETE FROM session_channels WHERE sid=?", (sid,))
+        c.execute("DELETE FROM session_mutes WHERE sid=?", (sid,))
         c.execute("DELETE FROM sessions WHERE sid=?", (sid,))
         raise HTTPException(401, "会话已过期")
     c.execute("UPDATE sessions SET last_seen=? WHERE sid=?", (now(), sid))
     return s
+
+
+# ---------------------------------------------------------------- 多频道成员关系
+def session_channels(c: sqlite3.Connection, sid: str) -> list[sqlite3.Row]:
+    """该会话已加入的全部频道（含发射频道）。"""
+    return c.execute(
+        "SELECT ch.id, ch.name, ch.kind, ch.access, ch.priority, ch.bindings, sc.joined_at "
+        "FROM session_channels sc JOIN channels ch ON ch.id = sc.channel_id "
+        "WHERE sc.sid=? ORDER BY ch.kind DESC, ch.priority DESC, ch.name", (sid,)).fetchall()
+
+
+def is_member(c: sqlite3.Connection, sid: str, cid: str) -> bool:
+    return c.execute("SELECT 1 FROM session_channels WHERE sid=? AND channel_id=?",
+                     (sid, cid)).fetchone() is not None
+
+
+def add_member(c: sqlite3.Connection, sid: str, cid: str) -> None:
+    c.execute("INSERT OR IGNORE INTO session_channels(sid,channel_id,joined_at) VALUES(?,?,?)",
+              (sid, cid, now()))
+
+
+def set_tx(c: sqlite3.Connection, sid: str, cid: str | None) -> None:
+    """设置唯一发射频道；channel_id / tx_scopes 同步成兼容镜像。"""
+    c.execute("UPDATE sessions SET tx_channel_id=?, channel_id=?, tx_scopes=? WHERE sid=?",
+              (cid, cid, json.dumps([cid] if cid else []), sid))
+
+
+def is_muted(c: sqlite3.Connection, sid: str, cid: str) -> bool:
+    return c.execute("SELECT 1 FROM session_mutes WHERE sid=? AND channel_id=?",
+                     (sid, cid)).fetchone() is not None
+
+
+def require_listenable(c: sqlite3.Connection, s: sqlite3.Row, cid: str) -> sqlite3.Row:
+    ch = c.execute("SELECT * FROM channels WHERE id=?", (cid,)).fetchone()
+    if not ch:
+        raise HTTPException(404, "频道不存在")
+    p = permissions_for(c, s["user_id"], ch)
+    if not (p["listen"] or p["manage"]):
+        raise HTTPException(403, "无权进入该频道")
+    return ch
+
+
+def reload_session(c: sqlite3.Connection, sid: str) -> sqlite3.Row:
+    return c.execute("SELECT * FROM sessions WHERE sid=?", (sid,)).fetchone()
+
+
+def build_recipe(c: sqlite3.Connection, s: sqlite3.Row) -> dict:
+    """按当前多频道成员关系生成客户端配方。
+
+    talk     —— 唯一发射频道（可能为 null）
+    listen   —— 其余直接加入的频道，只收
+    bindings —— 所有已加入通话频道绑定的广播源，只收（旧客户端只认这个字段）
+    """
+    rows = session_channels(c, s["sid"])
+    tx_id = s["tx_channel_id"]
+
+    bindings, bound_ids = [], set()
+    for ch in rows:
+        if ch["kind"] != "voice":
+            continue
+        for bid in json.loads(ch["bindings"] or "[]"):
+            if bid in bound_ids or bid == tx_id:
+                continue          # 已作为发射频道处理，避免同房间双连接
+            bc = c.execute("SELECT * FROM channels WHERE id=? AND kind='broadcast'",
+                           (bid,)).fetchone()
+            if not bc or not permissions_for(c, s["user_id"], bc)["listen"]:
+                continue
+            bound_ids.add(bid)
+            bindings.append({"channelId": bc["id"], "name": bc["name"],
+                             "priority": bc["priority"],
+                             "token": media_token(bc["id"], s["identity"], s["callsign"], False)})
+
+    talk, listen = None, []
+    for ch in rows:
+        muted = is_muted(c, s["sid"], ch["id"])
+        if ch["id"] == tx_id:
+            allowed = bool(permissions_for(c, s["user_id"], ch)["transmit"]) and not muted
+            talk = {"channelId": ch["id"], "name": ch["name"], "kind": ch["kind"],
+                    "talkAllowed": allowed, "muted": muted,
+                    "token": media_token(ch["id"], s["identity"], s["callsign"], allowed)}
+        elif ch["id"] in bound_ids:
+            continue          # 已作为绑定广播下发，避免重复订阅
+        else:
+            listen.append({"channelId": ch["id"], "name": ch["name"], "kind": ch["kind"],
+                           "priority": ch["priority"], "talkAllowed": False, "muted": muted,
+                           "token": media_token(ch["id"], s["identity"], s["callsign"], False)})
+
+    return {"version": int(now() * 1000), "txChannelId": tx_id,
+            "talk": talk, "listen": listen, "bindings": bindings,
+            "channels": [r["id"] for r in rows]}
+
+
+def session_state(c: sqlite3.Connection, s: sqlite3.Row) -> dict:
+    """不带媒体凭证的成员关系视图（给客户端/管理端看状态）。"""
+    tx_id = s["tx_channel_id"]
+    out = []
+    for ch in session_channels(c, s["sid"]):
+        p = permissions_for(c, s["user_id"], ch)
+        muted = is_muted(c, s["sid"], ch["id"])
+        out.append({"id": ch["id"], "name": ch["name"], "kind": ch["kind"],
+                    "priority": ch["priority"], "joinedAt": ch["joined_at"],
+                    "role": "tx" if ch["id"] == tx_id else "listen",
+                    "muted": muted,
+                    "talkAllowed": bool(p["transmit"]) and not muted})
+    return {"sid": s["sid"], "txChannelId": tx_id, "channels": out}
 
 
 # ---------------------------------------------------------------- models
@@ -274,9 +412,21 @@ class JoinIn(BaseModel):
     password: str | None = None
 
 
-class SelectIn(BaseModel):
+class ChannelRefIn(BaseModel):
     sid: str
     channel_id: str
+
+
+class SelectIn(ChannelRefIn):
+    """旧接口沿用同名模型，语义 = 加入并设为发射频道。
+
+    replace=True 时先退出其它频道（旧客户端的「切换」语义），默认不退出。
+    """
+    replace: bool = False
+
+
+class LeaveIn(BaseModel):
+    sid: str
 
 
 class ChannelIn(BaseModel):
@@ -383,13 +533,17 @@ def join(body: JoinIn):
 
 
 @app.post("/api/session/leave")
-def leave(body: SelectIn | None = None, sid: str | None = None):
+def leave(body: LeaveIn | None = None, sid: str | None = None):
     s = body.sid if body else sid
+    if not s:
+        raise HTTPException(400, "缺少 sid")
     with tx() as c:
         row = c.execute("SELECT * FROM sessions WHERE sid=?", (s,)).fetchone()
         if row:
             for ch in c.execute("SELECT id FROM channels").fetchall():
                 lk_remove(ch["id"], row["identity"])
+            c.execute("DELETE FROM session_channels WHERE sid=?", (s,))
+            c.execute("DELETE FROM session_mutes WHERE sid=?", (s,))
             c.execute("DELETE FROM sessions WHERE sid=?", (s,))
     return {"ok": True}
 
@@ -397,38 +551,61 @@ def leave(body: SelectIn | None = None, sid: str | None = None):
 # ---------------------------------------------------------------- 配方
 @app.post("/api/session/select-channel")
 def select_channel(body: SelectIn):
+    """旧接口：加入该频道并设为唯一发射频道。
+
+    replace=True 时先退出其它频道，等价于旧版的「切换频道」。
+    """
+    with tx() as c:
+        s = get_session(c, body.sid)
+        ch = require_listenable(c, s, body.channel_id)
+        if body.replace:
+            for old in session_channels(c, s["sid"]):
+                if old["id"] == ch["id"]:
+                    continue
+                c.execute("DELETE FROM session_channels WHERE sid=? AND channel_id=?",
+                          (s["sid"], old["id"]))
+                lk_remove(old["id"], s["identity"])
+        add_member(c, s["sid"], ch["id"])
+        set_tx(c, s["sid"], ch["id"])
+        return build_recipe(c, reload_session(c, s["sid"]))
+
+
+@app.post("/api/session/join-channel")
+def join_channel(body: ChannelRefIn):
+    """加入频道收听，不改变发射频道。"""
+    with tx() as c:
+        s = get_session(c, body.sid)
+        ch = require_listenable(c, s, body.channel_id)
+        already = is_member(c, s["sid"], ch["id"])
+        add_member(c, s["sid"], ch["id"])
+        out = build_recipe(c, s)
+        out.update({"ok": True, "already": already})
+        return out
+
+
+@app.post("/api/session/leave-channel")
+def leave_channel(body: ChannelRefIn):
+    """退出一个频道；若它正是发射频道，发射频道清空。"""
     with tx() as c:
         s = get_session(c, body.sid)
         ch = c.execute("SELECT * FROM channels WHERE id=?", (body.channel_id,)).fetchone()
         if not ch:
             raise HTTPException(404, "频道不存在")
-        p = permissions_for(c, s["user_id"], ch)
-        if not (p["listen"] or p["manage"]):
-            raise HTTPException(403, "无权进入该频道")
+        removed = c.execute("DELETE FROM session_channels WHERE sid=? AND channel_id=?",
+                            (s["sid"], ch["id"])).rowcount > 0
+        if s["tx_channel_id"] == ch["id"]:
+            set_tx(c, s["sid"], None)
+        lk_remove(ch["id"], s["identity"])
+        out = build_recipe(c, reload_session(c, s["sid"]))
+        out.update({"ok": True, "left": removed})
+        return out
 
-        sources, seen = [], set()
-        for bid in json.loads(ch["bindings"] or "[]"):
-            bc = c.execute("SELECT * FROM channels WHERE id=? AND kind='broadcast'", (bid,)).fetchone()
-            if not bc:
-                continue
-            bp = permissions_for(c, s["user_id"], bc)
-            if not bp["listen"]:
-                continue
-            sources.append({"channelId": bc["id"], "name": bc["name"],
-                            "priority": bc["priority"],
-                            "token": media_token(bc["id"], s["identity"], s["callsign"], False)})
-            seen.add(bid)
 
-        recipe = {
-            "version": int(now() * 1000),
-            "talk": {"channelId": ch["id"], "name": ch["name"],
-                     "talkAllowed": p["transmit"],
-                     "token": media_token(ch["id"], s["identity"], s["callsign"], p["transmit"])},
-            "bindings": sources,
-        }
-        c.execute("UPDATE sessions SET channel_id=?, tx_scopes=? WHERE sid=?",
-                  (ch["id"], json.dumps([ch["id"]]), body.sid))
-        return recipe
+@app.get("/api/session/channels")
+def my_channels(sid: str):
+    """当前会话的频道成员关系与发射频道。"""
+    with tx() as c:
+        return session_state(c, get_session(c, sid))
 
 
 # ---------------------------------------------------------------- BGM（广播频道的播放列表）
@@ -587,6 +764,9 @@ def admin_kick(body: KickIn, request: Request):
         subject = target["user_id"] or target["identity"]
         c.execute("INSERT OR REPLACE INTO bans(subject,until,reason,by,at) VALUES(?,?,?,?,?)",
                   (subject, now() + body.hours * 3600, body.reason, admin["callsign"], now()))
+        # 踢出要断掉该会话在所有频道的成员关系，避免残留占位
+        c.execute("DELETE FROM session_channels WHERE sid=?", (target["sid"],))
+        c.execute("DELETE FROM session_mutes WHERE sid=?", (target["sid"],))
         c.execute("DELETE FROM sessions WHERE sid=?", (target["sid"],))
         return {"ok": True, "identity": target["identity"], "ban_hours": body.hours}
 
@@ -604,8 +784,19 @@ def admin_mute(body: MuteIn, request: Request):
             raise HTTPException(404, "频道不存在")
         if not is_admin(request) and not permissions_for(c, admin["user_id"], ch)["manage"]:
             raise HTTPException(403, "无权管理该频道")
-        ok = lk_set_can_publish(ch["id"], target["identity"], not body.muted)
-        return {"ok": ok, "muted": body.muted}
+        # 只有「解除静音 + 该频道正是发射频道」才恢复发布权；其它情况保持只收
+        allow = (not body.muted) and target["tx_channel_id"] == ch["id"]
+        ok = lk_set_can_publish(ch["id"], target["identity"], allow)
+        if body.muted:
+            c.execute("INSERT OR REPLACE INTO session_mutes(sid,channel_id,at,by) VALUES(?,?,?,?)",
+                      (target["sid"], ch["id"], now(), admin["callsign"]))
+            # 被静音的就是发射频道时，同时收回发射权，防止重新 select 拿到可发布凭证
+            if target["tx_channel_id"] == ch["id"]:
+                set_tx(c, target["sid"], None)
+        else:
+            c.execute("DELETE FROM session_mutes WHERE sid=? AND channel_id=?",
+                      (target["sid"], ch["id"]))
+        return {"ok": ok, "muted": body.muted, "txChannelId": reload_session(c, target["sid"])["tx_channel_id"]}
 
 
 @app.post("/api/admin/move")
@@ -623,7 +814,10 @@ def admin_move(body: MoveIn, request: Request):
         # LiveKit 不能直接搬人：先从所有房间移除，客户端收到 disconnected 后重新选频道
         for ch in c.execute("SELECT id FROM channels").fetchall():
             lk_remove(ch["id"], target["identity"])
-        c.execute("UPDATE sessions SET channel_id=? WHERE sid=?", (dest["id"], target["sid"]))
+        # 移动 = 独占：清空旧成员关系，只保留目标频道并设为发射频道
+        c.execute("DELETE FROM session_channels WHERE sid=?", (target["sid"],))
+        add_member(c, target["sid"], dest["id"])
+        set_tx(c, target["sid"], dest["id"])
         return {"ok": True, "to": dest["id"], "note": "客户端需重新 select-channel 以加入目标频道"}
 
 
@@ -678,6 +872,10 @@ def admin_delete_channel(cid: str, request: Request):
                           if b != cid]), row["id"]))
         c.execute("DELETE FROM channels WHERE id=?", (cid,))
         c.execute("DELETE FROM channel_perms WHERE channel_id=?", (cid,))
+        c.execute("DELETE FROM session_channels WHERE channel_id=?", (cid,))
+        c.execute("DELETE FROM session_mutes WHERE channel_id=?", (cid,))
+        c.execute("UPDATE sessions SET tx_channel_id=NULL, channel_id=NULL, tx_scopes='[]' "
+                  "WHERE tx_channel_id=?", (cid,))
     lk_delete_room(cid)
     return {"ok": True}
 
@@ -727,7 +925,14 @@ def admin_state(request: Request):
     with tx() as c:
         users = [dict(r) for r in c.execute("SELECT id,name,status FROM users").fetchall()]
         chans = [dict(r) for r in c.execute("SELECT * FROM channels").fetchall()]
-        online = [dict(r) for r in c.execute("SELECT sid,user_id,callsign,identity,channel_id FROM sessions").fetchall()]
+        online = []
+        for r in c.execute("SELECT sid,user_id,callsign,identity,channel_id,tx_channel_id,"
+                           "created,last_seen FROM sessions").fetchall():
+            d = dict(r)
+            d["channels"] = [x["channel_id"] for x in c.execute(
+                "SELECT channel_id FROM session_channels WHERE sid=? ORDER BY joined_at",
+                (r["sid"],)).fetchall()]
+            online.append(d)
         bans = [dict(r) for r in c.execute("SELECT * FROM bans").fetchall()]
     return {"users": users, "channels": chans, "online": online, "bans": bans}
 
@@ -795,8 +1000,11 @@ async function load(){const r=await fetch('/api/admin/state',{headers:H()});
  let u='<table><tr><th>名称</th><th>状态</th></tr>';
  for(const x of s.users) u+=`<tr><td>${x.name}</td><td>${x.status}</td></tr>`;
  document.getElementById('users').innerHTML=u+'</table>';
- let o='<table><tr><th>呼号</th><th>身份</th><th>频道</th></tr>';
- for(const x of s.online) o+=`<tr><td>${x.callsign}</td><td>${x.identity}</td><td>${x.channel_id||'-'}</td></tr>`;
+ let o='<table><tr><th>呼号</th><th>身份</th><th>发射频道</th><th>收听</th></tr>';
+ const cname=Object.fromEntries(s.channels.map(c=>[c.id,c.name]));
+ for(const x of s.online){
+   const extra=(x.channels||[]).filter(id=>id!==x.tx_channel_id).map(id=>cname[id]||id).join(', ')||'-';
+   o+=`<tr><td>${x.callsign}</td><td>${x.identity}</td><td>${cname[x.tx_channel_id]||'-'}</td><td>${extra}</td></tr>`}
  document.getElementById('online').innerHTML=o+'</table>'}
 if(A)load();
 </script></body></html>"""
