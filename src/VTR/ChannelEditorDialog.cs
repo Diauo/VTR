@@ -4,28 +4,27 @@ using VTR.UI;
 
 namespace VTR;
 
-// Uses the server's separate administrator session, never substitutes local channel permissions.
+// Management uses the normal authenticated administrator session.
 public sealed class ChannelEditorDialog : SurfaceForm
 {
     private readonly ControlClient _ctl;
-    private readonly TextField _password = new() { Password = true }, _name = new(), _description = new(), _tags = new(), _short = new();
+    private readonly TextField _name = new(), _description = new(), _tags = new(), _short = new();
     private readonly ComboBox _channels = new() { DropDownStyle = ComboBoxStyle.DropDownList }, _kind = new() { DropDownStyle = ComboBoxStyle.DropDownList }, _access = new() { DropDownStyle = ComboBoxStyle.DropDownList }, _users = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly CheckedListBox _bindings = new() { CheckOnClick = true, BorderStyle = BorderStyle.FixedSingle };
     private readonly CheckBox _listen = new() { Text = "收听" }, _transmit = new() { Text = "发射" }, _manage = new() { Text = "管理" };
-    private readonly FlatButton _login = new("管理员登录"), _save = new("保存更改") { Primary = true }, _copy = new("另存为新频道"), _delete = new("删除频道"), _grant = new("应用成员授权"), _close = new("关闭");
+    private readonly FlatButton _save = new("保存更改") { Primary = true }, _copy = new("另存为新频道"), _delete = new("删除频道"), _grant = new("应用成员授权"), _close = new("关闭");
     private readonly Config.AppConfig _cfg = Config.AppConfig.Load();
     private List<JsonElement> _data = new(), _userData = new(), _broadcasts = new();
     private bool _busy;
     public ChannelEditorDialog(ControlClient ctl) : base("频道创建与管理", 820, 660)
     {
-        _ctl = ctl; _password.Placeholder = "服务器管理员口令";
+        _ctl = ctl;
         _kind.Items.AddRange(new object[] { "战术频道", "广播频道" }); _kind.SelectedIndex = 0;
         _access.Items.AddRange(new object[] { "公共", "受限" }); _access.SelectedIndex = 0;
-        Controls.AddRange(new Control[] { _password, _name, _description, _tags, _short, _channels, _kind, _access, _users, _bindings, _listen, _transmit, _manage, _login, _save, _copy, _delete, _grant, _close });
+        Controls.AddRange(new Control[] { _name, _description, _tags, _short, _channels, _kind, _access, _users, _bindings, _listen, _transmit, _manage, _save, _copy, _delete, _grant, _close });
         foreach (Control c in new Control[] { _channels, _kind, _access, _users, _bindings, _listen, _transmit, _manage }) { c.BackColor = Theme.PanelAlt; c.ForeColor = Theme.Text; c.Font = Theme.Body; }
         _channels.SelectedIndexChanged += (_, _) => SelectChannel();
         _kind.SelectedIndexChanged += (_, _) => _bindings.Enabled = _kind.SelectedIndex == 0 && ctl.IsAdmin;
-        _login.Click += async (_, _) => await ExecuteAsync(async () => { await ctl.AdminLoginAsync(_password.Value); _password.Value = ""; await LoadStateAsync(); });
         _save.Click += async (_, _) => await SaveAsync(false); _copy.Click += async (_, _) => await SaveAsync(true);
         _delete.Click += async (_, _) => await ExecuteAsync(async () =>
         {
@@ -40,6 +39,7 @@ public sealed class ChannelEditorDialog : SurfaceForm
             StatusText = "成员授权已保存（以勾选值覆盖原授权）";
         });
         _close.Click += (_, _) => Close(); Shown += async (_, _) => { if (ctl.IsAdmin) await ExecuteAsync(LoadStateAsync); };
+        foreach (var c in new Control[] { _save, _copy, _delete, _grant }) c.Visible = ctl.IsAdmin;
         EnableEditor(); LayoutSurface();
     }
     private string Id() => _data[_channels.SelectedIndex - 1].GetProperty("id").GetString()!;
@@ -51,9 +51,9 @@ public sealed class ChannelEditorDialog : SurfaceForm
     }
     private async Task ExecuteAsync(Func<Task> action)
     {
-        if (_busy) return; _busy = true; EnableEditor(); _login.Enabled = false;
+        if (_busy) return; _busy = true; EnableEditor();
         try { await action(); } catch (Exception ex) { StatusText = ex.Message; }
-        finally { _busy = false; EnableEditor(); _login.Enabled = true; Invalidate(); }
+        finally { _busy = false; EnableEditor(); Invalidate(); }
     }
     private async Task LoadStateAsync()
     {
@@ -91,7 +91,6 @@ public sealed class ChannelEditorDialog : SurfaceForm
     });
     protected override void LayoutSurface()
     {
-        Place(_password, 24, 76, 550, 38); Place(_login, 590, 76, 206, 38);
         Place(_channels, 24, 134, 772, 36);
         Place(_name, 140, 192, 320, 36); Place(_kind, 580, 192, 216, 36);
         Place(_tags, 140, 244, 320, 36); Place(_access, 580, 244, 216, 36);

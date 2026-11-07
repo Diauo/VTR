@@ -54,7 +54,7 @@ public sealed class ControlClient : IDisposable
         using var res = await _http.PostAsJsonAsync(BaseUrl + path, body, J, ct);
         var text = await res.Content.ReadAsStringAsync(ct);
         if (!res.IsSuccessStatusCode)
-            throw new ApiException(ExtractError(text) ?? $"HTTP {(int)res.StatusCode}");
+            throw new ApiException(path.StartsWith("/api/admin/") && (int)res.StatusCode is 401 or 403 ? "需要服务器管理员" : ExtractError(text) ?? $"HTTP {(int)res.StatusCode}");
         return JsonSerializer.Deserialize<T>(text, J) ?? throw new ApiException("空响应");
     }
 
@@ -70,7 +70,12 @@ public sealed class ControlClient : IDisposable
     }
 
     private sealed record JoinDto(string Sid, string Identity, string Callsign,
-        List<ChannelDto> Channels, ServerDto Server);
+        List<ChannelDto> Channels, ServerDto Server, UserDto? User);
+    private sealed record UserDto(bool IsAdmin);
+    public sealed record AuthModes(bool Anon, bool Token, bool Account);
+    public sealed record ServerInfo(bool Ok, string Name, AuthModes AuthModes, int AudioCacheLimitMB, string Version);
+    public async Task<ServerInfo> ServerInfoAsync(CancellationToken ct = default)
+        => await _http.GetFromJsonAsync<ServerInfo>(BaseUrl + "/api/server/info", J, ct) ?? throw new ApiException("空响应");
     private sealed record ChannelDto(string Id, string Name, string Kind, string Access, int Priority,
         Dictionary<string, bool> Permissions);
     private sealed record ServerDto(string Ws, int AudioCacheLimitMb);
@@ -96,6 +101,9 @@ public sealed class ControlClient : IDisposable
     private async Task<JoinResult> JoinAsync(object payload, CancellationToken ct)
     {
         var d = await PostAsync<JoinDto>("/api/session/join", payload, ct);
+        IsAdmin = d.User?.IsAdmin == true;
+        _http.DefaultRequestHeaders.Remove("x-vtr-admin");
+        _http.DefaultRequestHeaders.Add("x-vtr-admin", d.Sid);
         Sid = d.Sid; Identity = d.Identity; Callsign = d.Callsign;
         Channels = Map(d.Channels);
         ServerWs = d.Server.Ws;
@@ -126,17 +134,10 @@ public sealed class ControlClient : IDisposable
         return await res.Content.ReadFromJsonAsync<SessionState>(J) ?? new(null, new());
     }
     public bool IsAdmin { get; private set; }
-    public async Task AdminLoginAsync(string password)
-    {
-        var result = await PostAsync<JsonElement>("/api/admin/login", new { password });
-        _http.DefaultRequestHeaders.Remove("x-vtr-admin");
-        _http.DefaultRequestHeaders.Add("x-vtr-admin", result.GetProperty("admin").GetString());
-        IsAdmin = true;
-    }
     public async Task<JsonElement> AdminStateAsync()
     {
         using var res = await _http.GetAsync(BaseUrl + "/api/admin/state");
-        if (!res.IsSuccessStatusCode) throw new ApiException("管理员会话无效");
+        if (!res.IsSuccessStatusCode) throw new ApiException("需要服务器管理员");
         return JsonSerializer.Deserialize<JsonElement>(await res.Content.ReadAsStringAsync());
     }
     public async Task SaveChannelAsync(string? id, object body)
@@ -144,12 +145,12 @@ public sealed class ControlClient : IDisposable
         using var req = new HttpRequestMessage(id == null ? HttpMethod.Post : HttpMethod.Patch,
             BaseUrl + "/api/admin/channels" + (id == null ? "" : "/" + Uri.EscapeDataString(id))) { Content = JsonContent.Create(body) };
         using var res = await _http.SendAsync(req);
-        if (!res.IsSuccessStatusCode) throw new ApiException(ExtractError(await res.Content.ReadAsStringAsync()) ?? "保存失败");
+        if (!res.IsSuccessStatusCode) throw new ApiException((int)res.StatusCode is 401 or 403 ? "需要服务器管理员" : ExtractError(await res.Content.ReadAsStringAsync()) ?? "保存失败");
     }
     public async Task DeleteChannelAsync(string id)
     {
         using var res = await _http.DeleteAsync(BaseUrl + "/api/admin/channels/" + Uri.EscapeDataString(id));
-        if (!res.IsSuccessStatusCode) throw new ApiException("删除失败");
+        if (!res.IsSuccessStatusCode) throw new ApiException((int)res.StatusCode is 401 or 403 ? "需要服务器管理员" : "删除失败");
     }
     public Task GrantAsync(string channel, string user, bool listen, bool transmit, bool manage)
         => PostAsync<JsonElement>("/api/admin/grants?cid=" + Uri.EscapeDataString(channel), new { user_id = user, listen, transmit, manage });
@@ -209,6 +210,7 @@ public sealed class ControlClient : IDisposable
     {
         if (Sid is null) return;
         try { await PostAsync<JsonElement>("/api/session/leave", new { sid = Sid }, ct); } catch { }
+        IsAdmin = false; _http.DefaultRequestHeaders.Remove("x-vtr-admin");
         Sid = null; Identity = null; Channels.Clear(); Callsign = "";
     }
 

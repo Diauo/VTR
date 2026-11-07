@@ -95,9 +95,9 @@ def by_id(st):
 
 
 # ---------------------------------------------------------------- 准备
-st, adm = call("/api/admin/login", {"password": ADMIN_PW})
-check("管理员登录", st == 200 and adm.get("admin"), (st, adm))
-ah = {"x-vtr-admin": adm.get("admin", "")}
+st, adm = call("/api/session/join", {"mode": "account", "username": os.environ.get("VTR_ADMIN_USER", "test-admin"), "password": ADMIN_PW})
+check("管理员登录", st == 200 and adm.get("sid"), (st, adm))
+ah = {"x-vtr-admin": adm.get("sid", "")}
 
 st, u = call("/api/admin/users", {"name": f"独占测试{RUN}", "token": f"tok-exm-{RUN}"}, headers=ah)
 check("建用户", st == 200 and u.get("id"), (st, u))

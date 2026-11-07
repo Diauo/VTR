@@ -35,3 +35,26 @@ dotnet publish src/VTR/VTR.csproj -c Release -r win-x64 --self-contained true -p
 在Windows保留完整发布目录，启动VTR.exe。选择Control服务地址及开放认证方式，选频道；通过SteamVR/OpenVR检查追踪，切换输入/输出设备后先验证PTT安全关闭。启动失败检查日志、原生库、设备和权限级别，不用历史PoC房间口令流程代替当前Control登录。
 
 测试只对隔离实例/独立数据库运行；检查每个server/test_*.py的BASE/地址和管理员设置再执行，部分脚本使用旧权限合同，应按v1.3.1更新。严禁把测试数据写入生产。当前/admin静态页与API存在，但users.isAdmin、安全Cookie、暂停/继续及可靠消息未实现；不能据页面可打开声称验收通过。
+
+
+Batch 1 管理员初始化（先备份现有库，命令也会在写库前自动备份）：
+
+```bash
+# 使用与隔离服务相同的 VTR_DB、VTR_API_KEY、VTR_API_SECRET。
+# VTR_DB 必须为 /var/lib/vtr/vtr-test.db，服务端端口为 49061。
+# 在环境变量 VTR_INIT_PASSWORD 中设置新密码，命令不会打印密码。
+python3 -m server.vtr_control init-admin test-admin --password-env VTR_INIT_PASSWORD
+# 可选 --token 同时签发固定身份 Token；只在初始化时显示一次。
+```
+
+已有同名用户会提升身份；存在任何管理员时再次初始化会被拒绝。
+正常启动不会创建管理员。客户端与 WebUI 使用普通账号登录，旧共享口令入口返回 410。
+有用户映射的旧 admin_sessions 仅在迁移后 30 天内兼容读取，并复核对应有效用户会话。
+无用户映射的旧共享口令会话不能授予管理权。
+五套既有测试改用 VTR_ADMIN_USER（默认 test-admin）及 VTR_ADMIN_PASSWORD 登录普通账号；
+BGM 上传测试改为管理员凭证，频道 manage 不再授权素材管理。
+执行 `python3 server/test_admin.py` 验证新增管理员合同，然后执行其余五套测试。
+
+本批当前验证：.NET 10 客户端构建通过（既有 OpenVR nullable 警告），Python 语法检查通过。
+49061 的六套集成测试均因当前执行沙箱禁止 socket 而无法连接，待验证；
+沙箱也禁止写入 /var/lib/vtr/vtr-test.db。未重启或访问生产实例，尚未提交。

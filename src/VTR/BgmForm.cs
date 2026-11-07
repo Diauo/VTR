@@ -9,6 +9,7 @@ public sealed class BgmForm : SurfaceForm
     private readonly Func<List<ControlClient.Member>> _members;
     private readonly Func<string, bool> _canControl;
     private readonly SemaphoreSlim _operations;
+    private readonly Func<bool> _isAdmin;
     private readonly List<(string Id, string Name)> _channels;
     private readonly FlatButton _channel = new(""), _play = new("播放") { Primary = true },
         _stop = new("停止"), _upload = new("上传音频"), _close = new("关闭");
@@ -20,8 +21,9 @@ public sealed class BgmForm : SurfaceForm
     private string? _selected;
     private int _offset;
     private bool _busy;
-    public BgmForm(BgmService bgm, List<(string Id, string Name)> channels, SemaphoreSlim? operations = null, Func<List<ControlClient.Member>>? members = null, Func<string, bool>? canControl = null) : base("多人广播与 BGM 控制台", 600, 650)
+    public BgmForm(BgmService bgm, List<(string Id, string Name)> channels, SemaphoreSlim? operations = null, Func<List<ControlClient.Member>>? members = null, Func<string, bool>? canControl = null, Func<bool>? isAdmin = null) : base("多人广播与 BGM 控制台", 600, 650)
     {
+        _isAdmin = isAdmin ?? (() => false);
         _members = members ?? (() => new()); _canControl = canControl ?? (_ => false);
         _bgm = bgm; _channels = channels; _operations = operations ?? new SemaphoreSlim(1, 1);
         Controls.AddRange(new Control[] { _channel, _play, _stop, _upload, _close, _next, _delete, _clear, _loop, _duck, _volume });
@@ -71,7 +73,9 @@ public sealed class BgmForm : SurfaceForm
     {
         _channel.Text = (_channels.FirstOrDefault(c => c.Id == _bgm.ChannelId).Name ?? "选择广播频道") + "  ›";
         _channel.Invalidate();
-        _next.Enabled = _delete.Enabled = _clear.Enabled = _play.Enabled = _stop.Enabled = _upload.Enabled = _canControl(_bgm.ChannelId) && !_busy;
+        _next.Enabled = _play.Enabled = _stop.Enabled = _canControl(_bgm.ChannelId) && !_busy;
+        _upload.Visible = _delete.Visible = _clear.Visible = _isAdmin();
+        _upload.Enabled = _delete.Enabled = _clear.Enabled = _isAdmin() && !_busy;
     }
     private void Changed()
     {

@@ -45,8 +45,8 @@ from pydantic import BaseModel, Field
 # ---------------------------------------------------------------- 配置
 LIVEKIT_URL = os.environ.get("VTR_LK_HTTP", "http://127.0.0.1:7880")      # 内部 HTTP
 LIVEKIT_WS = os.environ.get("VTR_LK_WS", "ws://211.136.195.100:49031/livekit")
-API_KEY = os.environ["VTR_API_KEY"]
-API_SECRET = os.environ["VTR_API_SECRET"]
+API_KEY = os.environ.get("VTR_API_KEY", "")
+API_SECRET = os.environ.get("VTR_API_SECRET", "")
 DB_PATH = os.environ.get("VTR_DB", "/var/lib/vtr/vtr.db")
 TOKEN_TTL = int(os.environ.get("VTR_MEDIA_TTL", "1800"))          # 媒体凭证 30 分钟
 SESSION_TTL = int(os.environ.get("VTR_SESSION_TTL", "43200"))     # 会话 12 小时
@@ -151,7 +151,7 @@ def tx():
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(
   id TEXT PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active',
-  created_at REAL NOT NULL);
+  created_at REAL NOT NULL, is_admin INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS credentials(
   user_id TEXT NOT NULL, kind TEXT NOT NULL, secret TEXT NOT NULL,
   created_at REAL NOT NULL, PRIMARY KEY(user_id, kind));
@@ -198,6 +198,17 @@ CREATE TABLE IF NOT EXISTS playback(
 
 def migrate(c: sqlite3.Connection) -> None:
     """把单频道时代的库升级到多频道模型（幂等）。"""
+    session_cols = {r["name"] for r in c.execute("PRAGMA table_info(sessions)")}
+    for col in ("auth_mode", "credential_secret"):
+        if col not in session_cols:
+            c.execute(f"ALTER TABLE sessions ADD COLUMN {col} TEXT")
+    if "is_admin" not in {r["name"] for r in c.execute("PRAGMA table_info(users)")}:
+        c.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
+    if "user_id" not in {r["name"] for r in c.execute("PRAGMA table_info(admin_sessions)")}:
+        c.execute("ALTER TABLE admin_sessions ADD COLUMN user_id TEXT")
+    for key in ("allow_anon", "allow_token", "allow_account"):
+        c.execute("INSERT OR IGNORE INTO settings VALUES(?, '1')", (key,))
+    c.execute("INSERT OR IGNORE INTO settings VALUES('admin_transition_started', ?)", (str(time.time()),))
     cols = {r["name"] for r in c.execute("PRAGMA table_info(sessions)").fetchall()}
     if "tx_channel_id" not in cols:
         c.execute("ALTER TABLE sessions ADD COLUMN tx_channel_id TEXT")
@@ -244,7 +255,14 @@ def migrate(c: sqlite3.Connection) -> None:
         c.execute("INSERT INTO settings(k,v) VALUES('schema_person_mutes_global','1')")
 
 
+def backup_db() -> None:
+    if os.path.isfile(DB_PATH):
+        with sqlite3.connect(DB_PATH) as source, sqlite3.connect(DB_PATH + ".bak-" + str(time.time_ns())) as dest:
+            source.backup(dest)
+
+
 def init_db() -> None:
+    backup_db()
     with tx() as c:
         c.executescript(SCHEMA)
         migrate(c)
@@ -652,7 +670,7 @@ class KickIn(BaseModel):
 
 
 class MuteIn(BaseModel):
-    """v1.2.1：禁言是用户级（全局），channel_id 只用于校验执行者的 manage 权限。
+    """v1.2.1：禁言是用户级（全局），channel_id 仅为兼容老客户端保留。
 
     老客户端仍会带 channel_id，行为不变；管理员会话可不带。
     """
@@ -676,10 +694,27 @@ def healthz():
     return {"ok": True, "channels": n, "ttl": TOKEN_TTL}
 
 
+def server_info_data(c):
+    settings = dict(c.execute("SELECT k,v FROM settings").fetchall())
+    return {"ok": True, "name": settings.get("serverName", "VTR"),
+            "authModes": {mode: settings.get("allow_" + mode, "1").lower() not in ("0", "false")
+                          for mode in ("anon", "token", "account")},
+            "audioCacheLimitMB": int(settings.get("audioCacheLimitMB", "200")), "version": "1.3.1"}
+
+
+@app.get("/api/server/info")
+def server_info():
+    with tx() as c:
+        return server_info_data(c)
+
+
 @app.post("/api/session/join")
 def join(body: JoinIn, request: Request):
     with tx() as c:
         user_id, name = None, None
+        info = server_info_data(c)
+        if not info["authModes"][body.mode]:
+            raise HTTPException(403, f"本服务器未开放 {body.mode} 登录")
         if body.mode == "anon":
             anon_on = c.execute("SELECT v FROM settings WHERE k='allow_anon'").fetchone()
             if anon_on and anon_on["v"] == "0":
@@ -733,15 +768,28 @@ def join(body: JoinIn, request: Request):
         identity = f"u-{sid[:10]}"
         c.execute("INSERT INTO sessions(sid,user_id,callsign,identity,created,last_seen,device_fp) "
                   "VALUES(?,?,?,?,?,?,?)", (sid, user_id, callsign, identity, now(), now(), device_fp))
+        credential = None
+        if user_id:
+            credential = c.execute("SELECT secret FROM credentials WHERE user_id=? AND kind=?",
+                                   (user_id, "token" if body.mode == "token" else "password")).fetchone()["secret"]
+        c.execute("UPDATE sessions SET auth_mode=?, credential_secret=? WHERE sid=?", (body.mode, credential, sid))
         chans = visible_channels(c, user_id)
         row = c.execute("SELECT * FROM sessions WHERE sid=?", (sid,)).fetchone()
-        return {"sid": sid, "identity": identity, "callsign": callsign,
-                "user": None if not user_id else {"id": user_id, "name": name},
+        result = {"sid": sid, "identity": identity, "callsign": callsign,
+                "user": None if not user_id else {"id": user_id, "name": name, "isAdmin": bool(user["is_admin"])},
+                "authModes": info["authModes"], "serverName": info["name"],
                 "deviceBound": bool(device_fp),
                 "muted": is_muted(c, row),
                 "channels": chans,
                 "server": {"ws": LIVEKIT_WS,
                            "audioCacheLimitMB": int((c.execute("SELECT v FROM settings WHERE k='audioCacheLimitMB'").fetchone() or {"v": 200})["v"])}}
+
+        if request.headers.get("origin"):
+            response = JSONResponse(result)
+            response.set_cookie("vtr_admin", sid, httponly=True, secure=request.url.scheme == "https",
+                                samesite="strict", max_age=SESSION_TTL)
+            return response
+        return result
 
 
 @app.post("/api/session/leave")
@@ -889,6 +937,7 @@ def audio_list(cid: str, sid: str):
 @app.post("/api/channels/{cid}/audio")
 async def audio_upload(cid: str, request: Request, sid: str, name: str):
     """客户端上传：请求体就是文件字节，文件名走 query。"""
+    require_admin(request, sid)
     body = await request.body()
     if not body or len(body) > 40 * 1024 * 1024:
         raise HTTPException(400, "文件为空或超过 40 MB")
@@ -897,8 +946,6 @@ async def audio_upload(cid: str, request: Request, sid: str, name: str):
         ch = c.execute("SELECT * FROM channels WHERE id=?", (cid,)).fetchone()
         if not ch or ch["kind"] != "broadcast":
             raise HTTPException(400, "只有广播频道可以放音频")
-        if not permissions_for(c, s["user_id"], ch)["manage"]:
-            raise HTTPException(403, "需要该频道的 manage 权限")
         h = hashlib.sha256(body).hexdigest()
         path = os.path.join(_audio_dir(), h)
         if not os.path.exists(path):
@@ -928,12 +975,11 @@ def audio_download(aid: str, sid: str):
 
 
 @app.delete("/api/channels/{cid}/audio/{aid}")
-def audio_delete(cid: str, aid: str, sid: str):
+def audio_delete(cid: str, aid: str, sid: str, request: Request):
+    require_admin(request, sid)
     with tx() as c:
         s = get_session(c, sid)
         ch = c.execute("SELECT * FROM channels WHERE id=?", (cid,)).fetchone()
-        if not ch or not permissions_for(c, s["user_id"], ch)["manage"]:
-            raise HTTPException(403, "需要 manage 权限")
         c.execute("DELETE FROM audio WHERE id=? AND channel_id=?", (aid, cid))
         return {"ok": True}
 
@@ -984,27 +1030,47 @@ def members(body: dict):
 
 
 # ---------------------------------------------------------------- 管理操作
-def is_admin(request: Request) -> bool:
-    sid = request.headers.get("x-vtr-admin") or request.cookies.get("vtr_admin")
-    if not sid:
+def is_admin(request: Request, sid: str | None = None) -> bool:
+    handle = request.headers.get("x-vtr-admin") or request.cookies.get("vtr_admin") or request.query_params.get("sid") or sid
+    if not handle:
         return False
     with tx() as c:
-        row = c.execute("SELECT * FROM admin_sessions WHERE sid=?", (sid,)).fetchone()
-        return bool(row) and row["expires"] > now()
+        legacy = c.execute("SELECT * FROM admin_sessions WHERE sid=? AND expires>?", (handle, now())).fetchone()
+        if legacy:
+            started = float(c.execute("SELECT v FROM settings WHERE k='admin_transition_started'").fetchone()["v"])
+            if now() > started + 30 * 86400:
+                return False
+            # Unmapped historical shared-password sessions never grant user privileges.
+            if legacy["user_id"]:
+                handle = (c.execute("SELECT sid FROM sessions WHERE user_id=? ORDER BY created DESC", (legacy["user_id"],)).fetchone() or {"sid": ""})["sid"]
+        try:
+            session = get_session(c, handle)
+        except HTTPException:
+            return False
+        user = c.execute("SELECT * FROM users WHERE id=? AND status='active'", (session["user_id"],)).fetchone()
+        mode = session["auth_mode"]
+        if mode not in ("account", "token") or not server_info_data(c)["authModes"][mode]:
+            return False
+        cred = c.execute("SELECT secret FROM credentials WHERE user_id=? AND kind=?",
+                         (session["user_id"], "token" if mode == "token" else "password")).fetchone()
+        return bool(user and user["is_admin"] and cred and cred["secret"] == session["credential_secret"])
 
 
-def require_admin(request: Request) -> None:
-    if not is_admin(request):
-        raise HTTPException(401, "需要管理员登录")
+def require_admin(request: Request, sid: str | None = None) -> None:
+    if not is_admin(request, sid):
+        raise HTTPException(403, "需要服务器管理员")
+    if request.cookies.get("vtr_admin") and request.method not in ("GET", "HEAD"):
+        origin = request.headers.get("origin")
+        if not origin or origin.rstrip("/") != str(request.base_url).rstrip("/"):
+            raise HTTPException(403, "无效的管理请求 Origin")
 
 
 @app.post("/api/admin/kick")
 def admin_kick(body: KickIn, request: Request):
-    """踢出：管理员会话，或持有 member.kick 系统权限的普通会话。"""
+    """仅服务器管理员可踢出。"""
+    require_admin(request, body.sid)
     with tx() as c:
         admin = get_session(c, body.sid)
-        if not is_admin(request) and not has_sys(c, admin["user_id"], "member.kick"):
-            raise HTTPException(403, "缺少 member.kick 权限")
         target = c.execute("SELECT * FROM sessions WHERE identity=? OR sid=?",
                            (body.target, body.target)).fetchone()
         if not target:
@@ -1027,9 +1093,10 @@ def admin_kick(body: KickIn, request: Request):
 def admin_mute(body: MuteIn, request: Request):
     """用户级禁言：一次生效于该用户所在/将进入的所有频道。
 
-    channel_id 仅用于校验非管理员执行者的 manage 权限（老客户端会带），
+    channel_id 仅为兼容老客户端保留，
     不再作为禁言记录的维度。被禁言者仍可加入/退出/切换频道，只是 token 不可发布。
     """
+    require_admin(request, body.sid)
     with tx() as c:
         admin = get_session(c, body.sid)
         target = c.execute("SELECT * FROM sessions WHERE identity=? OR sid=?",
@@ -1041,9 +1108,6 @@ def admin_mute(body: MuteIn, request: Request):
             ch = c.execute("SELECT * FROM channels WHERE id=?", (body.channel_id,)).fetchone()
             if not ch:
                 raise HTTPException(404, "频道不存在")
-        if not is_admin(request):
-            if ch is None or not permissions_for(c, admin["user_id"], ch)["manage"]:
-                raise HTTPException(403, "缺少管理员会话或频道 manage 权限")
 
         subject = mute_subject(target)          # v1.2.1：禁言跟人（全局），不跟频道/会话
         if body.muted:
@@ -1067,6 +1131,7 @@ def admin_mute(body: MuteIn, request: Request):
 
 @app.post("/api/admin/move")
 def admin_move(body: MoveIn, request: Request):
+    require_admin(request, body.sid)
     with tx() as c:
         admin = get_session(c, body.sid)
         target = c.execute("SELECT * FROM sessions WHERE identity=? OR sid=?",
@@ -1074,9 +1139,6 @@ def admin_move(body: MoveIn, request: Request):
         dest = c.execute("SELECT * FROM channels WHERE id=?", (body.to_channel,)).fetchone()
         if not target or not dest:
             raise HTTPException(404, "目标或频道不存在")
-        p = permissions_for(c, admin["user_id"], dest)
-        if not is_admin(request) and not p["manage"]:
-            raise HTTPException(403, "无权管理目标频道")
         # LiveKit 不能直接搬人：先从所有房间移除，客户端收到 disconnected 后重新选频道
         for ch in c.execute("SELECT id FROM channels").fetchall():
             lk_remove(ch["id"], target["identity"])
@@ -1176,14 +1238,15 @@ def admin_create_user(body: dict, request: Request):
 
 
 @app.post("/api/admin/login")
-def admin_login(body: dict):
-    pw = body.get("password") or ""
-    if not ADMIN_PASSWORD or not hmac.compare_digest(pw, ADMIN_PASSWORD):
-        raise HTTPException(403, "口令错误")
-    sid = secrets.token_urlsafe(24)
-    with tx() as c:
-        c.execute("INSERT INTO admin_sessions(sid,expires) VALUES(?,?)", (sid, now() + 8 * 3600))
-    return {"admin": sid}
+def admin_login(body: dict, request: Request):
+    if not body.get("username") and not body.get("token"):
+        raise HTTPException(410, "旧管理员口令已停用，请使用正常账号登录")
+    result = join(JoinIn(**dict(body, mode="token" if body.get("token") else "account")), request)
+    if isinstance(result, JSONResponse):
+        result = json.loads(result.body)
+    if not result["user"] or not result["user"]["isAdmin"]:
+        raise HTTPException(403, "需要服务器管理员")
+    return {"admin": result["sid"]}
 
 
 @app.get("/api/admin/state")
@@ -1225,7 +1288,7 @@ input,select{background:#1a1a1a;border:1px solid #3a3a3a;color:#eee;border-radiu
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}
 .muted{color:#888}</style></head><body>
 <h1>VTR 管理后台</h1>
-<div id="login"><input id="pw" type="password" placeholder="管理员口令"><button onclick="login()">登录</button></div>
+<div id="login"><input id="username" placeholder="账号"><input id="pw" type="password" placeholder="密码"><button onclick="login()">登录</button></div>
 <div id="panel" style="display:none">
   <h2>新建频道</h2>
   <div class="row">
@@ -1241,10 +1304,10 @@ input,select{background:#1a1a1a;border:1px solid #3a3a3a;color:#eee;border-radiu
   <h2>在线</h2><div id="online"></div>
 </div>
 <script>
-let A=localStorage.getItem('vtr_admin')||'';
-const H=()=>({'content-type':'application/json','x-vtr-admin':A});
-async function login(){const r=await fetch('/api/admin/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({password:pw.value})});
- if(!r.ok){alert('口令错误');return} A=(await r.json()).admin; localStorage.setItem('vtr_admin',A); load()}
+localStorage.removeItem('vtr_admin');
+const H=()=>({'content-type':'application/json'});
+async function login(){const r=await fetch('/api/session/join',{method:'POST',headers:H(),body:JSON.stringify({mode:'account',username:username.value,password:pw.value})});
+ if(!r.ok){alert(await r.text());return} const u=await r.json(); pw.value=''; if(!u.user?.isAdmin){alert('需要服务器管理员');return} load()}
 async function createChannel(){
  const name=cname.value.trim(); if(!name){alert('填频道名');return}
  const body={name,kind:ckind.value,access:caccess.value,priority:parseInt(cprio.value||'50')};
@@ -1277,7 +1340,7 @@ async function load(){const r=await fetch('/api/admin/state',{headers:H()});
    const extra=(x.channels||[]).filter(id=>id!==x.tx_channel_id).map(id=>cname[id]||id).join(', ')||'-';
    o+=`<tr><td>${x.callsign}</td><td>${x.identity}</td><td>${cname[x.tx_channel_id]||'-'}</td><td>${extra}</td></tr>`}
  document.getElementById('online').innerHTML=o+'</table>'}
-if(A)load();
+load();
 </script></body></html>"""
 
 
@@ -1285,6 +1348,43 @@ if(A)load();
 def _startup():
     init_db()
 
-if __name__ == "__main__":
+def _serve():
     import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("VTR_PORT", "49060")))
+
+
+def main():
+    import argparse
+    import getpass
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="command", required=True)
+    init = sub.add_parser("init-admin")
+    init.add_argument("username")
+    init.add_argument("--token", action="store_true")
+    init.add_argument("--password-env")
+    args = parser.parse_args()
+    init_db()
+    with tx() as c:
+        c.execute("BEGIN IMMEDIATE")
+        if c.execute("SELECT 1 FROM users WHERE is_admin=1").fetchone():
+            parser.exit(1, "An administrator already exists.\n")
+        user = c.execute("SELECT * FROM users WHERE name=?", (args.username,)).fetchone()
+        uid = user["id"] if user else new_id()
+        if not user:
+            password = os.environ.get(args.password_env, "") if args.password_env else getpass.getpass("Password: ")
+            if not password:
+                parser.exit(1, "A non-empty password is required.\n")
+            c.execute("INSERT INTO users(id,name,created_at,is_admin) VALUES(?,?,?,1)", (uid, args.username, now()))
+            c.execute("INSERT INTO credentials VALUES(?,?,?,?)", (uid, "password", hash_password(password), now()))
+        else:
+            c.execute("UPDATE users SET is_admin=1 WHERE id=?", (uid,))
+        if args.token:
+            token = secrets.token_urlsafe(32)
+            c.execute("INSERT OR REPLACE INTO credentials VALUES(?,?,?,?)", (uid, "token", hashlib.sha256(token.encode()).hexdigest(), now()))
+            print("Token: " + token)
+        c.execute("INSERT OR REPLACE INTO settings VALUES('admin_initialized','1')")
+    print("Administrator initialized; sign in with the normal account.")
+
+
+if __name__ == "__main__":
+    main()

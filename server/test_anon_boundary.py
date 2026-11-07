@@ -85,9 +85,9 @@ def ids(recipe, key):
 
 
 # ---------------------------------------------------------------- 准备
-st, adm = call("/api/admin/login", {"password": ADMIN_PW})
-check("管理员登录", st == 200 and adm.get("admin"), (st, adm))
-ah = {"x-vtr-admin": adm.get("admin", "")}
+st, adm = call("/api/session/join", {"mode": "account", "username": os.environ.get("VTR_ADMIN_USER", "test-admin"), "password": ADMIN_PW})
+check("管理员登录", st == 200 and adm.get("sid"), (st, adm))
+ah = {"x-vtr-admin": adm.get("sid", "")}
 
 made = []
 

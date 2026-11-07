@@ -53,9 +53,9 @@ def wav(seconds=0.3, rate=8000):
 
 
 # 管理员登录
-st, adm = call("/api/admin/login", {"password": ADMIN_PW})
+st, adm = call("/api/session/join", {"mode": "account", "username": os.environ.get("VTR_ADMIN_USER", "test-admin"), "password": ADMIN_PW})
 check("管理员登录", st == 200, (st, adm))
-ah = {"x-vtr-admin": adm.get("admin", "") if isinstance(adm, dict) else ""}
+ah = {"x-vtr-admin": adm.get("sid", "") if isinstance(adm, dict) else ""}
 
 # 建用户 + 授权
 st, u = call("/api/admin/users", {"name": f"电台兵{RUN}", "token": f"tok-bgm-{RUN}"}, headers=ah)
@@ -75,7 +75,7 @@ sid = j.get("sid")
 
 # 上传
 data = wav()
-st, up = call(f"/api/channels/{bcid}/audio?sid={sid}&name=test-tone.wav", raw=data, headers={"Content-Type": "application/octet-stream"})
+st, up = call(f"/api/channels/{bcid}/audio?sid={sid}&name=test-tone.wav", raw=data, headers={**ah, "Content-Type": "application/octet-stream"})
 check("上传音频", st == 200 and isinstance(up, dict) and up.get("id"), (st, up))
 aid = up.get("id") if isinstance(up, dict) else None
 
@@ -91,7 +91,7 @@ st, lst2 = call(f"/api/channels/{bcid}/audio?sid={sid}")
 check("播放状态可读", st == 200 and lst2.get("playback", {}).get("assetId") == aid, lst2.get("playback"))
 
 # 换曲（同一时刻只有一路）
-st, up2 = call(f"/api/channels/{bcid}/audio?sid={sid}&name=second.wav", raw=data)
+st, up2 = call(f"/api/channels/{bcid}/audio?sid={sid}&name=second.wav", raw=data, headers=ah)
 aid2 = up2.get("id") if isinstance(up2, dict) else None
 st, _ = call(f"/api/channels/{bcid}/playback?sid={sid}", {"assetId": aid2})
 st, lst3 = call(f"/api/channels/{bcid}/audio?sid={sid}")

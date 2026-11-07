@@ -195,7 +195,7 @@ public sealed class BgmService : IDisposable
     public async Task DeleteAsync(string assetId)
     {
         using var res = await _http.DeleteAsync($"{ApiBase}/api/channels/{ChannelId}/audio/{Uri.EscapeDataString(assetId)}?sid={Uri.EscapeDataString(Sid)}");
-        if (!res.IsSuccessStatusCode) throw new InvalidOperationException("删除曲目失败：" + res.StatusCode);
+        if (!res.IsSuccessStatusCode) throw new InvalidOperationException((int)res.StatusCode is 401 or 403 ? "需要服务器管理员" : "删除曲目失败：" + res.StatusCode);
         await LoadAsync(ChannelId);
     }
 
@@ -209,10 +209,11 @@ public sealed class BgmService : IDisposable
             using var content = new ByteArrayContent(bytes);
             content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
             using var res = await _http.PostAsync(url, content, ct);
-            if (!res.IsSuccessStatusCode) { Log?.Invoke("上传失败：" + res.StatusCode); return false; }
+            if (!res.IsSuccessStatusCode) { throw new InvalidOperationException((int)res.StatusCode is 401 or 403 ? "需要服务器管理员" : "上传失败：" + res.StatusCode); }
             await LoadAsync(ChannelId, ct);
             return true;
         }
+        catch (InvalidOperationException ex) when (ex.Message == "需要服务器管理员") { throw; }
         catch (Exception ex) { Log?.Invoke("上传异常：" + ex.Message); return false; }
     }
 

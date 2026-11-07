@@ -304,8 +304,8 @@ public sealed partial class MainForm : Form
             "join" or "leave" or "select" => selected != null && CanChangeMembership(selected, id),
             "previous" or "next" or "direct" => canSwitch && DisplayChannels().Any(c => _joined.Contains(c.Id) && c.CanTransmit && c.Id != _txId),
             "ptt" => CanTransmit,
-            "members" => !_demo && Connected && (_ctl.IsAdmin || selected?.CanManage == true),
-            "admin" => !_demo && Connected && (_ctl.IsAdmin || _ctl.Channels.Any(c => c.CanManage)),
+            "members" => !_demo && Connected && (_ctl.IsAdmin),
+            "admin" => !_demo && Connected && (_ctl.IsAdmin),
             "bgm" => !_demo && Connected && _ctl.Channels.Any(c => c.Kind == "broadcast" && (_joined.Contains(c.Id) || _bindings.Any(b => b.ChannelId == c.Id))),
             "connect" => !_switching && !_closing,
             _ => !_closing
@@ -397,7 +397,7 @@ public sealed partial class MainForm : Form
         if (e.Button == MouseButtons.Right && !_drawerOpen)
         {
             var member = _chips.FirstOrDefault(c => c.Rect.Contains(Logical(e.Location))).Member;
-            if (member != null && (_ctl.IsAdmin || _ctl.Channels.FirstOrDefault(c => c.Id == _channelId)?.CanManage == true))
+            if (member != null && (_ctl.IsAdmin))
             {
                 ReleasePtt(); _management = member;
                 var point = Logical(e.Location);
@@ -461,7 +461,7 @@ public sealed partial class MainForm : Form
                 var broadcastChoices = _ctl.Channels.Where(c => c.Kind == "broadcast" && (_joined.Contains(c.Id) || _bindings.Any(b => b.ChannelId == c.Id))).Select(c => (c.Id, c.Name)).ToList();
                 if (broadcastChoices.Count == 0) { Toast("加入频道后可查看关联广播"); break; }
                 if (_playlist != null) { _playlist.Activate(); break; }
-                _playlist = new BgmForm(_bgm, broadcastChoices, _operations, () => _members, id => _joined.Contains(id) && _ctl.Channels.Any(c => c.Id == id && c.CanManage));
+                _playlist = new BgmForm(_bgm, broadcastChoices, _operations, () => _members, id => _joined.Contains(id) && _ctl.Channels.Any(c => c.Id == id && c.CanManage), () => _ctl.IsAdmin);
                 _playlist.FormClosed += (_, _) => _playlist = null; _playlist.Show(this); break;
             case "dismiss": _management = null; break;
             default:

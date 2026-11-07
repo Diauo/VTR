@@ -72,9 +72,9 @@ check("广播 token 被 LiveKit 接受", st == 200, (st, v2))
 
 # 4. 管理：登录 + 建频道
 # 测试实例固定口令；脚本内兜底，接手者不必先 export VTR_ADMIN_PASSWORD
-st, adm = call("/api/admin/login", {"password": os.environ.get("VTR_ADMIN_PASSWORD", "test-admin-99")})
-check("管理员登录", st == 200 and adm.get("admin"), (st, adm))
-ah = {"x-vtr-admin": adm.get("admin", "")}
+st, adm = call("/api/session/join", {"mode": "account", "username": os.environ.get("VTR_ADMIN_USER", "test-admin"), "password": os.environ.get("VTR_ADMIN_PASSWORD", "test-admin-99")})
+check("管理员登录", st == 200 and adm.get("sid"), (st, adm))
+ah = {"x-vtr-admin": adm.get("sid", "")}
 
 st, ch = call("/api/admin/channels", {"name": "小队A", "kind": "voice", "access": "restricted"}, headers=ah)
 check("建受限频道", st == 200 and ch.get("id"), (st, ch))

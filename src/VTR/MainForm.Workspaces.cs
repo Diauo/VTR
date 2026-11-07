@@ -141,7 +141,7 @@ public sealed partial class MainForm
         }
         if (members.Count == 0) TextAt(g, "暂无在线成员", Theme.Small, Theme.TextMuted, x + 16, 392, width - 32);
         if (members.Count > limit) TextAt(g, $"另有 {members.Count - limit} 位成员", Theme.Tiny, Theme.TextMuted, x + 16, 336 + membersHeight - 26, width - 32);
-        if (_ctl.IsAdmin || channel?.CanManage == true) Button(g, "members", new(x + width - 136, 344, 124, 32), "管理在线成员");
+        if (_ctl.IsAdmin) Button(g, "members", new(x + width - 136, 344, 124, 32), "管理在线成员");
         float y = 204;
         TextAt(g, channel == null ? "" : $"收听：{(channel.CanListen ? "允许" : "禁止")}    发射：{(channel.CanTransmit ? "允许" : "禁止")}    {(channel.Access == "restricted" ? "受限频道" : "公共频道")}", Theme.Small, Theme.TextMuted, x + 16, y, width - 32);
         Button(g, "join", _layout.Join, _channelId != null && _joined.Contains(_channelId) ? "已加入收听" : "加入收听", _channelId == null || !_joined.Contains(_channelId));
@@ -187,7 +187,7 @@ public sealed partial class MainForm
         TextAt(g, $"右 {Distance(_snapshot.RightDist)}", Theme.Tiny, Theme.TextDim, cx + 4, 500, handWidth);
         Button(g, "input", new(x + 16, 534, width - 32, 30), "VR 输入配置");
 
-        if (_ctl.IsAdmin || DisplayChannels().Any(c => c.CanManage))
+        if (_ctl.IsAdmin)
         {
             Card(g, new(x, 586, width, 100), "管理");
             Button(g, "admin", new(x + 16, 644, width - 32, 30), "频道与成员管理");

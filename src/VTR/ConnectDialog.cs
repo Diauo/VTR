@@ -36,10 +36,7 @@ public sealed class ConnectDialog : SurfaceForm
         Controls.AddRange(new Control[] { _server, _callsign, _token, _user, _password, _connect, _cancel, _test, _auto, _remember });
         _test.Click += async (_, _) => await RunAsync(async () =>
         {
-            using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(6) };
-            var started = System.Diagnostics.Stopwatch.StartNew();
-            using var result = await http.GetAsync(Server + "/healthz");
-            result.EnsureSuccessStatusCode(); StatusText = $"服务器可达 · {started.ElapsedMilliseconds} ms；登录方式由服务器认证时校验";
+            await LoadServerInfoAsync();
         });
         for (int i = 0; i < _modes.Length; i++)
         {
@@ -48,7 +45,19 @@ public sealed class ConnectDialog : SurfaceForm
         }
         _connect.Click += async (_, _) => await AcceptAsync();
         _cancel.Click += (_, _) => { if (!_busy) { DialogResult = DialogResult.Cancel; Close(); } };
+        Shown += async (_, _) => await RunAsync(LoadServerInfoAsync);
+        _server.Leave += async (_, _) => await RunAsync(LoadServerInfoAsync);
         SelectMode(Math.Clamp(cfg.AuthMode, 0, 2)); LayoutSurface();
+    }
+    private bool[] _allowed = { true, true, true };
+    private async Task LoadServerInfoAsync()
+    {
+        using var ctl = new ControlClient { BaseUrl = Server };
+        var info = await ctl.ServerInfoAsync();
+        _allowed = new[] { info.AuthModes.Anon, info.AuthModes.Token, info.AuthModes.Account };
+        for (int i = 0; i < 3; i++) _modes[i].Enabled = _allowed[i];
+        if (!_allowed[AuthMode] && Array.FindIndex(_allowed, x => x) is var first && first >= 0) SelectMode(first);
+        StatusText = info.Name; Invalidate();
     }
     private void SelectMode(int mode)
     {
@@ -68,8 +77,10 @@ public sealed class ConnectDialog : SurfaceForm
     private async Task AcceptAsync()
     {
         if (_busy) return;
+        try { await LoadServerInfoAsync(); } catch (Exception ex) { StatusText = ex.Message; Invalidate(); return; }
         StatusText = "";
-        if (!Uri.TryCreate(Server, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")) StatusText = "请输入有效的 HTTP / HTTPS 服务端地址";
+        if (!_allowed[AuthMode]) StatusText = "服务器未开放该登录方式";
+        else if (!Uri.TryCreate(Server, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")) StatusText = "请输入有效的 HTTP / HTTPS 服务端地址";
         else if (Callsign.Length == 0) StatusText = "请输入呼号";
         else if (AuthMode == 1 && Secret.Length == 0) StatusText = "请输入令牌";
         else if (AuthMode == 2 && (User.Length == 0 || Password.Length == 0)) StatusText = "请输入账号和密码";
@@ -81,7 +92,7 @@ public sealed class ConnectDialog : SurfaceForm
         finally
         {
             _busy = false;
-            if (!IsDisposed) { foreach (Control c in Controls) c.Enabled = true; _connect.Text = "连接"; Invalidate(true); }
+            if (!IsDisposed) { foreach (Control c in Controls) c.Enabled = true; _connect.Text = "连接"; for (int i = 0; i < 3; i++) _modes[i].Enabled = _allowed[i]; Invalidate(true); }
         }
     }
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)

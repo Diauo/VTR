@@ -19,6 +19,7 @@ public sealed class MembersDialog : SurfaceForm
         _unmute.Click += async (_, _) => await ApplyAsync("解除当前频道禁言", m => ctl.MuteAsync(m.Identity, m.ChannelId, false));
         _remove.Click += async (_, _) => await ApplyAsync("从服务器所有频道移出（不封禁）", m => ctl.KickAsync(m.Identity, 0, "现场移出"));
         _ban.Click += async (_, _) => await ApplyAsync("封禁服务器 24 小时，并移出所有频道", m => ctl.KickAsync(m.Identity, 24, "现场封禁"));
+        foreach (var c in new Control[] { _mute, _unmute, _remove, _ban, _records }) c.Visible = ctl.IsAdmin;
         _records.Enabled = ctl.IsAdmin;
         _records.Click += async (_, _) => await RunAsync(async () =>
         {
@@ -30,7 +31,7 @@ public sealed class MembersDialog : SurfaceForm
     }
     private async Task RefreshAsync()
     {
-        _data = (await _ctl.MembersAsync()).Where(m => _ctl.IsAdmin || _ctl.Channels.Any(c => c.Id == m.ChannelId && c.CanManage)).ToList();
+        _data = (await _ctl.MembersAsync()).Where(m => _ctl.IsAdmin).ToList();
         _members.Items.Clear(); foreach (var m in _data) _members.Items.Add($"{m.Name}     ·     {m.ChannelName}     ·     在线");
         StatusText = $"{_data.Count} 条在线频道关系 · Ctrl / Shift 多选 · 权限由服务端再次校验";
     }
