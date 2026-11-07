@@ -1,6 +1,6 @@
 """VTR Control Service —— 控制面（身份 / 频道 / 绑定 / 短期媒体凭证 / 在线管理）。
 
-设计依据：docs/design/VTR-Design-v1.2.1.md（v1.2 的增量修订）
+设计依据：docs/design/VTR-Design-v1.3.1.md
 - 三种认证：匿名 / 固定 Token / 账号密码
 - 频道：voice / broadcast，绑定只能 voice → broadcast
 - LiveKit：一个频道一个 Room，签发短期 token；权限变更用 Server API 即时生效
@@ -15,7 +15,7 @@ v1.2.1 边界（指挥官 2026-11-07 最终拍板）：
 - 匿名只能进 public voice 频道，进入后可正常发言；不能进任何广播频道（403），因此也不能控制广播 BGM；
 - 绑定广播的接收由「所在频道绑定了它」推导，不再校验广播频道的 listen（D02）；
 - 匿名封禁按组合设备指纹（MAC + 主板/系统盘序列号）判定，两者都匹配才算同一设备（D24）；
-- BGM 播放控制继承频道权限：能进该广播频道（listen/manage）即可控制；
+- 播放控制见设计 §6：必须是当前主动广播成员。
 - **禁言按用户全局记**（subject = user_id 或 dev:<设备指纹>，不再带 channel_id）：
   被禁言者仍可加入/退出/切换频道，但签发的 token 一律 canPublish=false；
 - **广播频道是独占频道**：进入任一广播频道时清空该会话其它所有频道，只在该广播频道收发；

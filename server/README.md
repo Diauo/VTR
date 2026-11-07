@@ -4,7 +4,9 @@
 
 当前入口为 `server/vtr_control.py`（FastAPI、Pydantic、SQLite、uvicorn），媒体仍由 LiveKit 提供。用独立Python虚拟环境安装 `fastapi uvicorn`；此仓库未锁定Python依赖，部署时记录实际版本。本轮未安装或验证环境。
 
-在仓库根目录设置环境变量后启动（占位值需替换，服务端密钥不得给客户端）：
+生产 49060，隔离测试 49061，测试脚本默认打 49061；二者必须使用不同的 SQLite DB 与音频目录，完整双实例命令和环境变量清单见 [Runbook](../docs/RUNBOOK.md)。
+
+以下为隔离测试实例，在仓库根目录设置环境变量后启动（占位值需替换，服务端密钥不得给客户端）：
 
 ```bash
 export VTR_API_KEY='<LiveKit API key>'
@@ -12,6 +14,8 @@ export VTR_API_SECRET='<LiveKit API secret>'
 export VTR_LK_HTTP='http://127.0.0.1:7880'
 export VTR_LK_WS='wss://<media-host>'
 export VTR_DB='/absolute/writable/path/vtr-test.db'
+export VTR_AUDIO_DIR='/absolute/writable/path/vtr-test-audio'
+export VTR_ADMIN_PASSWORD='<isolated-test-admin-password>'
 export VTR_MEDIA_TTL='1800'
 export VTR_SESSION_TTL='43200'
 python3 -m uvicorn server.vtr_control:app --host 127.0.0.1 --port 49061

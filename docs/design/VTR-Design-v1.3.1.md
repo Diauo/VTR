@@ -54,6 +54,7 @@ OpenVR 与多 Room 的历史验证仅作技术证据；本轮没有重新进行�
 
 频道类型只有 `voice` 与 `broadcast`；BGM 是广播频道能力。
 新建 voice 默认 public；新建 broadcast 默认 restricted，服务端缺省和客户端/WebUI 初值一致。现有广播不静默改变访问策略，迁移后由管理员确认。管理员显式选择 public 广播时提示：“所有有资格主动进入的认证成员均可能发言并操作共用播放列表；匿名仍不可主动进入。”不新增导播权限位。
+截至 v1.3.1 冻结时，服务端默认值与 WebUI 初值仍为 public，属待改代码（STATUS P2），本节为规范要求。
 普通频道可绑定多个广播源；同源 Room 去重，未绑定的广播不得凭本地配置获取 Token。
 普通模式为多频道同时收听、唯一发射频道；没有加入频道时返回空配方。
 广播频道允许多名认证成员同时进入、发言、协同控制播放，不设单人主持席位。
@@ -62,7 +63,7 @@ OpenVR 与多 Room 的历史验证仅作技术证据；本轮没有重新进行�
 
 | 手势 | 服务调用 | 结果 |
 |---|---|---|
-| 双击普通频道 | select-channel | 加入并选为唯一发射目标；其它普通频道保留只收 |
+| 双击普通频道 | select-channel | 原子执行“加入 + 设为主频道”；无 transmit 则拒绝且不改变任何成员关系；成功后其它普通频道保留只收 |
 | 右键普通频道：加入收听 | join-channel | 不改变发射目标 |
 | 右键已加入：退出收听 | leave-channel | 移除关系；退出发射频道则清空发射目标 |
 | 双击广播 | select-channel | 独占，只保留该广播成员关系 |
@@ -73,7 +74,7 @@ OpenVR 与多 Room 的历史验证仅作技术证据；本轮没有重新进行�
 当前操作入口见 `server/vtr_control.py:765`、`server/vtr_control.py:788`、`server/vtr_control.py:809`。
 主动退出广播不恢复旧集合，需手动重新加入；失败回滚则恢复此次操作前的有效状态，两者语义不同。
 切换应先校验认证、目标存在、进入及发射资格，再提交成员关系；无 transmit 时不得实际发布。
-只有 listen 的普通频道允许右键加入收听；双击拒绝并提示“无发射权限”，保留原监听与发射目标，不偷偷授权。广播主动成员可控 BGM 不等于可发声，语音仍受 transmit 与全局禁言约束。
+只有 listen 的普通频道允许右键加入收听；双击必须是“加入 + 设为主频道”的原子动作；若无 transmit 权限，则不改变任何成员关系与发射目标，提示“无发射权限”，不静默降级为加入。广播主动成员可控 BGM 不等于可发声，语音仍受 transmit 与全局禁言约束。
 切换过程先停发，松开重按才可向新目标发声。
 提交失败恢复数据库；外部 LiveKit 操作失败须补偿并核对连接状态。媒体连接失败应可见并恢复或明确降级，不能静默清空原收听集合。
 当前校验先于清理，但清理中的外部移除结果未检查，媒体连接也晚于服务端提交（`server/vtr_control.py:775`、`server/vtr_control.py:490`、`src/VTR/Services/RoomVoice.cs:105`）；完整补偿待实现。
@@ -138,10 +139,10 @@ HTTP 配方轮询目标为正常网络 ≤3 秒校正；不能把定时器周期
 当前上传限 40 MB 并计算 SHA-256（`server/vtr_control.py:893`、`server/vtr_control.py:902`）；客户端下载仅按大小命中缓存，完整哈希验证待补（`src/VTR/Services/BgmService.cs:143`、`src/VTR/Services/BgmService.cs:148`）。
 
 每广播频道有一个权威播放状态，同一时刻只播一路；多个广播可独立本地混音。
-服务端每频道串行提交，后提交命令生效，持久化单调 `revision`；停止也必须保存新修订，不能丢失停止事件的顺序信息。
+服务端每频道串行提交，后提交命令生效，持久化单调 `revision`；停止也必须保存新修订，不能丢失停止事件的顺序信息。revision 每频道从 0 起，服务重启后保持单调不减（从库中最大值继续）。
 仅真正状态变化增加 revision；回执、HTTP 查询与数据包返回同一已提交快照，禁止分别重新取 startedAt。
 字段约定：`channelId/revision/status/assetId/startedAt/offsetMs/loop/by/serverTime`。
-时间 `startedAt/serverTime` 为 Unix 秒（可带小数），`offsetMs` 为非负毫秒；status 为 playing/paused/stopped。每曲服务端保存有效 durationMs，拒绝越界偏移。playing 进度为 offsetMs + max(0, serverNow-startedAt)×1000；非循环截到时长，循环取时长模。paused 仅使用 offsetMs，startedAt=null，冻结 assetId 与进度；stopped 为 assetId=null、offsetMs=0、startedAt=null。loop 为布尔值；by 为提交者用户标识（系统结束记 system）。serverTime 是快照提交时刻；HTTP 另返回响应时刻用于时差校准，不改快照 revision/serverTime。
+时间 `startedAt/serverTime` 为 Unix 秒（可带小数），`offsetMs` 为非负毫秒；status 为 playing/paused/stopped。每曲服务端保存有效 durationMs，拒绝越界偏移；durationMs 的取得方式待定（上传时解析或客户端给出）。playing 进度为 offsetMs + max(0, serverNow-startedAt)×1000；非循环截到时长，循环取时长模。paused 仅使用 offsetMs，startedAt=null，冻结 assetId 与进度；stopped 为 assetId=null、offsetMs=0、startedAt=null。loop 为布尔值；by 为提交者用户标识（系统结束记 system）。serverTime 是快照提交时刻；HTTP 响应顶层字段 `serverTime` 为响应时刻，用于时差校准；嵌套 `playback` 对象保存上述已提交快照（含提交时刻 `playback.serverTime`），不改快照 revision/serverTime。
 
 | 命令/事件 | 原子提交的新快照 |
 |---|---|
