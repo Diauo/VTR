@@ -1649,12 +1649,15 @@ def main():
             parser.exit(1, "An administrator already exists.\n")
         user = c.execute("SELECT * FROM users WHERE name=?", (args.username,)).fetchone()
         uid = user["id"] if user else new_id()
+        password = ""
         if not user:
-            password = os.environ.get(args.password_env, "") if args.password_env else getpass.getpass("Password: ")
-            if not password:
-                parser.exit(1, "A non-empty password is required.\n")
+            if not args.token:
+                password = os.environ.get(args.password_env, "") if args.password_env else getpass.getpass("Password: ")
+                if not password:
+                    parser.exit(1, "A non-empty password is required.\n")
             c.execute("INSERT INTO users(id,name,created_at,is_admin) VALUES(?,?,?,1)", (uid, args.username, now()))
-            c.execute("INSERT INTO credentials VALUES(?,?,?,?)", (uid, "password", hash_password(password), now()))
+            if not args.token:
+                c.execute("INSERT INTO credentials VALUES(?,?,?,?)", (uid, "password", hash_password(password), now()))
         else:
             c.execute("UPDATE users SET is_admin=1 WHERE id=?", (uid,))
         if args.token:
