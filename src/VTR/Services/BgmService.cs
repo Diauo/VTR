@@ -81,6 +81,13 @@ public sealed class BgmService : IDisposable
     {
         if (_reader != null) _reader.Volume += ((DuckingEnabled && _ducked ? DuckGain : 1f) * Volume - _reader.Volume) * .18f;
     }
+    private bool _localPlaybackEnabled = true;
+    // Asset browsing outside a received broadcast must not start local playback.
+    public void SetLocalPlaybackEnabled(bool enabled)
+    {
+        _localPlaybackEnabled = enabled;
+        if (!enabled) StopInternal();
+    }
     public bool Playing => _out is not null && _out.PlaybackState == PlaybackState.Playing;
 
     /// <summary>仅用于界面预览：直接设定播放状态，不发网络请求。</summary>
@@ -136,7 +143,7 @@ public sealed class BgmService : IDisposable
     /// <summary>按服务器播放状态对齐本地播放（换曲/停止/追帧）。</summary>
     public async Task SyncPlaybackAsync(CancellationToken ct = default)
     {
-        if (_disposed) return;
+        if (_disposed || !_localPlaybackEnabled) return;
         if (!await _sync.WaitAsync(0, ct)) return;
         try
         {
@@ -156,7 +163,7 @@ public sealed class BgmService : IDisposable
                 {
                     var path = await EnsureCachedAsync(asset, ct);
                     if (path is null) return;
-                    if (_disposed || !ReferenceEquals(pb, Playback)) return;
+                    if (_disposed || !_localPlaybackEnabled || !ReferenceEquals(pb, Playback)) return;
                     StopInternal();
                     _reader = new AudioFileReader(path) { Volume = (DuckingEnabled && _ducked ? DuckGain : 1f) * Volume };
                     _out = new WaveOutEvent { DesiredLatency = 200, DeviceNumber = OutputDeviceNumber };
@@ -241,6 +248,9 @@ public sealed class BgmService : IDisposable
     }
 
     /// <summary>Only active playback and new-playback downloads are protected.</summary>
+    // Explicit UI cleanup preserves the shared cache's active playback/download protections.
+    public static void ClearUnusedCache() => BgmCache.Trim(CacheDir, 0);
+
     public void TrimCache()
     {
         try

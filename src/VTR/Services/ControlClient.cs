@@ -47,14 +47,19 @@ public sealed class ControlClient : IDisposable
     public int CacheLimitMb { get; private set; } = 200;
     public List<ChannelInfo> Channels { get; private set; } = new();
 
-    public sealed class ApiException(string message) : Exception(message);
+    public sealed class ApiException : Exception
+    {
+        public int? StatusCode { get; }
+        public ApiException(string message) : base(message) { }
+        public ApiException(string message, int statusCode) : base(message) => StatusCode = statusCode;
+    }
 
     private async Task<T> PostAsync<T>(string path, object body, CancellationToken ct = default)
     {
         using var res = await _http.PostAsJsonAsync(BaseUrl + path, body, J, ct);
         var text = await res.Content.ReadAsStringAsync(ct);
         if (!res.IsSuccessStatusCode)
-            throw new ApiException(path.StartsWith("/api/admin/") && (int)res.StatusCode is 401 or 403 ? "需要服务器管理员" : ExtractError(text) ?? $"HTTP {(int)res.StatusCode}");
+            throw new ApiException(path.StartsWith("/api/admin/") && (int)res.StatusCode is 401 or 403 ? "需要服务器管理员" : ExtractError(text) ?? $"HTTP {(int)res.StatusCode}", (int)res.StatusCode);
         return JsonSerializer.Deserialize<T>(text, J) ?? throw new ApiException("空响应");
     }
 
@@ -130,7 +135,7 @@ public sealed class ControlClient : IDisposable
     public async Task<SessionState> SessionChannelsAsync()
     {
         using var res = await _http.GetAsync($"{BaseUrl}/api/session/channels?sid={Uri.EscapeDataString(Sid ?? "")}");
-        if (!res.IsSuccessStatusCode) throw new ApiException("会话已失效，请重新连接");
+        if (!res.IsSuccessStatusCode) throw new ApiException("会话已失效，请重新连接", (int)res.StatusCode);
         return await res.Content.ReadFromJsonAsync<SessionState>(J) ?? new(null, new());
     }
     public bool IsAdmin { get; private set; }
@@ -160,7 +165,7 @@ public sealed class ControlClient : IDisposable
         if (Sid is null) return Channels;
         using var res = await _http.GetAsync($"{BaseUrl}/api/channels?sid={Uri.EscapeDataString(Sid)}", ct);
         var text = await res.Content.ReadAsStringAsync(ct);
-        if (!res.IsSuccessStatusCode) throw new ApiException(ExtractError(text) ?? "刷新频道失败");
+        if (!res.IsSuccessStatusCode) throw new ApiException(ExtractError(text) ?? "刷新频道失败", (int)res.StatusCode);
         var d = JsonSerializer.Deserialize<ChannelsDto>(text, J);
         Channels = Map(d?.Channels ?? new());
         return Channels;

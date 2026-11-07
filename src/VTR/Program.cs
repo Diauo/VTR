@@ -2,7 +2,6 @@ using VTR.Services;
 using VTR.UI;
 
 namespace VTR;
-
 internal static class Program
 {
     [STAThread]
@@ -12,115 +11,52 @@ internal static class Program
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
         Application.ThreadException += (_, e) => Log.Crash(e.Exception);
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Crash(e.ExceptionObject as Exception);
-
-        // --selftest <apiBase> <呼号>：不开窗口，跑一遍"认证 → 配方 → 多 Room 连接"
         if (args.Length >= 2 && args[0] == "--selftest")
         {
             Environment.ExitCode = SelfTest.RunAsync(args[1], args.Length > 2 ? args[2] : "自检").GetAwaiter().GetResult();
             return;
         }
-
-        // One renderer for the live console and diagnostic fixtures. Failures are visible to CI.
         if (args.Length > 0 && args[0] == "--render")
         {
             try
             {
-                if (args.Length < 4) throw new ArgumentException("Usage: --render <png> <WxH> <scale> [demo|demo-vr|dialog|input|channels|connect|playlist]");
-                var wh = args[2].Split('x');
-                if (wh.Length != 2) throw new ArgumentException("Canvas must be WxH");
-                int width = int.Parse(wh[0]), height = int.Parse(wh[1]);
-                float scale = float.Parse(args[3], System.Globalization.CultureInfo.InvariantCulture);
-                if (width <= 0 || height <= 0 || width > 8192 || height > 8192 || !float.IsFinite(scale) || scale < .5f || scale > 4)
-                    throw new ArgumentException("Invalid canvas or scale");
-                Theme.OverrideScale(scale); MainForm.RenderOnly = true;
-                string fixture = args.Length > 4 ? args[4] : "";
-                using var form = new MainForm();
-                using var audio = new AudioService();
-                using var vr = new VrInputService();
-                using var bgm = new BgmService();
-                var cfg = VTR.Config.AppConfig.Load();
-                if (fixture == "playlist")
+                if (args.Length < 4) throw new ArgumentException("Usage: --render <png> <WxH> <scale> [demo|api] [--screen login|lobby|broadcast|vr|members|bgm|settings|admin]");
+                var wh=args[2].Split('x');
+                if(wh.Length!=2) throw new ArgumentException("Canvas must be WxH");
+                int width=int.Parse(wh[0]),height=int.Parse(wh[1]);
+                float scale=float.Parse(args[3],System.Globalization.CultureInfo.InvariantCulture);
+                if(width<1||height<1||width>8192||height>8192||!float.IsFinite(scale)||scale<.5f||scale>4||width/scale<960||height/scale<760)
+                    throw new ArgumentException("Canvas must provide at least 960×760 logical units; scale .5–4");
+                int screenIndex=Array.IndexOf(args,"--screen");
+                if(screenIndex>=0&&(screenIndex+1>=args.Length||!new[]{"login","lobby","broadcast","vr","members","bgm","settings","admin"}.Contains(args[screenIndex+1]))) throw new ArgumentException("Invalid --screen");
+                string fixture=screenIndex>=0?"demo:"+args[screenIndex+1]:args.Length>4?args[4]:"demo";
+                ViewState state;
+                RadioSession? session=null;
+                try
                 {
-                    bgm.ChannelId = "preview";
-                    bgm.Assets.AddRange(Enumerable.Range(1, 10).Select(i => new BgmAsset("preview" + i, $"广播音频 {i:00}.mp3", "preview" + i, 5500000)));
-                    bgm.PlaybackOverride(new BgmPlayback("preview1", DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 134, 0, false, "导演"));
-                }
-                Form? dialog = fixture switch
-                {
-                    "dialog" => new SettingsDialog(cfg, audio, new PttController(), vr, bgm),
-                    "connect" => new ConnectDialog(cfg),
-                    "input" => new InputDialog(cfg, () => new(true, .18f, .24f, true, false, false, true, 1, 0, "预览")),
-                    "channels" => new ChannelEditorDialog(new ControlClient()),
-                    "playlist" => new BgmForm(bgm, new() { ("preview", "全体广播") }),
-                    _ => null
-                };
-                using (dialog)
-                {
-                    if (dialog != null)
+                    if(fixture=="api")
                     {
-                        using var bitmap = new Bitmap(dialog.Width, dialog.Height);
-                        dialog.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
-                        bitmap.Save(args[1], System.Drawing.Imaging.ImageFormat.Png);
+                        session=new RadioSession();
+                        session.ConnectAsync().GetAwaiter().GetResult();
+                        state=session.View;
                     }
                     else
                     {
-                        if (fixture.StartsWith("demo")) form.DemoPopulate(fixture);
-                        else if (fixture.Length > 0) throw new ArgumentException("Unknown render fixture: " + fixture);
-                        using var bitmap = new Bitmap(width, height);
-                        using (var g = Graphics.FromImage(bitmap)) form.PaintCore(g, bitmap.Size);
-                        bitmap.Save(args[1], System.Drawing.Imaging.ImageFormat.Png);
+                        string page=fixture=="demo"?"lobby":fixture.StartsWith("demo:")?fixture[5..]:throw new ArgumentException("Unknown fixture: "+fixture);
+                        if(!new[]{"overview","login","lobby","broadcast","vr","members","bgm","settings","admin","manage"}.Contains(page)) throw new ArgumentException("Unknown page: "+page);
+                        state=ViewState.Fixture(page);
                     }
+                    using var bitmap=new Bitmap(width,height);
+                    using(var graphics=Graphics.FromImage(bitmap)) using(var canvas=new GdiCanvas(graphics)) using(var scene=new Scene(canvas,bitmap.Size,scale)) ConsoleScene.Draw(scene,state);
+                    Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(args[1]))!);
+                    bitmap.Save(args[1],System.Drawing.Imaging.ImageFormat.Png);
+                    Console.WriteLine($"RENDER_OK {args[1]} {width}x{height} scale={scale} fixture={fixture}");
                 }
-                Console.WriteLine($"RENDER_OK {args[1]} {width}x{height} S={scale:0.00} fixture={fixture}");
+                finally { session?.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
             }
-            catch (Exception ex) { Console.Error.WriteLine("RENDER_FAIL " + ex); Environment.ExitCode = 1; }
+            catch(Exception ex) { Console.Error.WriteLine("RENDER_FAIL "+ex.Message); Environment.ExitCode=1; }
             return;
         }
-
-        // --shot <png>：截一张主窗口图（用于远程核对 UI）
-        if (args.Length >= 2 && args[0] == "--shot")
-        {
-            // 可选：--shot <png> <api> [scale] [workWxH]  用于模拟 125%/150% 缩放
-            if (args.Length >= 4 && float.TryParse(args[3], out var sc) && sc > 0.1f && sc < 4f)
-            {
-                Theme.OverrideScale(sc);
-                if (args.Length >= 5)
-                {
-                    var wh = args[4].Split('x');
-                    if (wh.Length == 2 && int.TryParse(wh[0], out var ww) && int.TryParse(wh[1], out var hh))
-                        MainForm.SimulatedWorkArea = new Size(ww, hh);
-                }
-            }
-            var f = new MainForm { TopMost = true, StartPosition = FormStartPosition.Manual };
-            f.Location = new Point(20, 20);
-            if (args.Length >= 3) _ = f.AutoConnectAsync(args[2]);
-            var t = new System.Windows.Forms.Timer { Interval = args.Length >= 3 ? 4500 : 1500 };
-            t.Tick += (_, _) =>
-            {
-                t.Stop();
-                try
-                {
-                    f.Activate();
-                    Application.DoEvents();
-                    System.Threading.Thread.Sleep(180);
-                    var r = f.Bounds;
-                    using var bmp = new Bitmap(f.Width, f.Height);
-                    f.DrawToBitmap(bmp, new Rectangle(0, 0, f.Width, f.Height));
-                    bmp.Save(args[1], System.Drawing.Imaging.ImageFormat.Png);
-                    var wa = Screen.PrimaryScreen!.WorkingArea;
-                    Console.WriteLine($"SHOT_OK {args[1]} dpi={f.DeviceDpi} S={Theme.S:0.00} " +
-                                      $"client={f.ClientSize.Width}x{f.ClientSize.Height} bounds={r.Width}x{r.Height} " +
-                                      $"work={wa.Width}x{wa.Height} font={Theme.Body.Height}");
-                }
-                catch (Exception ex) { Console.WriteLine("SHOT_FAIL " + ex.Message); }
-                f.Close();
-                Application.Exit();
-            };
-            f.Shown += (_, _) => t.Start();
-            Application.Run(f);
-            return;
-        }
-
         Application.Run(new MainForm());
     }
 }
