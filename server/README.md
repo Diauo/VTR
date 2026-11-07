@@ -58,3 +58,16 @@ BGM 上传测试改为管理员凭证，频道 manage 不再授权素材管理�
 本批当前验证：.NET 10 客户端构建通过（既有 OpenVR nullable 警告），Python 语法检查通过。
 49061 的六套集成测试均因当前执行沙箱禁止 socket 而无法连接，待验证；
 沙箱也禁止写入 /var/lib/vtr/vtr-test.db。未重启或访问生产实例，尚未提交。
+
+Batch 2 服务端处罚：每次签发媒体凭证重查会话、认证方式、用户状态、凭据、封禁、
+成员关系、收听/发射权限及广播绑定。会话到期边界为 `last_seen + SESSION_TTL <= now`，
+有效请求续期；禁言仍可收听与切台，解除只恢复发布权限，不发送开麦/PTT 指令。
+禁言与踢出覆盖同一用户全部会话；匿名按完整设备指纹覆盖。
+匿名必须同时上报有效 device（MAC）和 hwid 才能绑定设备；缺任一分量时
+`deviceBound=false`、`banScope=session`，响应带 deviceBindingWarning，
+处罚无法阻止新匿名会话重新登录。设备指纹来自客户端上报，不表示硬件认证。
+
+运行 `python3 server/test_penalty.py` 可在临时 SQLite 上执行服务端验收，LiveKit 调用被模拟。
+当前 8 项通过；六套既有集成测试均尝试访问 49061，但被沙箱禁止 socket 创建
+（Operation not permitted），未能验证回归及真实 LiveKit 踢出/发布撤权。
+客户端音轨重建与 PTT OFF 验收留第三批。本批未提交，未访问生产。

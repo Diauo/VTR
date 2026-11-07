@@ -31,7 +31,6 @@ import os
 import re
 import secrets
 import sqlite3
-import subprocess
 import time
 import urllib.error
 import urllib.request
@@ -334,28 +333,15 @@ def norm_hwid(raw: str | None) -> str | None:
     return s
 
 
-def _arp_mac(ip: str | None) -> str | None:
-    """同网段时从邻居表取客户端 MAC（不依赖客户端上报）。"""
-    if not ip or ip.startswith("127.") or ip in ("::1", ""):
-        return None
-    try:
-        out = subprocess.run(["ip", "neigh", "show", ip], capture_output=True,
-                             text=True, timeout=1).stdout
-    except Exception:
-        return None
-    m = re.search(r"lladdr\s+([0-9a-fA-F:]{17})", out)
-    return m.group(1) if m else None
-
-
 def device_fingerprint(raw_mac: str | None, raw_hwid: str | None,
                        ip: str | None = None) -> str | None:
     """组合设备指纹 = SHA-256(MAC + 主板/系统盘序列号) 前 40 位；不落明文。
 
     v1.2/D24 修正：MAC 单独不可靠（Wi-Fi 随机 MAC、换网卡即变），必须 MAC 与
     硬件序列号**两者都匹配**才视为同一设备；任一不同 → 指纹不同 → 按新设备放行。
-    两个分量缺一（客户端未上报且邻居表也查不到）则返回 None，退化为会话级封禁。
+    客户端上报的两个分量缺一则返回 None，退化为会话级封禁。
     """
-    mac = norm_mac(raw_mac) or norm_mac(_arp_mac(ip))
+    mac = norm_mac(raw_mac)
     hwid = norm_hwid(raw_hwid)
     if not mac or not hwid:
         return None
@@ -439,17 +425,76 @@ def visible_channels(c: sqlite3.Connection, user_id: str | None) -> list[dict]:
     return out
 
 
+def subject_sessions(c: sqlite3.Connection, target: sqlite3.Row) -> list[sqlite3.Row]:
+    if target["user_id"]:
+        return c.execute("SELECT * FROM sessions WHERE user_id=?", (target["user_id"],)).fetchall()
+    if target["device_fp"]:
+        return c.execute("SELECT * FROM sessions WHERE user_id IS NULL AND device_fp=?",
+                         (target["device_fp"],)).fetchall()
+    return [target]
+
+
+def invalidate_sessions(c: sqlite3.Connection, rows) -> None:
+    for row in rows:
+        # Include derived binding rooms, which are not session_channels members.
+        for ch in c.execute("SELECT id FROM channels").fetchall():
+            lk_remove(ch["id"], row["identity"])
+        for table in ("session_channels", "session_mutes", "sessions"):
+            c.execute(f"DELETE FROM {table} WHERE sid=?", (row["sid"],))
+    # Invalidations must survive the HTTP 401 raised by the caller.
+    c.commit()
+
+
 def get_session(c: sqlite3.Connection, sid: str) -> sqlite3.Row:
     s = c.execute("SELECT * FROM sessions WHERE sid=?", (sid,)).fetchone()
     if not s:
         raise HTTPException(401, "会话不存在或已失效")
-    if now() - s["last_seen"] > SESSION_TTL:
-        c.execute("DELETE FROM session_channels WHERE sid=?", (sid,))
-        c.execute("DELETE FROM session_mutes WHERE sid=?", (sid,))
-        c.execute("DELETE FROM sessions WHERE sid=?", (sid,))
+    if s["last_seen"] + SESSION_TTL <= now():
+        invalidate_sessions(c, [s])
         raise HTTPException(401, "会话已过期")
+    mode = s["auth_mode"]
+    if mode not in ("anon", "token", "account") or not server_info_data(c)["authModes"].get(mode, False):
+        rows = c.execute("SELECT * FROM sessions WHERE auth_mode IS ?", (mode,)).fetchall()
+        invalidate_sessions(c, rows)
+        raise HTTPException(401, "认证方式已关闭")
+    if s["user_id"]:
+        user = c.execute("SELECT * FROM users WHERE id=? AND status='active'", (s["user_id"],)).fetchone()
+        cred = c.execute("SELECT secret FROM credentials WHERE user_id=? AND kind=?",
+                         (s["user_id"], "token" if mode == "token" else "password")).fetchone()
+        if not user:
+            invalidate_sessions(c, subject_sessions(c, s))
+            raise HTTPException(401, "用户已禁用")
+        if not cred or cred["secret"] != s["credential_secret"]:
+            rows = c.execute("SELECT * FROM sessions WHERE user_id=? AND auth_mode=?",
+                             (s["user_id"], mode)).fetchall()
+            invalidate_sessions(c, rows)
+            raise HTTPException(401, "凭据已撤销")
+    if c.execute("SELECT 1 FROM bans WHERE subject IN (?,?) AND until>?",
+                 (mute_subject(s), s["identity"], now())).fetchone():
+        invalidate_sessions(c, subject_sessions(c, s))
+        raise HTTPException(401, "主体已封禁")
     c.execute("UPDATE sessions SET last_seen=? WHERE sid=?", (now(), sid))
-    return s
+    return reload_session(c, sid)
+
+
+def checked_media_token(c, sid, cid, publish=False, source=None):
+    """Recheck current authority immediately before every client token signature."""
+    s = get_session(c, sid)
+    member_id = source or cid
+    if not is_member(c, sid, member_id):
+        raise HTTPException(403, "频道成员关系已解除")
+    ch = require_listenable(c, s, member_id)
+    if not permissions_for(c, s["user_id"], ch)["listen"]:
+        raise HTTPException(403, "收听权限已撤销")
+    if source:
+        bound = c.execute("SELECT * FROM channels WHERE id=? AND kind='broadcast'", (cid,)).fetchone()
+        if ch["kind"] != "voice" or cid not in json.loads(ch["bindings"] or "[]") or not bound:
+            raise HTTPException(403, "广播绑定已解除")
+        publish = False
+    else:
+        publish = bool(publish and s["tx_channel_id"] == cid
+                       and permissions_for(c, s["user_id"], ch)["transmit"] and not is_muted(c, s))
+    return media_token(cid, s["identity"], s["callsign"], publish)
 
 
 # ---------------------------------------------------------------- 多频道成员关系
@@ -546,6 +591,7 @@ def build_recipe(c: sqlite3.Connection, s: sqlite3.Row) -> dict:
     广播频道自己的 listen 只用于「以成员身份主动进入」（require_listenable）。
     未加入任何频道时返回空配方，不报错。
     """
+    s = get_session(c, s["sid"])
     rows = session_channels(c, s["sid"])
     tx_id = s["tx_channel_id"]
     muted = is_muted(c, s)
@@ -556,7 +602,7 @@ def build_recipe(c: sqlite3.Connection, s: sqlite3.Row) -> dict:
         allowed = bool(permissions_for(c, s["user_id"], bc)["transmit"]) and not muted
         talk = {"channelId": bc["id"], "name": bc["name"], "kind": bc["kind"],
                 "talkAllowed": allowed, "muted": muted,
-                "token": media_token(bc["id"], s["identity"], s["callsign"], allowed)}
+                "token": checked_media_token(c, s["sid"], bc["id"], allowed)}
         return {"version": int(now() * 1000), "txChannelId": bc["id"],
                 "talk": talk, "listen": [], "bindings": [], "channels": [bc["id"]],
                 "exclusive": True, "muted": muted}
@@ -575,7 +621,7 @@ def build_recipe(c: sqlite3.Connection, s: sqlite3.Row) -> dict:
             bound_ids.add(bid)
             bindings.append({"channelId": bc["id"], "name": bc["name"],
                              "priority": bc["priority"],
-                             "token": media_token(bc["id"], s["identity"], s["callsign"], False)})
+                             "token": checked_media_token(c, s["sid"], bc["id"], source=ch["id"])})
 
     talk, listen = None, []
     for ch in rows:
@@ -583,13 +629,13 @@ def build_recipe(c: sqlite3.Connection, s: sqlite3.Row) -> dict:
             allowed = bool(permissions_for(c, s["user_id"], ch)["transmit"]) and not muted
             talk = {"channelId": ch["id"], "name": ch["name"], "kind": ch["kind"],
                     "talkAllowed": allowed, "muted": muted,
-                    "token": media_token(ch["id"], s["identity"], s["callsign"], allowed)}
+                    "token": checked_media_token(c, s["sid"], ch["id"], allowed)}
         elif ch["id"] in bound_ids:
             continue          # 已作为绑定广播下发，避免重复订阅
         else:
             listen.append({"channelId": ch["id"], "name": ch["name"], "kind": ch["kind"],
                            "priority": ch["priority"], "talkAllowed": False, "muted": muted,
-                           "token": media_token(ch["id"], s["identity"], s["callsign"], False)})
+                           "token": checked_media_token(c, s["sid"], ch["id"])})
 
     return {"version": int(now() * 1000), "txChannelId": tx_id,
             "talk": talk, "listen": listen, "bindings": bindings,
@@ -621,7 +667,7 @@ class JoinIn(BaseModel):
     token: str | None = None
     username: str | None = None
     password: str | None = None
-    device: str | None = None      # 客户端上报的 MAC（可选）；缺省时服务端查邻居表
+    device: str | None = None      # 客户端上报的 MAC（可选）；缺省时不能绑定设备
     hwid: str | None = None        # 主板或系统盘序列号（可选）；与 MAC 组成双指纹
 
 
@@ -779,6 +825,8 @@ def join(body: JoinIn, request: Request):
                 "user": None if not user_id else {"id": user_id, "name": name, "isAdmin": bool(user["is_admin"])},
                 "authModes": info["authModes"], "serverName": info["name"],
                 "deviceBound": bool(device_fp),
+                "banScope": "user" if user_id else "device" if device_fp else "session",
+                "deviceBindingWarning": None if user_id or device_fp else "设备指纹不完整，封禁仅限当前会话，无法阻止重新登录",
                 "muted": is_muted(c, row),
                 "channels": chans,
                 "server": {"ws": LIVEKIT_WS,
@@ -1075,16 +1123,10 @@ def admin_kick(body: KickIn, request: Request):
                            (body.target, body.target)).fetchone()
         if not target:
             raise HTTPException(404, "目标不在线")
-        for ch in c.execute("SELECT id FROM channels").fetchall():
-            lk_remove(ch["id"], target["identity"])
-        subject = (target["user_id"]
-                   or ("dev:" + target["device_fp"] if target["device_fp"] else target["identity"]))
+        subject = mute_subject(target)
         c.execute("INSERT OR REPLACE INTO bans(subject,until,reason,by,at) VALUES(?,?,?,?,?)",
                   (subject, now() + body.hours * 3600, body.reason, admin["callsign"], now()))
-        # 踢出要断掉该会话在所有频道的成员关系，避免残留占位
-        c.execute("DELETE FROM session_channels WHERE sid=?", (target["sid"],))
-        c.execute("DELETE FROM session_mutes WHERE sid=?", (target["sid"],))
-        c.execute("DELETE FROM sessions WHERE sid=?", (target["sid"],))
+        invalidate_sessions(c, subject_sessions(c, target))
         return {"ok": True, "identity": target["identity"], "subject": subject,
                 "ban_hours": body.hours}
 
@@ -1116,15 +1158,15 @@ def admin_mute(body: MuteIn, request: Request):
         else:
             c.execute("DELETE FROM person_mutes WHERE subject=?", (subject,))
 
-        # 立即作用于该会话已连接的所有 Room：禁言全部收回发布权；
-        # 解除时只恢复主频道（且需有 transmit），其它频道保持只收。
-        tx_id = reload_session(c, target["sid"])["tx_channel_id"]
+        tx_id = target["tx_channel_id"]
         rooms = session_channels(c, target["sid"])
         ok = True
-        for m in rooms:
-            allow = (not body.muted) and m["id"] == tx_id and bool(
-                permissions_for(c, target["user_id"], m)["transmit"])
-            ok = lk_set_can_publish(m["id"], target["identity"], allow) and ok
+        for affected in subject_sessions(c, target):
+            for m in session_channels(c, affected["sid"]):
+                # Unmute grants authority only; never request track publication or PTT.
+                allow = (not body.muted and m["id"] == affected["tx_channel_id"]
+                         and bool(permissions_for(c, affected["user_id"], m)["transmit"]))
+                ok = lk_set_can_publish(m["id"], affected["identity"], allow) and ok
         return {"ok": ok, "muted": body.muted, "subject": subject, "scope": "user",
                 "txChannelId": tx_id, "channels": [m["id"] for m in rooms]}
 
