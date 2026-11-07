@@ -71,7 +71,8 @@ st, v2 = validate(rc["bindings"][0]["token"])
 check("广播 token 被 LiveKit 接受", st == 200, (st, v2))
 
 # 4. 管理：登录 + 建频道
-st, adm = call("/api/admin/login", {"password": os.environ.get("VTR_ADMIN_PASSWORD", "changeme-")})
+# 测试实例固定口令；脚本内兜底，接手者不必先 export VTR_ADMIN_PASSWORD
+st, adm = call("/api/admin/login", {"password": os.environ.get("VTR_ADMIN_PASSWORD", "test-admin-99")})
 check("管理员登录", st == 200 and adm.get("admin"), (st, adm))
 ah = {"x-vtr-admin": adm.get("admin", "")}
 

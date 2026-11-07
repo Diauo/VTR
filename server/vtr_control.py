@@ -1,22 +1,25 @@
 """VTR Control Service —— 控制面（身份 / 频道 / 绑定 / 短期媒体凭证 / 在线管理）。
 
-设计依据：docs/design/VTR-Design-v1.2.md
+设计依据：docs/design/VTR-Design-v1.2.1.md（v1.2 的增量修订）
 - 三种认证：匿名 / 固定 Token / 账号密码
 - 频道：voice / broadcast，绑定只能 voice → broadcast
 - LiveKit：一个频道一个 Room，签发短期 token；权限变更用 Server API 即时生效
 
 多频道模型（2026-11）：
 - 一个会话可以同时加入多个频道「收听」，成员关系存在 session_channels；
-- 发射频道是唯一的，存在 sessions.tx_channel_id（可为空）；
+- 主频道（发射频道）全局唯一，存在 sessions.tx_channel_id（可为空）；
 - sessions.channel_id 仅作为旧字段镜像发射频道，新代码不要读它做判断；
-- 旧接口 /api/session/select-channel 语义 = 加入并设为发射频道。
+- 旧接口 /api/session/select-channel 语义 = 加入并设为主频道（收发）。
 
-v1.2 边界（指挥官 2026-11-07 拍板，含同日修正）：
+v1.2.1 边界（指挥官 2026-11-07 最终拍板）：
 - 匿名只能进 public voice 频道，进入后可正常发言；不能进任何广播频道（403），因此也不能控制广播 BGM；
 - 绑定广播的接收由「所在频道绑定了它」推导，不再校验广播频道的 listen（D02）；
 - 匿名封禁按组合设备指纹（MAC + 主板/系统盘序列号）判定，两者都匹配才算同一设备（D24）；
 - BGM 播放控制继承频道权限：能进该广播频道（listen/manage）即可控制；
-- 禁言按 (user_id 或匿名设备指纹, channel_id) 记，跟人不跟会话。
+- **禁言按用户全局记**（subject = user_id 或 dev:<设备指纹>，不再带 channel_id）：
+  被禁言者仍可加入/退出/切换频道，但签发的 token 一律 canPublish=false；
+- **广播频道是独占频道**：进入任一广播频道时清空该会话其它所有频道，只在该广播频道收发；
+  独占期间 `join-channel`（右击加入收听）其它频道返回 403；`select-channel`（双击）则自动退出广播并切换。
 """
 from __future__ import annotations
 
@@ -180,8 +183,8 @@ CREATE TABLE IF NOT EXISTS session_mutes(
   sid TEXT NOT NULL, channel_id TEXT NOT NULL, at REAL NOT NULL, by TEXT DEFAULT '',
   PRIMARY KEY(sid, channel_id));              -- 旧表，仅用于迁移，新代码不读写
 CREATE TABLE IF NOT EXISTS person_mutes(
-  subject TEXT NOT NULL, channel_id TEXT NOT NULL, at REAL NOT NULL, by TEXT DEFAULT '',
-  PRIMARY KEY(subject, channel_id));          -- 禁言跟人：user_id 或 dev:<指纹>
+  subject TEXT PRIMARY KEY, at REAL NOT NULL, by TEXT DEFAULT '');
+                                               -- 用户级禁言：user_id 或 dev:<指纹>，全局生效
 CREATE INDEX IF NOT EXISTS idx_session_channels_channel ON session_channels(channel_id);
 CREATE TABLE IF NOT EXISTS admin_sessions(sid TEXT PRIMARY KEY, expires REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS audio(
@@ -208,12 +211,37 @@ def migrate(c: sqlite3.Connection) -> None:
         c.execute("UPDATE sessions SET tx_channel_id=channel_id "
                   "WHERE tx_channel_id IS NULL AND channel_id IS NOT NULL")
         c.execute("INSERT INTO settings(k,v) VALUES('schema_multiroom','1')")
-    if not c.execute("SELECT 1 FROM settings WHERE k='schema_person_mutes'").fetchone():
-        # 旧禁言是按会话记的，迁移成按人记（匿名无指纹时退化为 identity）
-        c.execute("INSERT OR IGNORE INTO person_mutes(subject,channel_id,at,by) "
-                  "SELECT COALESCE(s.user_id, s.identity), sm.channel_id, sm.at, sm.by "
-                  "FROM session_mutes sm LEFT JOIN sessions s ON s.sid = sm.sid")
+    # v1.2.1：person_mutes 从 (subject, channel_id) 改为 subject 全局唯一
+    pm_cols = {r["name"] for r in c.execute("PRAGMA table_info(person_mutes)").fetchall()}
+    if "channel_id" in pm_cols:
+        if not c.execute("SELECT 1 FROM settings WHERE k='schema_person_mutes'").fetchone():
+            # 旧禁言是按会话记的，先迁移成按人+频道（匿名无指纹时退化为 identity）
+            c.execute("INSERT OR IGNORE INTO person_mutes(subject,channel_id,at,by) "
+                      "SELECT COALESCE(s.user_id, s.identity), sm.channel_id, sm.at, sm.by "
+                      "FROM session_mutes sm LEFT JOIN sessions s ON s.sid = sm.sid")
+            c.execute("INSERT INTO settings(k,v) VALUES('schema_person_mutes','1')")
+        c.execute("DROP TABLE IF EXISTS person_mutes_legacy")
+        c.execute("ALTER TABLE person_mutes RENAME TO person_mutes_legacy")
+        c.execute("CREATE TABLE person_mutes("
+                  "subject TEXT PRIMARY KEY, at REAL NOT NULL, by TEXT DEFAULT '')")
+        # 同一主体在多个频道的旧禁言合并为一条，保留最近一次
+        c.execute("INSERT OR REPLACE INTO person_mutes(subject,at,by) "
+                  "SELECT subject, MAX(at), "
+                  "(SELECT by FROM person_mutes_legacy p2 WHERE p2.subject=p.subject "
+                  " ORDER BY at DESC LIMIT 1) "
+                  "FROM person_mutes_legacy p GROUP BY subject")
+        c.execute("DROP TABLE person_mutes_legacy")
+    elif not c.execute("SELECT 1 FROM settings WHERE k='schema_person_mutes'").fetchone():
+        # 已经是全局表（全新库或已升级库）：把遗留的会话级禁言去重成用户级
+        c.execute("INSERT OR IGNORE INTO person_mutes(subject,at,by) "
+                  "SELECT COALESCE(s.user_id, "
+                  "  CASE WHEN s.device_fp IS NOT NULL AND s.device_fp<>'' "
+                  "       THEN 'dev:'||s.device_fp ELSE 'id:'||s.identity END), "
+                  "  MAX(sm.at), '' "
+                  "FROM session_mutes sm LEFT JOIN sessions s ON s.sid = sm.sid GROUP BY 1")
         c.execute("INSERT INTO settings(k,v) VALUES('schema_person_mutes','1')")
+    if not c.execute("SELECT 1 FROM settings WHERE k='schema_person_mutes_global'").fetchone():
+        c.execute("INSERT INTO settings(k,v) VALUES('schema_person_mutes_global','1')")
 
 
 def init_db() -> None:
@@ -431,10 +459,44 @@ def set_tx(c: sqlite3.Connection, sid: str, cid: str | None) -> None:
               (cid, cid, json.dumps([cid] if cid else []), sid))
 
 
-def is_muted(c: sqlite3.Connection, s: sqlite3.Row, cid: str) -> bool:
-    """禁言按 (人, 频道) 判定：认证用户跟 user_id，匿名跟设备指纹。"""
-    return c.execute("SELECT 1 FROM person_mutes WHERE subject=? AND channel_id=?",
-                     (mute_subject(s), cid)).fetchone() is not None
+def is_muted(c: sqlite3.Connection, s: sqlite3.Row) -> bool:
+    """用户级禁言：认证用户跟 user_id，匿名跟设备指纹（兜底会话 identity）。"""
+    return c.execute("SELECT 1 FROM person_mutes WHERE subject=?",
+                     (mute_subject(s),)).fetchone() is not None
+
+
+def current_broadcast(c: sqlite3.Connection, sid: str) -> sqlite3.Row | None:
+    """该会话当前所在的广播频道（广播独占时最多一个）。"""
+    return c.execute(
+        "SELECT ch.* FROM session_channels sc JOIN channels ch ON ch.id = sc.channel_id "
+        "WHERE sc.sid=? AND ch.kind='broadcast' ORDER BY sc.joined_at LIMIT 1", (sid,)).fetchone()
+
+
+def block_if_broadcast_exclusive(c: sqlite3.Connection, s: sqlite3.Row, target_id: str) -> None:
+    """广播独占期间只允许留在该广播频道；join-channel 进入其它频道一律 403。
+
+    select-channel（双击主频道）不走这里：它会自动退出广播并切换。
+    """
+    bc = current_broadcast(c, s["sid"])
+    if bc and bc["id"] != target_id:
+        raise HTTPException(403, "广播频道独占，请先退出")
+
+
+def clear_other_channels(c: sqlite3.Connection, s: sqlite3.Row, keep_id: str) -> None:
+    """退出除 keep_id 以外的全部频道，并让客户端离开对应 Room。"""
+    for old in session_channels(c, s["sid"]):
+        if old["id"] == keep_id:
+            continue
+        c.execute("DELETE FROM session_channels WHERE sid=? AND channel_id=?",
+                  (s["sid"], old["id"]))
+        lk_remove(old["id"], s["identity"])
+
+
+def enter_broadcast_exclusive(c: sqlite3.Connection, s: sqlite3.Row, ch: sqlite3.Row) -> None:
+    """进入广播频道 = 独占：清空其它所有频道，只保留该广播并设为主频道。"""
+    clear_other_channels(c, s, ch["id"])
+    add_member(c, s["sid"], ch["id"])
+    set_tx(c, s["sid"], ch["id"])
 
 
 def require_listenable(c: sqlite3.Connection, s: sqlite3.Row, cid: str) -> sqlite3.Row:
@@ -456,15 +518,30 @@ def reload_session(c: sqlite3.Connection, sid: str) -> sqlite3.Row:
 def build_recipe(c: sqlite3.Connection, s: sqlite3.Row) -> dict:
     """按当前多频道成员关系生成客户端配方。
 
-    talk     —— 唯一发射频道（可能为 null）
+    talk     —— 唯一主频道（可能为 null）
     listen   —— 其余直接加入的频道，只收
     bindings —— 所有已加入通话频道绑定的广播源，只收（旧客户端只认这个字段）
+    exclusive—— 当前是否处于广播独占（此时 talk 只能是广播频道，listen/bindings 为空）
+    muted    —— 用户级禁言；为 true 时任何频道都只收，talk 的 token canPublish=false
 
     v1.2/D02：绑定成立即可接收，不再校验用户对广播频道的 listen。
     广播频道自己的 listen 只用于「以成员身份主动进入」（require_listenable）。
+    未加入任何频道时返回空配方，不报错。
     """
     rows = session_channels(c, s["sid"])
     tx_id = s["tx_channel_id"]
+    muted = is_muted(c, s)
+
+    # 广播独占：只保留广播频道，配方里不再有其它频道或绑定广播
+    bc = next((ch for ch in rows if ch["kind"] == "broadcast"), None)
+    if bc:
+        allowed = bool(permissions_for(c, s["user_id"], bc)["transmit"]) and not muted
+        talk = {"channelId": bc["id"], "name": bc["name"], "kind": bc["kind"],
+                "talkAllowed": allowed, "muted": muted,
+                "token": media_token(bc["id"], s["identity"], s["callsign"], allowed)}
+        return {"version": int(now() * 1000), "txChannelId": bc["id"],
+                "talk": talk, "listen": [], "bindings": [], "channels": [bc["id"]],
+                "exclusive": True, "muted": muted}
 
     bindings, bound_ids = [], set()
     for ch in rows:
@@ -472,7 +549,7 @@ def build_recipe(c: sqlite3.Connection, s: sqlite3.Row) -> dict:
             continue
         for bid in json.loads(ch["bindings"] or "[]"):
             if bid in bound_ids or bid == tx_id:
-                continue          # 已作为发射频道处理，避免同房间双连接
+                continue          # 已作为主频道处理，避免同房间双连接
             bc = c.execute("SELECT * FROM channels WHERE id=? AND kind='broadcast'",
                            (bid,)).fetchone()
             if not bc:
@@ -484,7 +561,6 @@ def build_recipe(c: sqlite3.Connection, s: sqlite3.Row) -> dict:
 
     talk, listen = None, []
     for ch in rows:
-        muted = is_muted(c, s, ch["id"])
         if ch["id"] == tx_id:
             allowed = bool(permissions_for(c, s["user_id"], ch)["transmit"]) and not muted
             talk = {"channelId": ch["id"], "name": ch["name"], "kind": ch["kind"],
@@ -499,22 +575,25 @@ def build_recipe(c: sqlite3.Connection, s: sqlite3.Row) -> dict:
 
     return {"version": int(now() * 1000), "txChannelId": tx_id,
             "talk": talk, "listen": listen, "bindings": bindings,
-            "channels": [r["id"] for r in rows]}
+            "channels": [r["id"] for r in rows], "exclusive": False, "muted": muted}
 
 
 def session_state(c: sqlite3.Connection, s: sqlite3.Row) -> dict:
     """不带媒体凭证的成员关系视图（给客户端/管理端看状态）。"""
     tx_id = s["tx_channel_id"]
+    muted = is_muted(c, s)
+    rows = session_channels(c, s["sid"])
+    exclusive = any(ch["kind"] == "broadcast" for ch in rows)
     out = []
-    for ch in session_channels(c, s["sid"]):
+    for ch in rows:
         p = permissions_for(c, s["user_id"], ch)
-        muted = is_muted(c, s, ch["id"])
         out.append({"id": ch["id"], "name": ch["name"], "kind": ch["kind"],
                     "priority": ch["priority"], "joinedAt": ch["joined_at"],
                     "role": "tx" if ch["id"] == tx_id else "listen",
                     "muted": muted,
                     "talkAllowed": bool(p["transmit"]) and not muted})
-    return {"sid": s["sid"], "txChannelId": tx_id, "channels": out}
+    return {"sid": s["sid"], "txChannelId": tx_id, "muted": muted,
+            "exclusive": exclusive, "channels": out}
 
 
 # ---------------------------------------------------------------- models
@@ -534,9 +613,10 @@ class ChannelRefIn(BaseModel):
 
 
 class SelectIn(ChannelRefIn):
-    """旧接口沿用同名模型，语义 = 加入并设为发射频道。
+    """双击频道 / VR 切台：加入并设为主频道。
 
-    replace=True 时先退出其它频道（旧客户端的「切换」语义），默认不退出。
+    replace=True 时先退出其它频道（旧客户端的「切换」语义），默认保留其它收听；
+    当前在广播频道时，无论 replace 与否都会先退出广播（自动切换，不报错）。
     """
     replace: bool = False
 
@@ -572,9 +652,13 @@ class KickIn(BaseModel):
 
 
 class MuteIn(BaseModel):
+    """v1.2.1：禁言是用户级（全局），channel_id 只用于校验执行者的 manage 权限。
+
+    老客户端仍会带 channel_id，行为不变；管理员会话可不带。
+    """
     sid: str
     target: str
-    channel_id: str
+    channel_id: str | None = None
     muted: bool = True
 
 
@@ -650,9 +734,11 @@ def join(body: JoinIn, request: Request):
         c.execute("INSERT INTO sessions(sid,user_id,callsign,identity,created,last_seen,device_fp) "
                   "VALUES(?,?,?,?,?,?,?)", (sid, user_id, callsign, identity, now(), now(), device_fp))
         chans = visible_channels(c, user_id)
+        row = c.execute("SELECT * FROM sessions WHERE sid=?", (sid,)).fetchone()
         return {"sid": sid, "identity": identity, "callsign": callsign,
                 "user": None if not user_id else {"id": user_id, "name": name},
                 "deviceBound": bool(device_fp),
+                "muted": is_muted(c, row),
                 "channels": chans,
                 "server": {"ws": LIVEKIT_WS,
                            "audioCacheLimitMB": int((c.execute("SELECT v FROM settings WHERE k='audioCacheLimitMB'").fetchone() or {"v": 200})["v"])}}
@@ -677,41 +763,55 @@ def leave(body: LeaveIn | None = None, sid: str | None = None):
 # ---------------------------------------------------------------- 配方
 @app.post("/api/session/select-channel")
 def select_channel(body: SelectIn):
-    """旧接口：加入该频道并设为唯一发射频道。
+    """双击频道 / VR 切台：加入该频道并设为主频道（收发）。
 
-    replace=True 时先退出其它频道，等价于旧版的「切换频道」。
+    普通频道之间：其它已加入频道保留，降为只收；replace=True 时先退出其它频道。
+    广播频道：独占 —— 清空其它所有频道，只在该广播频道收发。
+    当前在广播频道时：双击任何频道都自动退出广播并切换，不返回 403；
+    退出广播后不自动恢复之前的普通频道。
     """
     with tx() as c:
         s = get_session(c, body.sid)
         ch = require_listenable(c, s, body.channel_id)
-        if body.replace:
-            for old in session_channels(c, s["sid"]):
-                if old["id"] == ch["id"]:
-                    continue
-                c.execute("DELETE FROM session_channels WHERE sid=? AND channel_id=?",
-                          (s["sid"], old["id"]))
-                lk_remove(old["id"], s["identity"])
-        add_member(c, s["sid"], ch["id"])
-        set_tx(c, s["sid"], ch["id"])
+        if ch["kind"] == "broadcast":
+            enter_broadcast_exclusive(c, s, ch)
+        else:
+            # 从广播切到普通频道：自动退出广播（清空独占关系），不是报错
+            if body.replace or current_broadcast(c, s["sid"]) is not None:
+                clear_other_channels(c, s, ch["id"])
+            add_member(c, s["sid"], ch["id"])
+            set_tx(c, s["sid"], ch["id"])
         return build_recipe(c, reload_session(c, s["sid"]))
 
 
 @app.post("/api/session/join-channel")
 def join_channel(body: ChannelRefIn):
-    """加入频道收听，不改变发射频道。"""
+    """右击频道 → 加入收听，不改变主频道。
+
+    广播频道例外：进入广播即独占，会清空其它频道并把主频道设为该广播。
+    广播独占期间加入其它频道返回 403。
+    """
     with tx() as c:
         s = get_session(c, body.sid)
         ch = require_listenable(c, s, body.channel_id)
+        block_if_broadcast_exclusive(c, s, ch["id"])
         already = is_member(c, s["sid"], ch["id"])
-        add_member(c, s["sid"], ch["id"])
-        out = build_recipe(c, s)
+        if ch["kind"] == "broadcast":
+            enter_broadcast_exclusive(c, s, ch)
+        else:
+            add_member(c, s["sid"], ch["id"])
+        out = build_recipe(c, reload_session(c, s["sid"]))
         out.update({"ok": True, "already": already})
         return out
 
 
 @app.post("/api/session/leave-channel")
 def leave_channel(body: ChannelRefIn):
-    """退出一个频道；若它正是发射频道，发射频道清空。"""
+    """右击已加入频道 → 退出收听。
+
+    若它正是主频道则清空主频道；退出广播频道后独占解除，
+    不会自动回到原普通频道，必须重新 join/select。
+    """
     with tx() as c:
         s = get_session(c, body.sid)
         ch = c.execute("SELECT * FROM channels WHERE id=?", (body.channel_id,)).fetchone()
@@ -925,32 +1025,44 @@ def admin_kick(body: KickIn, request: Request):
 
 @app.post("/api/admin/mute")
 def admin_mute(body: MuteIn, request: Request):
+    """用户级禁言：一次生效于该用户所在/将进入的所有频道。
+
+    channel_id 仅用于校验非管理员执行者的 manage 权限（老客户端会带），
+    不再作为禁言记录的维度。被禁言者仍可加入/退出/切换频道，只是 token 不可发布。
+    """
     with tx() as c:
         admin = get_session(c, body.sid)
         target = c.execute("SELECT * FROM sessions WHERE identity=? OR sid=?",
                            (body.target, body.target)).fetchone()
         if not target:
             raise HTTPException(404, "目标不在线")
-        ch = c.execute("SELECT * FROM channels WHERE id=?", (body.channel_id,)).fetchone()
-        if not ch:
-            raise HTTPException(404, "频道不存在")
-        if not is_admin(request) and not permissions_for(c, admin["user_id"], ch)["manage"]:
-            raise HTTPException(403, "无权管理该频道")
-        # 只有「解除静音 + 该频道正是发射频道」才恢复发布权；其它情况保持只收
-        allow = (not body.muted) and target["tx_channel_id"] == ch["id"]
-        ok = lk_set_can_publish(ch["id"], target["identity"], allow)
-        subject = mute_subject(target)          # v1.2/D25：禁言跟人，不跟会话
+        ch = None
+        if body.channel_id:
+            ch = c.execute("SELECT * FROM channels WHERE id=?", (body.channel_id,)).fetchone()
+            if not ch:
+                raise HTTPException(404, "频道不存在")
+        if not is_admin(request):
+            if ch is None or not permissions_for(c, admin["user_id"], ch)["manage"]:
+                raise HTTPException(403, "缺少管理员会话或频道 manage 权限")
+
+        subject = mute_subject(target)          # v1.2.1：禁言跟人（全局），不跟频道/会话
         if body.muted:
-            c.execute("INSERT OR REPLACE INTO person_mutes(subject,channel_id,at,by) VALUES(?,?,?,?)",
-                      (subject, ch["id"], now(), admin["callsign"]))
-            # 被静音的就是发射频道时，同时收回发射权，防止重新 select 拿到可发布凭证
-            if target["tx_channel_id"] == ch["id"]:
-                set_tx(c, target["sid"], None)
+            c.execute("INSERT OR REPLACE INTO person_mutes(subject,at,by) VALUES(?,?,?)",
+                      (subject, now(), admin["callsign"]))
         else:
-            c.execute("DELETE FROM person_mutes WHERE subject=? AND channel_id=?",
-                      (subject, ch["id"]))
-        return {"ok": ok, "muted": body.muted, "subject": subject,
-                "txChannelId": reload_session(c, target["sid"])["tx_channel_id"]}
+            c.execute("DELETE FROM person_mutes WHERE subject=?", (subject,))
+
+        # 立即作用于该会话已连接的所有 Room：禁言全部收回发布权；
+        # 解除时只恢复主频道（且需有 transmit），其它频道保持只收。
+        tx_id = reload_session(c, target["sid"])["tx_channel_id"]
+        rooms = session_channels(c, target["sid"])
+        ok = True
+        for m in rooms:
+            allow = (not body.muted) and m["id"] == tx_id and bool(
+                permissions_for(c, target["user_id"], m)["transmit"])
+            ok = lk_set_can_publish(m["id"], target["identity"], allow) and ok
+        return {"ok": ok, "muted": body.muted, "subject": subject, "scope": "user",
+                "txChannelId": tx_id, "channels": [m["id"] for m in rooms]}
 
 
 @app.post("/api/admin/move")
@@ -1028,7 +1140,7 @@ def admin_delete_channel(cid: str, request: Request):
         c.execute("DELETE FROM channel_perms WHERE channel_id=?", (cid,))
         c.execute("DELETE FROM session_channels WHERE channel_id=?", (cid,))
         c.execute("DELETE FROM session_mutes WHERE channel_id=?", (cid,))
-        c.execute("DELETE FROM person_mutes WHERE channel_id=?", (cid,))
+        # 用户级禁言不随频道删除；person_mutes 没有 channel_id 维度
         c.execute("UPDATE sessions SET tx_channel_id=NULL, channel_id=NULL, tx_scopes='[]' "
                   "WHERE tx_channel_id=?", (cid,))
     lk_delete_room(cid)
@@ -1087,9 +1199,13 @@ def admin_state(request: Request):
             d["channels"] = [x["channel_id"] for x in c.execute(
                 "SELECT channel_id FROM session_channels WHERE sid=? ORDER BY joined_at",
                 (r["sid"],)).fetchall()]
+            d["muted"] = c.execute("SELECT 1 FROM person_mutes WHERE subject=?",
+                                   (mute_subject(r),)).fetchone() is not None
             online.append(d)
         bans = [dict(r) for r in c.execute("SELECT * FROM bans").fetchall()]
-    return {"users": users, "channels": chans, "online": online, "bans": bans}
+        mutes = [dict(r) for r in c.execute(
+            "SELECT subject,at,by FROM person_mutes ORDER BY at DESC").fetchall()]
+    return {"users": users, "channels": chans, "online": online, "bans": bans, "mutes": mutes}
 
 
 @app.get("/admin", response_class=HTMLResponse)

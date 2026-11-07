@@ -153,34 +153,43 @@ try:
     check("LiveKit 接受发射 token", lk_validate(r2["talk"]["token"]) == 200, "")
     check("LiveKit 接受收听 token", lk_validate(r2["listen"][0]["token"]) == 200, "")
 
-    # ------------------------------------------------------------ 广播聚合
+    # ------------------------------------------------------------ 广播独占
     st, r3 = call("/api/session/join-channel", {"sid": sid, "channel_id": b1})
-    check("加入广播频道后共 3 个", st == 200 and len(r3["channels"]) == 3, r3.get("channels"))
-    check("加入广播不改发射频道", r3["txChannelId"] == v2, r3.get("txChannelId"))
-    check("两个频道的绑定广播都在配方里", set(ids(r3, "bindings")) == {b1, b2},
-          ids(r3, "bindings"))
-    check("绑定广播不重复下发",
-          len(ids(r3, "bindings")) == len(set(ids(r3, "bindings")))
-          and b1 not in ids(r3, "listen"), (ids(r3, "bindings"), ids(r3, "listen")))
-    check("绑定广播 token 只收",
-          all(claims(x["token"])["video"]["canPublish"] is False for x in r3["bindings"]), "")
+    check("加入广播频道即独占：只剩该广播",
+          st == 200 and r3["channels"] == [b1] and r3["txChannelId"] == b1
+          and r3["exclusive"] is True, r3)
+    check("广播独占配方没有其它频道与绑定",
+          r3["listen"] == [] and r3["bindings"] == []
+          and r3["talk"]["channelId"] == b1, r3)
+    st, ex1 = call("/api/session/join-channel", {"sid": sid, "channel_id": v1})
+    check("广播独占期间右键加入普通频道 403", st == 403, (st, ex1))
+    st, ex2 = call("/api/session/select-channel", {"sid": sid, "channel_id": v2})
+    check("广播中双击普通频道：自动退出广播并切主频道",
+          st == 200 and ex2["channels"] == [v2] and ex2["txChannelId"] == v2
+          and ex2["exclusive"] is False, (st, ex2))
+    check("广播频道可发言",
+          r3["talk"]["talkAllowed"] is True
+          and claims(r3["talk"]["token"])["video"]["canPublish"] is True, r3.get("talk"))
 
     # ------------------------------------------------------------ 退出频道
+    st, rj = call("/api/session/join-channel", {"sid": sid, "channel_id": v1})
+    check("切回普通频道后右击加入收听",
+          st == 200 and set(rj["channels"]) == {v1, v2} and rj["txChannelId"] == v2
+          and ids(rj, "listen") == [v1], rj)
     st, r4 = call("/api/session/leave-channel", {"sid": sid, "channel_id": v1})
     check("退出非发射频道", st == 200 and r4.get("left") is True, (st, r4.get("left")))
     check("退出后发射频道不变", r4["txChannelId"] == v2, r4.get("txChannelId"))
-    check("退出后成员减少", set(r4["channels"]) == {v2, b1}, r4.get("channels"))
+    check("退出后成员减少", set(r4["channels"]) == {v2}, r4.get("channels"))
 
-    st, r5 = call("/api/session/leave-channel", {"sid": sid, "channel_id": v2})
+    st, r5b = call("/api/session/leave-channel", {"sid": sid, "channel_id": v2})
     check("退出发射频道后清空发射",
-          st == 200 and r5["txChannelId"] is None and r5["talk"] is None, (st, r5.get("talk")))
-    check("退出后不再有该频道的绑定广播", b2 not in ids(r5, "bindings"), ids(r5, "bindings"))
+          st == 200 and r5b["txChannelId"] is None and r5b["talk"] is None, (st, r5b.get("talk")))
+    check("退出后不再有该频道的绑定广播", b2 not in ids(r5b, "bindings"), ids(r5b, "bindings"))
 
     st, r6 = call("/api/session/leave-channel", {"sid": sid, "channel_id": v2})
-    check("重复退出幂等", st == 200 and r6.get("left") is False, (st, r6.get("left")))
-
-    st, _ = call("/api/session/leave-channel", {"sid": sid, "channel_id": "no-such-channel"})
-    check("退出不存在的频道 404", st == 404, st)
+    st404, _ = call("/api/session/leave-channel", {"sid": sid, "channel_id": "no-such-channel"})
+    check("重复退出幂等且不存在频道 404",
+          st == 200 and r6.get("left") is False and st404 == 404, (st, r6.get("left"), st404))
 
     st, ja = call("/api/session/join", {"mode": "anon", "callsign": "路人甲"})
     st, _ = call("/api/session/join-channel", {"sid": ja["sid"], "channel_id": v1})
@@ -188,30 +197,35 @@ try:
     st, _ = call("/api/session/join-channel", {"sid": "bad-sid", "channel_id": v1})
     check("无效会话 401", st == 401, st)
 
-    # ------------------------------------------------------------ 静音与发射权
+    # ------------------------------------------------------------ 用户级禁言与发射权
     call("/api/session/join-channel", {"sid": sid, "channel_id": v1})
     st, _ = call("/api/session/select-channel", {"sid": sid, "channel_id": v2})
     st, _ = call("/api/admin/mute", {"sid": sid, "target": ident, "channel_id": v1, "muted": True},
                  headers=ah)
     st, s1 = call(f"/api/session/channels?sid={sid}")
     m1 = {x["id"]: x for x in s1["channels"]}
-    check("静音非发射频道不影响发射",
-          st == 200 and m1[v1]["muted"] is True and s1["txChannelId"] == v2, s1)
+    check("禁言为用户级：任一频道禁言对全部频道生效",
+          st == 200 and m1[v1]["muted"] is True and m1[v2]["muted"] is True
+          and s1["txChannelId"] == v2, s1)
 
     st, _ = call("/api/admin/mute", {"sid": sid, "target": ident, "channel_id": v2, "muted": True},
                  headers=ah)
     st, s2 = call(f"/api/session/channels?sid={sid}")
-    check("静音发射频道即收回发射", st == 200 and s2["txChannelId"] is None, s2)
+    m2 = {x["id"]: x for x in s2["channels"]}
+    check("禁言不收回主频道，只禁止发布",
+          st == 200 and s2["txChannelId"] == v2 and m2[v2]["talkAllowed"] is False, s2)
 
     st, r7 = call("/api/session/select-channel", {"sid": sid, "channel_id": v2})
-    check("静音期间拿不到可发布凭证",
-          st == 200 and r7["talk"]["talkAllowed"] is False
+    check("禁言期间仍可切频道但拿不到可发布凭证",
+          st == 200 and r7["talk"]["channelId"] == v2 and r7["talk"]["talkAllowed"] is False
           and claims(r7["talk"]["token"])["video"]["canPublish"] is False, r7.get("talk"))
 
     call("/api/admin/mute", {"sid": sid, "target": ident, "channel_id": v2, "muted": False},
          headers=ah)
     st, r8 = call("/api/session/select-channel", {"sid": sid, "channel_id": v2})
-    check("解除静音后可再次发射", st == 200 and r8["talk"]["talkAllowed"] is True, r8.get("talk"))
+    check("解除禁言后可再次发射", st == 200 and r8["talk"]["talkAllowed"] is True, r8.get("talk"))
+    call("/api/admin/mute", {"sid": sid, "target": ident, "channel_id": v1, "muted": False},
+         headers=ah)
 
     # ------------------------------------------------------------ 管理操作
     st, mv = call("/api/admin/move", {"sid": sid, "target": ident, "to_channel": v1}, headers=ah)
@@ -239,6 +253,7 @@ try:
     check("广播可作发射频道且不重复下发",
           st == 200 and rb["talk"]["channelId"] == b1 and b1 not in ids(rb, "bindings"),
           (rb.get("talk"), ids(rb, "bindings")))
+    call("/api/session/leave-channel", {"sid": sid, "channel_id": b1})
     call("/api/session/select-channel", {"sid": sid, "channel_id": v1, "replace": True})
 
     # leave 接受 {"sid":...} 并清掉成员关系
