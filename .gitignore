@@ -2,3 +2,19 @@ bin/
 obj/
 dist/
 *.user
+
+# 本机工具产物（源码保留，二进制不入库）
+*.exe
+*.pdb
+tools/*/win/
+tools/*/out/
+
+# 运行期数据与日志
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# 本机配置与凭据
+.env
+vtr.cfg
