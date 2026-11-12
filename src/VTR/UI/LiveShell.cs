@@ -20,6 +20,20 @@ public static class LiveShell
         foreach (var user in app.Administration?.Users ?? []) state.MemberLabels[user.Id] = user.Name;
         foreach (var session in app.Administration?.Online ?? [])
             if (session.UserId is { } uid) state.MemberLabels[uid] = session.Callsign;
+        // 右栏：全体用户（含离线）。在线在前，同名按名字排。
+        state.Roster.Clear();
+        foreach (var user in app.Presence
+                     .OrderByDescending(u => u.Online)
+                     .ThenBy(u => u.Name, StringComparer.CurrentCulture))
+        {
+            string tag = user.Roles.Length == 0 ? "无身份"
+                : "[" + user.Roles[0].Name + "]" + (user.Roles.Length > 1 ? " +" + (user.Roles.Length - 1) : "");
+            string line = !user.Online ? "离线"
+                : user.Channels.Count == 0 ? "在线 · 未进频道"
+                : string.Join(" / ", user.Channels.Select(state.ChannelName));
+            state.Roster.Add(new RosterRow(user.UserId, user.Name, tag, line, user.Online,
+                user.Roles.Select(r => r.Id).ToArray()));
+        }
         var roster = app.Members.Where(m => m.Online).ToList();
         // 名单已由 /api/presence 提供（含未加入频道的人），不再从媒体房补人。
         if (app.Session is { } self && !roster.Any(m => m.Identity == self.Identity))

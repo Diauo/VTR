@@ -94,7 +94,8 @@ public sealed class ControlClient : IDisposable
     public async Task<ServerInfo> ServerInfoAsync(CancellationToken ct = default)
         => await GetAsync<ServerInfo>("/api/server/info", ct);
     private sealed record ChannelDto(string Id, string Name, string Kind, string Access, int Priority,
-        Dictionary<string, bool>? Permissions, bool? CanEnter, bool? CanTransmit, string[]? RoleIds, int Online, int SoftLimit, string? Description);
+        Dictionary<string, bool>? Permissions, bool? CanEnter, bool? CanTransmit, string[]? RoleIds, int Online, int SoftLimit, string? Description,
+        string[]? Bindings);
     private sealed record ServerDto(string Ws, int AudioCacheLimitMb);
     private sealed record RecipeDto(long Version, TalkDto? Talk, List<BindDto> Bindings, List<BindDto>? Listen, List<string>? Channels, string? TxChannelId);
     private sealed record TalkDto(string ChannelId, string Name, bool TalkAllowed, string Token);
@@ -107,7 +108,7 @@ public sealed class ControlClient : IDisposable
             c.Permissions?.GetValueOrDefault("transmit") == true, c.Permissions?.GetValueOrDefault("manage") == true),
         CanEnter = c.CanEnter ?? c.Permissions?.GetValueOrDefault("listen") == true,
         CanTransmit = c.CanTransmit ?? c.Permissions?.GetValueOrDefault("transmit") == true,
-        RoleIds = c.RoleIds ?? [], Online = c.Online, SoftLimit = c.SoftLimit, Description = c.Description ?? ""
+        RoleIds = c.RoleIds ?? [], Bindings = c.Bindings ?? [], Online = c.Online, SoftLimit = c.SoftLimit, Description = c.Description ?? ""
     };
     private static List<ChannelInfo> Map(List<ChannelDto> list) => list.Select(c => Row(c).ToInfo()).ToList();
 
@@ -288,13 +289,17 @@ public sealed class ControlClient : IDisposable
     }
 
     public async Task<List<Member>> MembersAsync(CancellationToken ct = default)
+        => MembersFromPresence(await PresenceAsync(ct));
+
+    /// <summary>在线名单从 presence 派生：只取在线且有媒体身份的人，一个账号一行。</summary>
+    public static List<Member> MembersFromPresence(IEnumerable<PresenceUser> presence, Func<string, string>? channelName = null)
     {
-        var users = await PresenceAsync(ct);
+        var users = presence.ToList();
         var list = new List<Member>();
         foreach (var u in users.Where(x => x.Online && x.Identities.Count > 0))
         {
             var cid = u.Channels.FirstOrDefault() ?? "";
-            var name = Channels.FirstOrDefault(c => c.Id == cid)?.Name ?? "";
+            var name = channelName?.Invoke(cid) ?? "";
             list.Add(new Member(u.Identities[0], u.Name, cid, name)
             {
                 Muted = u.State == "muted",

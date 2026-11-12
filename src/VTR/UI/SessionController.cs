@@ -83,7 +83,9 @@ public sealed class SessionController : IAsyncDisposable
         state.TxChannelId = relations.TxChannelId;
         state.Listening = relations.Channels.Select(c => c.Id).ToHashSet();
         if (!members) return;
-        state.Members = await client.MembersAsync(ct);
+        state.Presence = await client.PresenceAsync(ct);
+        state.Members = ControlClient.MembersFromPresence(state.Presence,
+            id => state.Channels.FirstOrDefault(c => c.Id == id)?.Name ?? "");
         var roles = await client.SessionRolesAsync(ct);
         if (state.Session?.User is { } user)
             state.Session = state.Session with { User = user with { Roles = roles, IsAdmin = roles.Any(r => r.IsAdmin) } };

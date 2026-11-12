@@ -108,7 +108,7 @@ var state = DemoState.Fixture("login");
 foreach (string auth in new[] { "令牌", "账号", "匿名" }) { Click(state, "radio", "auth|" + auth); Require(state.Choices["auth"] == auth, "Auth tab failed"); Draw(state); }
 Click(state, "test"); Click(state, "modal", "error"); Require(state.Modals.Count == 2, "Error must stack over login"); state.Escape(); Require(state.Modal == "login", "ESC did not close top modal");
 Click(state, "connect"); Require(state.Modal == "", "Connect did not close login"); state.Escape(); Require(state.Page == "lobby", "ESC changed main view");
-foreach (string page in new[] { "broadcast", "vr", "admin", "roles", "settings", "lobby" }) { Click(state, "page", page); Require(state.Page == page, "Page did not switch"); }
+foreach (string page in new[] { "vr", "roles", "settings", "lobby" }) { Click(state, "page", page); Require(state.Page == page, "Page did not switch"); }
 Click(state, "dropdown", "input"); Require(state.MenuItems.Count == 3, "Device menu needs three options"); Click(state, "choose", "input|USB 麦克风"); Require(state.Choices["input"] == "USB 麦克风" && state.MenuKey == "", "Dropdown selection failed");
 Click(state, "page", "vr");
 Click(state, "hand", "map:发射:left");
@@ -144,18 +144,21 @@ Click(state, "toggle", "role-channel:全体广播"); Click(state, "save-role");
 Require(state.RoleChannels["前线督导"].SetEquals(new[] { "全体广播" }) && state.ChannelRoles["全体广播"].Contains("前线督导") && !state.ChannelRoles["公共频道"].Contains("前线督导"), "Role/channel authorization did not synchronize");
 Click(state, "role-member", "青山"); Click(state, "remove-role-member"); Require(!state.MemberRoles["青山"].Contains("前线督导"), "Removing member role failed");
 Click(state, "role", "后勤辎重队"); Click(state, "delete-role"); Click(state, "confirm-delete-role"); Require(!state.RoleDescriptions.ContainsKey("后勤辎重队") && state.SelectedRole == "战争铁匠", "Delete role failed");
-Click(state, "page", "admin");
-Click(state, "admin-channel", "全体广播"); Require(Draw(state).Where(h => h.Value.StartsWith("binding-")).All(h => !h.Enabled), "Broadcast bindings enabled");
+state.AdminChannel = "指挥频道"; state.Page = "lobby";
 Click(state, "new-channel"); Require(state.Modal == "edit" && state.EditRoles.Count == 0 && Find(state, "save-channel").Enabled, "New channel must allow everyone");
-Click(state, "edit-role", "战争铁匠"); Click(state, "save-channel"); Require(state.Modal == "", "New channel dialog did not close");
-Click(state, "edit-channel");
-foreach (string role in state.EditRoles.ToArray()) Click(state, "edit-role", role);
+Click(state, "bind-panel", "roles"); Click(state, "bind-role", "战争铁匠"); Click(state, "bind-ok");
+Click(state, "save-channel"); Require(state.Modal == "", "New channel dialog did not close");
+state.Activate(new Hit { Action = "edit-channel", Enabled = true });
+Click(state, "bind-panel", "roles");
+foreach (string role in state.EditRoles.ToArray()) Click(state, "bind-role", role);
 Require(Find(state, "save-channel").Enabled, "Public channel cannot be saved");
 Click(state, "save-channel");
 Require(state.ChannelRoles[state.AdminChannel].Count == 0 && state.RoleChannels.Values.All(channels => !channels.Contains(state.AdminChannel)), "Public channel left role restrictions behind");
-Click(state, "edit-channel"); Require(state.EditRoles.Count == 0, "Public channel restrictions did not persist");
-Click(state, "edit-role", "战争铁匠"); Click(state, "save-channel"); Require(state.ChannelRoles[state.AdminChannel].SetEquals(new[] { "战争铁匠" }), "Channel role save failed");
-Click(state, "edit-channel"); Require(state.EditRoles.SetEquals(new[] { "战争铁匠" }), "Channel role checkboxes did not reload"); Click(state, "close");
+state.Activate(new Hit { Action = "edit-channel", Enabled = true }); Require(state.EditRoles.Count == 0, "Public channel restrictions did not persist");
+Click(state, "bind-panel", "roles"); Click(state, "bind-role", "战争铁匠"); Click(state, "bind-ok"); Click(state, "save-channel");
+Require(state.ChannelRoles[state.AdminChannel].SetEquals(new[] { "战争铁匠" }), "Channel role save failed");
+state.Activate(new Hit { Action = "edit-channel", Enabled = true }); Require(state.EditRoles.SetEquals(new[] { "战争铁匠" }), "Channel role checkboxes did not reload"); Click(state, "close");
+state.AdminChannel = "全体广播"; state.Activate(new Hit { Action = "edit-channel", Enabled = true }); Require(state.Choices["kind"] == "broadcast" && !Find(state, "bind-panel", "broadcasts").Enabled, "Broadcast channel must not bind broadcasts"); Click(state, "close");
 // Plain, Shift, Ctrl, reverse range, and right-click preserve the intended selection.
 var selection = DemoState.Fixture("lobby");
 selection.Activate(Find(selection, "member", "秋风")); Require(selection.SelectedMembers.SetEquals(new[] { 1 }), "Plain click did not replace selection");
@@ -179,7 +182,7 @@ state.ContextMenu(Find(state, "member", "秋风"), new PointF(950, 690)); Draw(s
 state.ContextMenu(Find(state, "member", "秋风"), new PointF(950, 690)); Click(state, "move"); Require(Draw(state).Count == 3, "Move submenu missing"); Click(state, "menu-action", "公共频道"); Require(state.MenuKey == "", "Move menu did not close");
 state.ContextMenu(Find(state, "channel", "公共频道"), new PointF(10, 100)); Click(state, "leave");
 state.ContextMenu(Find(state, "channel", "公共频道"), new PointF(10, 100)); Click(state, "join-listen"); Require(state.MenuKey == "", "Channel menu did not close");
-Click(state, "page", "broadcast"); Click(state, "modal", "upload"); Click(state, "upload"); Require(state.Sliders["upload"] == 100, "Upload must show local progress"); Click(state, "close");
+state.Page = "broadcast"; state.Selected = "全体广播"; Draw(state); Click(state, "modal", "upload"); Click(state, "upload"); Require(state.Sliders["upload"] == 100, "Upload must show local progress"); Click(state, "close");
 Click(state, "modal", "disconnect"); Click(state, "reconnect"); Require(state.Modal == "", "Reconnect did not close modal");
 Click(state, "page", "settings"); Click(state, "toggle", "auto"); Require(state.Switches["auto"], "Settings switch failed"); Click(state, "logout"); Require(state.Modal == "login", "Logout must show login"); Click(state, "connect");
 state.Admin = false; state.ContextMenu(Find(state, "member", "秋风"), new PointF(950, 690)); Require(Draw(state).All(h => !h.Enabled), "Disabled context entries enabled");

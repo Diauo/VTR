@@ -7,6 +7,9 @@ namespace VTR.UI;
 
 public sealed record BgmTrackRow(string Id, string Name, string Duration, string Size, bool Cached);
 
+/// <summary>右栏一行：全体用户，离线也列出。</summary>
+public sealed record RosterRow(string UserId, string Name, string RoleTag, string Line, bool Online, string[] RoleIds);
+
 public class ShellState
 {
     public AppState? Live;
@@ -15,6 +18,8 @@ public class ShellState
     public string BgmChannel = "", BgmTrackName = "—", BgmBy = "—", BgmStatus = "无曲目", BgmCacheStatus = "缓存占用 —";
     public long BgmRevision;
     public float BgmProgress;
+    public string BgmClock = "00:00 / 00:00";
+    public bool BgmPlaying => BgmStatus.Contains("播放中", StringComparison.Ordinal);
     public bool BgmBusy, BgmUploading, BgmOffline;
     public int BgmUploadPercent;
     public bool BgmControlsVisible => Live != null && IsBroadcast && Listening;
@@ -23,6 +28,16 @@ public class ShellState
 
     public int MenuScroll;
     public int ChannelScroll, AdminChannelScroll, RoleScroll, RoleChannelScroll, RoleMemberScroll, EditRoleScroll;
+    // v1.5 三栏：左树折叠、右栏全体用户、编辑窗口的绑定草稿
+    public readonly List<RosterRow> Roster = [];
+    public readonly HashSet<string> Collapsed = [];
+    public int RosterScroll;
+    public readonly HashSet<string> EditBindings = [];
+    public string BindPanel = "";
+    public bool TreeMode => Live != null && Roster.Count > 0;
+    public void ToggleCollapsed(string channelId) { if (!Collapsed.Remove(channelId)) Collapsed.Add(channelId); }
+    public bool CollapsedChannel(string channelId) => Collapsed.Contains(channelId);
+    public float BgmDurationMs;
     public bool NewRoleDraft;
     public string PendingDeleteChannel = "";
     public readonly Dictionary<string, string> MemberLabels = new();
@@ -174,6 +189,10 @@ public class ShellState
                 RoleDescriptions.Remove(deleted); RoleChannels.Remove(deleted); RoleAdmins.Remove(deleted); RoleLabels.Remove(deleted); EditRoles.Remove(deleted);
                 CloseModal(); PendingDeleteRole = ""; SelectRole(AvailableRoles.First()); break;
             case "edit-role": if (!EditRoles.Add(value)) EditRoles.Remove(value); break;
+            case "bind-panel": BindPanel = BindPanel == value ? "" : value; break;
+            case "bind-role": if (!EditRoles.Add(value)) EditRoles.Remove(value); break;
+            case "bind-broadcast": if (!EditBindings.Add(value)) EditBindings.Remove(value); break;
+            case "bind-ok": BindPanel = ""; break;
             case "save-channel":
                 if (!EditorCanSave) break;
                 if (EditingChannel.Length > 0)
@@ -232,7 +251,7 @@ public class ShellState
                 CloseMenu(); MenuKey = "move"; MenuAt = new PointF(h.Bounds.X, h.Bounds.Y);
                 foreach (var channel in new[] { "全体广播", "公共频道", "指挥频道" }) MenuItems.Add((channel, "menu-action", channel, true)); break;
             case "menu-action": CloseMenu(); break;
-            case "new-channel": EditRoleScroll = 0; Fields["capacity"] = "80"; EditingChannel = ""; Fields["channel-name"] = ""; Fields["description"] = ""; Choices["kind"] = "voice"; EditRoles.Clear(); Open("edit"); break;
+            case "new-channel": EditRoleScroll = 0; Fields["capacity"] = "80"; EditingChannel = ""; Fields["channel-name"] = ""; Fields["description"] = "";                Choices["kind"] = "voice"; EditRoles.Clear(); EditBindings.Clear(); BindPanel = ""; Open("edit"); break;
             case "edit-channel":
                 EditRoleScroll = 0;
                 var channelDraft = Live?.Channels.FirstOrDefault(c => c.Id == AdminChannel);
@@ -240,7 +259,8 @@ public class ShellState
                 EditingChannel = AdminChannel; Fields["channel-name"] = ChannelName(AdminChannel);
                 if (Live != null) Fields["description"] = channelDraft?.Description ?? "";
                 Fields["capacity"] = (channelDraft?.SoftLimit ?? 80).ToString(CultureInfo.InvariantCulture);
-                Choices["kind"] = channelDraft?.Kind ?? (AdminChannel == "全体广播" ? "broadcast" : "voice"); EditRoles.Clear(); EditRoles.UnionWith(ChannelRoles.GetValueOrDefault(AdminChannel) ?? new HashSet<string>()); Open("edit"); break;
+                Choices["kind"] = channelDraft?.Kind ?? (AdminChannel == "全体广播" ? "broadcast" : "voice"); EditRoles.Clear(); EditRoles.UnionWith(ChannelRoles.GetValueOrDefault(AdminChannel) ?? new HashSet<string>());
+                EditBindings.Clear(); if (channelDraft != null) EditBindings.UnionWith(channelDraft.Bindings); BindPanel = ""; Open("edit"); break;
             case "playback": Playback = value; break;
             case "broadcast-busy": BroadcastBusy = !BroadcastBusy; break;
             case "upload": Sliders["upload"] = 100; break;
@@ -274,10 +294,18 @@ public class ShellState
             Selected = h.Value;
             var channel = CurrentChannel;
             bool allowed = channel?.CanEnter == true;
-            bool exclusive = BroadcastBusy && channel?.Kind != "broadcast";
+            bool broadcast = channel?.Kind == "broadcast";
+            bool exclusive = BroadcastBusy && !broadcast;
             string reason = !allowed ? " · 无权进入该频道" : exclusive ? " · 广播进行中，独占" : "";
+            MenuItems.Add(("加入并发射" + reason, "join-tx", h.Value, allowed && !broadcast && !exclusive && !Listening));
             MenuItems.Add(("加入收听" + reason, "join-listen", h.Value, allowed && !exclusive && !Listening));
-            MenuItems.Add(("退出收听" + (!allowed ? " · 无权进入该频道" : ""), "leave", h.Value, allowed && Listening));
+            MenuItems.Add(("退出" + (allowed ? "" : " · 无权进入该频道"), "leave", h.Value, allowed && Listening));
+            if (Admin && channel != null)
+            {
+                MenuItems.Add(("编辑频道", "edit-channel", h.Value, true));
+                MenuItems.Add(("删除频道", "delete-channel", h.Value, true));
+            }
+            AdminChannel = h.Value;
             return;
         }
         if (h.Action == "member")

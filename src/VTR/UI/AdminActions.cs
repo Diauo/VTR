@@ -55,14 +55,27 @@ public sealed class AdminActions(ShellState state, AppState app, SessionControll
                 if (string.IsNullOrWhiteSpace(state.Fields["channel-name"])) { toast("请输入频道名称"); break; }
                 if (!int.TryParse(state.Fields["capacity"], out int capacity) || capacity < 1) { toast("软上限必须为正整数"); break; }
                 string? cid = state.EditingChannel.Length == 0 ? null : state.EditingChannel;
-                var channel = new { name = state.Fields["channel-name"].Trim(), kind = state.Choices["kind"], description = state.Fields["description"], soft_limit = capacity,
-                    access = state.EditRoles.Count == 0 ? "public" : "restricted", role_ids = state.EditRoles.Where(r => app.Roles.Any(role => role.Id == r)).ToArray() };
+                // 广播频道禁止带 bindings 字段（服务端连空数组也拒绝）；语音频道按草稿提交。
+                string kind = state.Choices["kind"];
+                var channel = new Dictionary<string, object?>
+                {
+                    ["name"] = state.Fields["channel-name"].Trim(), ["kind"] = kind,
+                    ["description"] = state.Fields["description"], ["soft_limit"] = capacity,
+                    ["access"] = state.EditRoles.Count == 0 ? "public" : "restricted",
+                    ["role_ids"] = state.EditRoles.Where(r => app.Roles.Any(role => role.Id == r)).ToArray(),
+                };
+                if (kind == "voice")
+                    channel["bindings"] = state.EditBindings
+                        .Where(b => app.Channels.Any(ch => ch.Id == b && ch.Kind == "broadcast")).ToArray();
                 if (await session.AdminAsync(client => client.SaveChannelAsync(cid, channel)))
                 {
-                    state.AdminChannel = cid ?? app.Channels.LastOrDefault(c => c.Name == channel.name)?.Id ?? state.AdminChannel;
+                    state.AdminChannel = cid ?? app.Channels.LastOrDefault(c => c.Name == (string?)channel["name"])?.Id ?? state.AdminChannel;
                     state.CloseModal(); LiveShell.Sync(state, app); toast("频道已保存");
                 }
                 break;
+            case "delete-channel":
+                if (!app.Channels.Any(c => c.Id == hit.Value)) break;
+                state.AdminChannel = hit.Value; state.PendingDeleteChannel = hit.Value; state.Open("channel-delete"); break;
             case "click":
                 if (!app.Channels.Any(c => c.Id == state.AdminChannel)) break;
                 state.PendingDeleteChannel = state.AdminChannel; state.Open("channel-delete"); break;

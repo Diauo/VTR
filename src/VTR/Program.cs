@@ -51,6 +51,7 @@ internal static class Program
         {
             var relations = await client.SessionChannelsAsync();
             var app = new AppState { Session = session, Channels = await client.ChannelsAsync(), Members = await client.MembersAsync(),
+                Presence = await client.PresenceAsync(),
                 Roles = session.User?.IsAdmin == true ? (await client.RolesAsync()).ToList() : (session.User?.Roles ?? []).ToList(),
                 Administration = session.User?.IsAdmin == true ? await client.AdminSnapshotAsync() : null, Connected = true, Status = "已连接", Listening = relations.Channels.Select(c => c.Id).ToHashSet(), TxChannelId = relations.TxChannelId };
             var state = new ShellState { Live = app, Page = screen, ErrorText = "" };

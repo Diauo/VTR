@@ -56,6 +56,10 @@ public sealed class AudioService : IDisposable
 
     public int InputDeviceNumber { get; set; } = -1;   // -1 = 系统默认
     public int OutputDeviceNumber { get; set; } = -1;
+
+    /// <summary>按住“测试麦克风”时把采集到的声音直接送到扬声器（监听）。</summary>
+    public bool MonitorMic { get; set; }
+    BufferedWaveProvider? _monitorBuf;
     public bool Capturing => _capture is not null;
 
     public static string[] InputDevices()
@@ -188,6 +192,12 @@ public sealed class AudioService : IDisposable
         wo.Play();
         _output = wo;
 
+        // 麦克风监听缓冲区常驻；没人监听时它就是空的，mixer 会补静音。
+        _monitorBuf ??= new BufferedWaveProvider(new WaveFormat(SampleRate, 16, 1))
+        {
+            BufferDuration = TimeSpan.FromMilliseconds(150), DiscardOnBufferOverflow = true, ReadFully = true,
+        };
+        lock (_mixGate) { _mixer.AddMixerInput(_monitorBuf.ToSampleProvider()); }
         // 重建 mixer 后把已知的远端流接回来
         lock (_mixGate) foreach (var id in _known.ToArray()) EnsureRemote(id);
         UI.Log.Info($"扬声器已启动: {Name(WaveOut.DeviceCount, deviceNumber, n => WaveOut.GetCapabilities(n).ProductName)}");
@@ -401,6 +411,7 @@ public sealed class AudioService : IDisposable
             {
                 if (!ReferenceEquals(sender, _capture)) return;
                 MicLevel?.Invoke(RmsLevel(pcm));
+                if (MonitorMic) _monitorBuf?.AddSamples(ShortToBytes(pcm), 0, pcm.Length * 2);
                 FrameReady?.Invoke(pcm);
             }
         }
@@ -408,6 +419,13 @@ public sealed class AudioService : IDisposable
         {
             CaptureFailed?.Invoke("麦克风采集异常：" + ex.Message);
         }
+    }
+
+    static byte[] ShortToBytes(short[] samples)
+    {
+        var bytes = new byte[samples.Length * 2];
+        Buffer.BlockCopy(samples, 0, bytes, 0, bytes.Length);
+        return bytes;
     }
 
     private static string Name(int count, int index, Func<int, string> get)

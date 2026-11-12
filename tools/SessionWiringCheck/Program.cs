@@ -62,7 +62,10 @@ foreach (var mode in new[] { "匿名", "令牌", "账号" })
     shell.Emergency = false; LiveShell.Sync(shell, app, _ => .6f);
     Check(shell.MemberStatus(0) == "发射中" && shell.MemberChannel(0) == "语音频道", "First roster member was replaced by fake self state");
     shell.ContextMenu(new Hit { Action = "channel", Value = "locked" }, new PointF(20, 80));
-    Check(shell.MenuItems.All(m => !m.Enabled && m.Text.Contains("无权进入该频道")), "Denied context actions aren't disabled with a reason");
+    Check(shell.MenuItems.Where(m => m.Action is "join-tx" or "join-listen" or "leave")
+              .All(m => !m.Enabled && m.Text.Contains("无权进入该频道")), "Denied context actions aren't disabled with a reason");
+    Check(shell.MenuItems.Any(m => m.Action == "edit-channel") && shell.MenuItems.Any(m => m.Action == "delete-channel"),
+          "Admin channel actions missing from the flat context menu");
     string toast = ""; controller.Toast += text => toast = text;
     int before = server.Requests.Count;
     foreach (string operation in new[] { "select", "join", "leave" }) await controller.ChangeChannelAsync(operation, "locked");
