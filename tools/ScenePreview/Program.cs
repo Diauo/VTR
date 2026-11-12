@@ -7,14 +7,16 @@ string directory;
 IEnumerable<(int Width, int Height, float Scale, string Screen, string Name)> jobs;
 if (args.Length > 0 && args[0] == "--render")
 {
-    var r = RenderRequest.Parse(args); directory = Path.GetDirectoryName(Path.GetFullPath(r.Output))!;
+    var r = RenderRequest.Parse(args);
+    if (r.Source != "demo") throw new ArgumentException("Use VTR.exe for api rendering; ScenePreview is offline only.");
+    directory = Path.GetDirectoryName(Path.GetFullPath(r.Output))!;
     jobs = [(r.Width, r.Height, r.Scale, r.Screen, Path.GetFileNameWithoutExtension(r.Output))];
 }
 else
 {
     directory = args.Length > 0 ? args[0] : "docs/prototype-renders";
     var all = new List<(int, int, float, string, string)>();
-    foreach (string page in PrototypeState.Screens) all.Add((1120, 760, 1, page, page + "-1120x760@1"));
+    foreach (string page in DemoState.Screens) all.Add((1120, 760, 1, page, page + "-1120x760@1"));
     foreach (string page in new[] { "lobby", "vr", "roles", "broadcast" }) all.Add((1680, 1140, 1.5f, page, page + "-1680x1140@1.5"));
     foreach (string page in new[] { "lobby", "vr" }) all.Add((960, 700, 1, page, page + "-960x700@1"));
     jobs = all;
@@ -23,7 +25,7 @@ Directory.CreateDirectory(directory);
 int count = 0;
 foreach (var (width, height, scale, page, name) in jobs)
 {
-    var state = PrototypeState.Fixture(page); var canvas = new RecordingCanvas();
+    var state = DemoState.Fixture(page); var canvas = new RecordingCanvas();
     using var scene = new Scene(canvas, new Size(width, height), scale, state);
     PrototypeScene.Draw(scene, state);
     foreach (var hit in scene.Hits)

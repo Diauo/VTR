@@ -3,44 +3,45 @@ using System.Globalization;
 
 namespace VTR.UI;
 
-// This model is deliberately isolated from Services, configuration, devices and disk.
-public sealed class PrototypeState
+// Shared shell interaction state; demo fixtures live only in DemoState.
+
+public class ShellState
 {
+    public AppState? Live;
+    public int ChannelScroll;
+    public float? MicLevel;
+    public readonly Dictionary<string, float> MemberLevels = new();
+    public VTR.Services.ChannelRow? CurrentChannel => Live?.Channels.FirstOrDefault(c => c.Id == Selected);
+    public string ChannelName(string id) => Live?.Channels.FirstOrDefault(c => c.Id == id)?.Name ?? id;
+    public bool IsBroadcast => Live == null ? Selected == "全体广播" : CurrentChannel?.Kind == "broadcast";
+    public bool CanEnter => Live == null || CurrentChannel?.CanEnter == true;
+    public bool CanSelect => CanEnter && (Live == null || IsBroadcast || CurrentChannel?.CanTransmit == true);
     public static readonly string[] Screens = ["login", "lobby", "broadcast", "vr", "admin", "roles", "roles-delete", "settings", "confirm", "upload", "error", "disconnect"];
-    public string Page = "lobby", Selected = "公共频道", Target = "公共频道", AdminChannel = "公共频道";
-    public bool Admin = true, Talking, Emergency, BroadcastBusy;
+    public string Page = "lobby", Selected = "", Target = "", AdminChannel = "";
+    public bool Admin, Talking, Emergency, BroadcastBusy;
     public static readonly string[] RoleNames = ["战争铁匠", "凡人辅助军", "后勤辎重队", "前线督导"];
     public static readonly string[] ChannelNames = ["全体广播", "公共频道", "指挥频道"];
-    public readonly Dictionary<string, string> RoleLabels = RoleNames.ToDictionary(name => name, name => name);
+    public readonly Dictionary<string, string> RoleLabels = new();
     public readonly Dictionary<string, string> LastGrantedRole = new();
     public string RoleLabel(string role) => RoleLabels.GetValueOrDefault(role, role);
-    public readonly Dictionary<string, bool> RoleAdmins = RoleNames.ToDictionary(role => role, role => role == "战争铁匠");
+    public readonly Dictionary<string, bool> RoleAdmins = new();
     public string PendingDeleteRole = "";
     public bool MappingCanTrigger(string key) => Switches.GetValueOrDefault(key + ":left") != Switches.GetValueOrDefault(key + ":right");
-    public string SelectedRole = "前线督导", RoleMember = "秋风";
+    public string SelectedRole = "", RoleMember = "";
     public int MemberAnchor = -1, TemporaryScroll;
     public readonly HashSet<int> SelectedMembers = [];
-    public readonly Dictionary<string, HashSet<string>> MemberRoles = new()
-    {
-        ["指挥官"] = ["战争铁匠"], ["秋风"] = ["前线督导"], ["青山"] = ["前线督导"],
-        ["白露"] = ["前线督导"], ["远航"] = ["前线督导"], ["晨星"] = ["前线督导"],
-        ["山海"] = ["前线督导"], ["流云"] = ["凡人辅助军"], ["松涛"] = [],
-        ["栗子"] = ["凡人辅助军"], ["飞羽"] = ["后勤辎重队"], ["星河"] = ["后勤辎重队"],
-    };
-    public readonly Dictionary<string, string> RoleDescriptions = new()
-    { ["战争铁匠"] = "服务器管理", ["前线督导"] = "活动现场指挥", ["凡人辅助军"] = "日常通话", ["后勤辎重队"] = "临时来访" };
-    public readonly Dictionary<string, HashSet<string>> RoleChannels = new()
-    { ["战争铁匠"] = ["公共频道", "指挥频道", "全体广播"], ["前线督导"] = ["公共频道", "指挥频道"], ["凡人辅助军"] = ["公共频道", "全体广播"], ["后勤辎重队"] = ["公共频道"] };
-    public readonly Dictionary<string, HashSet<string>> ChannelRoles = new()
-    { ["公共频道"] = ["战争铁匠", "凡人辅助军", "后勤辎重队", "前线督导"], ["指挥频道"] = ["战争铁匠", "前线督导"], ["全体广播"] = ["战争铁匠", "凡人辅助军"] };
+    public readonly Dictionary<string, HashSet<string>> MemberRoles = new();
+    public readonly Dictionary<string, string> RoleDescriptions = new();
+    public readonly Dictionary<string, HashSet<string>> RoleChannels = new();
+    public readonly Dictionary<string, HashSet<string>> ChannelRoles = new();
     public string EditingChannel = "";
     public readonly HashSet<string> EditRoles = [];
-    public readonly List<string> TemporaryChannels = ["指挥频道", "后勤频道"];
+    public readonly List<string> TemporaryChannels = [];
     public bool RoleCanSave => !string.IsNullOrWhiteSpace(Fields["role-name"]);
     public bool EditorCanSave => true;
     public IEnumerable<string> AvailableRoles => RoleLabels.Keys;
     public bool LastAdminRole(string role) => RoleAdmins.GetValueOrDefault(role) && RoleAdmins.Values.Count(admin => admin) == 1;
-    public string OwnRole => MemberRoles.GetValueOrDefault("指挥官")?.FirstOrDefault() is string role ? RoleLabel(role) : "无身份";
+    public string OwnRole => Live != null ? Live.OwnRole : MemberRoles.GetValueOrDefault("指挥官")?.FirstOrDefault() is string role ? RoleLabel(role) : "无身份";
     public IEnumerable<string> MembersInRole => Members.Where(m => MemberRoles.GetValueOrDefault(m.Name)?.Contains(SelectedRole) == true).Select(m => m.Name);
     public void SelectMember(string name, bool shift = false, bool control = false)
     {
@@ -65,34 +66,21 @@ public sealed class PrototypeState
         foreach (string ch in ChannelNames) Switches["role-channel:" + ch] = RoleChannels[role].Contains(ch);
         RoleMember = MembersInRole.FirstOrDefault() ?? "";
     }
-    public PrototypeState()
-    {
-        SelectRole(SelectedRole);
-        foreach (string key in new[] { "map:发射:left", "map:发射:trigger", "map:向前循环切换:right", "map:向后循环切换:right", "map:向后循环切换:trigger", "temp:指挥频道:left", "temp:指挥频道:trigger", "temp:后勤频道:right", "temp:后勤频道:grip" }) Switches[key] = true;
-    }
     public int SoftCapacity = 80, MemberScroll;
-    public readonly List<(string Name, string Channel, string Status)> Members =
-    [
-        ("指挥官", "公共频道", "收听"), ("秋风", "公共频道", "收听"),
-        ("栗子", "全体广播", "发射中"), ("青山", "公共频道", "收听"),
-        ("白露", "公共频道", "已禁言"), ("远航", "公共频道", "收听"),
-        ("晨星", "公共频道", "收听"), ("山海", "全体广播", "收听"),
-        ("流云", "全体广播", "发射中"), ("松涛", "—", "空闲"),
-        ("飞羽", "—", "空闲"), ("星河", "—", "空闲"),
-    ];
-    public string MemberChannel(int index) => index == 0 ? (Target.Length > 0 ? Target : JoinedChannels.FirstOrDefault() ?? "—") : Members[index].Channel;
-    public string MemberStatus(int index) => index == 0 ? SelfStatus : Members[index].Status;
-    public int ChannelCount(string channel) => Enumerable.Range(0, Members.Count).Count(i => MemberChannel(i) == channel);
-    public int Occupancy => ChannelCount(Selected);
+    public readonly List<(string Name, string Channel, string Status)> Members = [];
+    public string MemberChannel(int index) => Live == null && index == 0 ? (Target.Length > 0 ? Target : JoinedChannels.FirstOrDefault() ?? "—") : Members[index].Channel;
+    public string MemberStatus(int index) => Live == null && index == 0 ? SelfStatus : Members[index].Status;
+    public int ChannelCount(string channel) => Live?.Channels.FirstOrDefault(c => c.Name == channel)?.Online ?? Enumerable.Range(0, Members.Count).Count(i => MemberChannel(i) == channel);
+    public int Occupancy => CurrentChannel?.Online ?? ChannelCount(Selected);
     public int VisibleMemberRows(float height) => Math.Max(1, (int)((height - 28 - 134) / 32));
     public int MaxMemberScroll(float height) => Math.Max(0, Members.Count - VisibleMemberRows(height));
     public void ScrollMembers(int rows, float height) => MemberScroll = Math.Clamp(MemberScroll + rows, 0, MaxMemberScroll(height));
     public void DragMembers(Hit hit, float y) => MemberScroll = (int)MathF.Round(Math.Clamp((y - hit.Bounds.Top) / hit.Bounds.Height, 0, 1) * hit.Max);
-    public readonly HashSet<string> JoinedChannels = ["公共频道"];
-    public bool Listening => JoinedChannels.Contains(Selected);
-    public bool Transmitting => Listening && Target == Selected;
-    public string SelfStatus => Emergency ? "已禁言" : Talking && Target.Length > 0 ? "发射中" : JoinedChannels.Count > 0 ? "收听" : "空闲";
-    public string Playback = "播放中", Toast = "", Focus = "", Pressed = "", Hover = "", SelectedTrack = "开场进行曲";
+    public readonly HashSet<string> JoinedChannels = [];
+    public bool Listening => Live?.Listening.Contains(Selected) ?? JoinedChannels.Contains(Selected);
+    public bool Transmitting => Listening && (Live?.TxChannelId ?? Target) == Selected;
+    public string SelfStatus => Emergency ? "已禁言" : Talking && Target.Length > 0 ? "发射中" : (Live?.Listening.Count ?? JoinedChannels.Count) > 0 ? "收听" : "空闲";
+    public string Playback = "—", Toast = "", Focus = "", Pressed = "", Hover = "", SelectedTrack = "";
     public DateTime ToastUntil;
     public readonly List<string> Modals = [];
     public string Modal => Modals.LastOrDefault() ?? "";
@@ -103,8 +91,8 @@ public sealed class PrototypeState
     public PointF ParentMenuAt;
     public readonly Dictionary<string, string> Fields = new()
     {
-        ["address"] = "https://radio.example.test", ["callsign"] = "指挥官", ["token"] = "", ["username"] = "", ["password"] = "",
-        ["channel-name"] = "公共频道", ["description"] = "任务协调与公共通话", ["capacity"] = "80", ["file"] = "开场进行曲.wav", ["file-size"] = "8.4 MB",
+        ["address"] = "http://127.0.0.1:49061", ["callsign"] = "", ["token"] = "", ["username"] = "", ["password"] = "",
+        ["role-name"] = "", ["role-description"] = "", ["channel-name"] = "", ["description"] = "", ["capacity"] = "80", ["file"] = "", ["file-size"] = "",
     };
     public readonly Dictionary<string, string> Choices = new()
     {
@@ -112,22 +100,8 @@ public sealed class PrototypeState
     };
     public readonly Dictionary<string, bool> Switches = new() { ["listen"] = true, ["transmit"] = true, ["remember"] = true, ["auto"] = false, ["startup"] = false };
     public readonly Dictionary<string, float> Sliders = new() { ["volume"] = 65, ["cache"] = 200, ["enter"] = .20f, ["exit"] = .28f, ["debounce"] = 80 };
-    public string ErrorText = "连接测试失败：示例服务器不可用。", Punishment = "移出服务器";
-    public string Member = "秋风";
-    public static PrototypeState Fixture(string screen)
-    {
-        if (!Screens.Contains(screen)) throw new ArgumentException("Unknown screen: " + screen);
-        var s = new PrototypeState();
-        if (screen is "lobby" or "broadcast" or "vr" or "admin" or "roles" or "settings") s.Page = screen;
-        else s.Modals.Add(screen);
-        if (screen == "roles-delete") { s.Page = "roles"; s.PendingDeleteRole = s.SelectedRole; }
-        if (screen == "admin") s.Activate(new Hit { Action = "edit-channel", Enabled = true });
-        s.Toast = "";
-        if (screen == "broadcast") { s.Selected = "全体广播"; s.BroadcastBusy = true; }
-        // Demonstrate a Shift range followed by a Ctrl selection in the required lobby renders.
-        if (screen == "lobby") { s.SelectMember("秋风"); s.SelectMember("青山", shift: true); s.SelectMember("远航", control: true); }
-        return s;
-    }
+    public string ErrorText = "", Punishment = "移出服务器";
+    public string Member = "";
     public void Notify(string label)
     {
         Toast = "已点击：" + label;
@@ -250,6 +224,18 @@ public sealed class PrototypeState
     {
         if (h.Action is not ("member" or "channel")) return;
         CloseMenu(); MenuAt = at; MenuKey = h.Action;
+        if (Live != null)
+        {
+            if (h.Action == "member") { SelectMember(h.Value); return; }
+            Selected = h.Value;
+            var channel = CurrentChannel;
+            bool allowed = channel?.CanEnter == true;
+            bool exclusive = BroadcastBusy && channel?.Kind != "broadcast";
+            string reason = !allowed ? " · 无权进入该频道" : exclusive ? " · 广播进行中，独占" : "";
+            MenuItems.Add(("加入收听" + reason, "join-listen", h.Value, allowed && !exclusive && !Listening));
+            MenuItems.Add(("退出收听" + (!allowed ? " · 无权进入该频道" : ""), "leave", h.Value, allowed && Listening));
+            return;
+        }
         if (h.Action == "member")
         {
             int index = Members.FindIndex(m => m.Name == h.Value);

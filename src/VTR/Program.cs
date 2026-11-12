@@ -1,5 +1,6 @@
 using System.Globalization;
 using VTR.UI;
+using VTR.Services;
 namespace VTR;
 internal static class Program
 {
@@ -12,7 +13,8 @@ internal static class Program
             try
             {
                 var request = RenderRequest.Parse(args);
-                var state = PrototypeState.Fixture(request.Screen);
+                using var client = request.Source == "api" ? new ControlClient { BaseUrl = Environment.GetEnvironmentVariable("VTR_CONTROL_URL") ?? "http://127.0.0.1:49061" } : null;
+                var state = request.Source == "demo" ? DemoState.Fixture(request.Screen) : ApiStateAsync(client!, request.Screen).GetAwaiter().GetResult();
                 using var bitmap = new Bitmap(request.Width, request.Height);
                 using (var graphics = Graphics.FromImage(bitmap))
                 using (var canvas = new GdiCanvas(graphics))
@@ -24,6 +26,28 @@ internal static class Program
             catch (Exception ex) { Console.Error.WriteLine("RENDER_FAIL " + ex.Message); Environment.ExitCode = 1; }
             return;
         }
+        Application.ThreadException += (_, e) => { Log.Crash(e.Exception); MessageBox.Show("发生错误，请查看 vtr-client.log", "VTR"); };
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Crash(e.ExceptionObject as Exception);
         Application.Run(new MainForm());
     }
+    static async Task<ShellState> ApiStateAsync(ControlClient client, string screen)
+    {
+        string callsign = Environment.GetEnvironmentVariable("VTR_CALLSIGN") ?? "VTR";
+        string? token = Environment.GetEnvironmentVariable("VTR_TOKEN"), username = Environment.GetEnvironmentVariable("VTR_USERNAME");
+        var session = token != null ? await client.JoinTokenAsync(token, callsign) : username != null
+            ? await client.JoinAccountAsync(username, Environment.GetEnvironmentVariable("VTR_PASSWORD") ?? "", callsign) : await client.JoinAnonAsync(callsign);
+        try
+        {
+            var relations = await client.SessionChannelsAsync();
+            var app = new AppState { Session = session, Channels = await client.ChannelsAsync(), Members = await client.MembersAsync(),
+                Roles = (session.User?.Roles ?? []).ToList(), Connected = true, Status = "已连接", Listening = relations.Channels.Select(c => c.Id).ToHashSet(), TxChannelId = relations.TxChannelId };
+            var state = new ShellState { Live = app, Page = screen, ErrorText = "" };
+            state.Fields["address"] = client.BaseUrl; state.Fields["callsign"] = session.Callsign;
+            LiveShell.Sync(state, app);
+            if (screen is "login" or "error" or "disconnect" or "confirm" or "upload" or "roles-delete") state.Open(screen);
+            return state;
+        }
+        finally { await client.LeaveAsync(); }
+    }
+
 }

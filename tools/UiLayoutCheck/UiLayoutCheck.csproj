@@ -2,7 +2,11 @@
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><NoWarn>CS8600;CS8602</NoWarn></PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/VTR/UI/Scene.cs" Link="Scene.cs" />
-    <Compile Include="../../src/VTR/UI/PrototypeState.cs" Link="PrototypeState.cs" />
+    <Compile Include="../../src/VTR/UI/ShellState.cs" Link="ShellState.cs" />
+    <Compile Include="../../src/VTR/UI/DemoState.cs" Link="DemoState.cs" />
+    <Compile Include="../../src/VTR/UI/AppState.cs" Link="AppState.cs" />
+    <Compile Include="../../src/VTR/Services/ControlModels.cs" Link="ControlModels.cs" />
+    <Compile Include="../../src/VTR/Services/ControlClient.cs" Link="ControlClient.cs" />
     <Compile Include="../../src/VTR/UI/PrototypeScene.cs" Link="PrototypeScene.cs" />
     <Compile Include="../../src/VTR/UI/RenderRequest.cs" Link="RenderRequest.cs" />
   </ItemGroup>

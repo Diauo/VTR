@@ -6,7 +6,14 @@ namespace VTR.Services;
 
 public sealed record ChannelInfo(
     string Id, string Name, string Kind, string Access, int Priority,
-    bool CanListen, bool CanTransmit, bool CanManage);
+    bool CanListen, bool CanTransmit, bool CanManage)
+{
+    public bool CanEnter { get; init; }
+    public string[] RoleIds { get; init; } = [];
+    public int Online { get; init; }
+    public int SoftLimit { get; init; }
+    public string Description { get; init; } = "";
+}
 
 public sealed record TalkTarget(string ChannelId, string Name, bool TalkAllowed, string Token);
 public sealed record BindingTarget(string ChannelId, string Name, int Priority, string Token);
@@ -23,7 +30,10 @@ public sealed record Recipe(long Version, TalkTarget? Talk, List<BindingTarget> 
 
 public sealed record JoinResult(
     string Sid, string Identity, string Callsign,
-    List<ChannelInfo> Channels, string ServerWs, int CacheLimitMb);
+    List<ChannelInfo> Channels, string ServerWs, int CacheLimitMb)
+{
+    public SessionUser? User { get; init; }
+}
 
 /// <summary>VTR 控制服务客户端。所有鉴权/频道/媒体凭证都由服务端决定，本地不做权限判断。</summary>
 public sealed class ControlClient : IDisposable
@@ -75,24 +85,48 @@ public sealed class ControlClient : IDisposable
     }
 
     private sealed record JoinDto(string Sid, string Identity, string Callsign,
-        List<ChannelDto> Channels, ServerDto Server, UserDto? User);
-    private sealed record UserDto(bool IsAdmin);
+        List<ChannelDto> Channels, ServerDto Server, SessionUser? User);
     public sealed record AuthModes(bool Anon, bool Token, bool Account);
     public sealed record ServerInfo(bool Ok, string Name, AuthModes AuthModes, int AudioCacheLimitMB, string Version);
     public async Task<ServerInfo> ServerInfoAsync(CancellationToken ct = default)
-        => await _http.GetFromJsonAsync<ServerInfo>(BaseUrl + "/api/server/info", J, ct) ?? throw new ApiException("空响应");
+        => await GetAsync<ServerInfo>("/api/server/info", ct);
     private sealed record ChannelDto(string Id, string Name, string Kind, string Access, int Priority,
-        Dictionary<string, bool> Permissions);
+        Dictionary<string, bool>? Permissions, bool? CanEnter, bool? CanTransmit, string[]? RoleIds, int Online, int SoftLimit, string? Description);
     private sealed record ServerDto(string Ws, int AudioCacheLimitMb);
     private sealed record RecipeDto(long Version, TalkDto? Talk, List<BindDto> Bindings, List<BindDto>? Listen, List<string>? Channels, string? TxChannelId);
     private sealed record TalkDto(string ChannelId, string Name, bool TalkAllowed, string Token);
     private sealed record BindDto(string ChannelId, string Name, int Priority, string Token);
 
-    private static List<ChannelInfo> Map(List<ChannelDto> list) => list.Select(c => new ChannelInfo(
-        c.Id, c.Name, c.Kind, c.Access, c.Priority,
-        c.Permissions.GetValueOrDefault("listen"),
-        c.Permissions.GetValueOrDefault("transmit"),
-        c.Permissions.GetValueOrDefault("manage"))).ToList();
+    private static ChannelRow Row(ChannelDto c) => new()
+    {
+        Id = c.Id, Name = c.Name, Kind = c.Kind, Access = c.Access, Priority = c.Priority,
+        Permissions = new(c.Permissions?.GetValueOrDefault("listen") == true,
+            c.Permissions?.GetValueOrDefault("transmit") == true, c.Permissions?.GetValueOrDefault("manage") == true),
+        CanEnter = c.CanEnter ?? c.Permissions?.GetValueOrDefault("listen") == true,
+        CanTransmit = c.CanTransmit ?? c.Permissions?.GetValueOrDefault("transmit") == true,
+        RoleIds = c.RoleIds ?? [], Online = c.Online, SoftLimit = c.SoftLimit, Description = c.Description ?? ""
+    };
+    private static List<ChannelInfo> Map(List<ChannelDto> list) => list.Select(c => Row(c).ToInfo()).ToList();
+
+    private async Task<T> GetAsync<T>(string path, CancellationToken ct = default)
+    {
+        using var res = await _http.GetAsync(BaseUrl + path, ct);
+        var text = await res.Content.ReadAsStringAsync(ct);
+        if (!res.IsSuccessStatusCode) throw new ApiException(ExtractError(text) ?? $"HTTP {(int)res.StatusCode}", (int)res.StatusCode);
+        return JsonSerializer.Deserialize<T>(text, J) ?? throw new ApiException("空响应");
+    }
+
+    public async Task<List<ChannelRow>> ChannelsAsync(CancellationToken ct = default)
+    {
+        if (Sid is null) return [];
+        var result = await GetAsync<ChannelsDto>("/api/channels?sid=" + Uri.EscapeDataString(Sid), ct);
+        Channels = Map(result.Channels);
+        return result.Channels.Select(Row).ToList();
+    }
+
+    public Task<RoleInfo[]> RolesAsync() => GetAsync<RoleInfo[]>("/api/roles");
+    public Task<RoleInfo[]> SessionRolesAsync(CancellationToken ct = default)
+        => GetAsync<RoleInfo[]>("/api/session/roles?sid=" + Uri.EscapeDataString(Sid ?? ""), ct);
 
     public async Task<JoinResult> JoinAnonAsync(string callsign, CancellationToken ct = default)
         => await JoinAsync(new { mode = "anon", callsign }, ct);
@@ -113,7 +147,7 @@ public sealed class ControlClient : IDisposable
         Channels = Map(d.Channels);
         ServerWs = d.Server.Ws;
         CacheLimitMb = d.Server.AudioCacheLimitMb;
-        return new JoinResult(d.Sid, d.Identity, d.Callsign, Channels, ServerWs, CacheLimitMb);
+        return new JoinResult(d.Sid, d.Identity, d.Callsign, Channels, ServerWs, CacheLimitMb) { User = d.User };
     }
 
     public Task<Recipe> SelectChannelAsync(string channelId, CancellationToken ct = default)
@@ -173,7 +207,12 @@ public sealed class ControlClient : IDisposable
 
     private sealed record ChannelsDto(List<ChannelDto> Channels);
 
-    public sealed record Member(string Identity, string Name, string ChannelId, string ChannelName);
+    public sealed record Member(string Identity, string Name, string ChannelId, string ChannelName)
+    {
+        public bool Muted { get; init; }
+        public bool Online { get; init; } = true;
+        public string[] RoleIds { get; init; } = [];
+    }
 
     public async Task<List<Member>> MembersAsync(CancellationToken ct = default)
     {
@@ -182,13 +221,13 @@ public sealed class ControlClient : IDisposable
         var list = new List<Member>();
         foreach (var (cid, room) in body.Rooms)
             foreach (var m in room.Members)
-                list.Add(new Member(m.Identity, m.Name, cid, room.Name));
+                list.Add(new Member(m.Identity, m.Name ?? m.Identity, cid, room.Name) { Muted = m.Muted, Online = m.Online ?? true, RoleIds = m.RoleIds ?? [] });
         return list;
     }
 
     private sealed record MembersDto(Dictionary<string, RoomDto> Rooms);
     private sealed record RoomDto(string Name, List<MemberDto> Members);
-    private sealed record MemberDto(string Identity, string Name);
+    private sealed record MemberDto(string Identity, string? Name, bool Muted, bool? Online, string[]? RoleIds);
 
     public async Task KickAsync(string identity, int hours = 24, string reason = "", CancellationToken ct = default)
     {

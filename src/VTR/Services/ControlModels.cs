@@ -1,0 +1,35 @@
+using System.Text.Json.Serialization;
+
+namespace VTR.Services;
+
+public sealed record ChannelPermissions(bool Listen, bool Transmit, bool Manage);
+
+public sealed record ChannelRow
+{
+    public string Id { get; init; } = "";
+    public string Name { get; init; } = "";
+    public string Kind { get; init; } = "voice";
+    public string Access { get; init; } = "public";
+    public string Description { get; init; } = "";
+    public int Priority { get; init; }
+    public int Online { get; init; }
+    public int SoftLimit { get; init; }
+    public bool CanEnter { get; init; }
+    public bool CanTransmit { get; init; }
+    public string[] RoleIds { get; init; } = [];
+    public ChannelPermissions Permissions { get; init; } = new(false, false, false);
+    public ChannelInfo ToInfo() => new(Id, Name, Kind, Access, Priority, Permissions.Listen, CanTransmit, Permissions.Manage)
+    { CanEnter = CanEnter, RoleIds = RoleIds, Online = Online, SoftLimit = SoftLimit, Description = Description };
+}
+
+public sealed record RoleInfo
+{
+    public string Id { get; init; } = "";
+    public string Name { get; init; } = "";
+    public string Description { get; init; } = "";
+    [JsonPropertyName("is_admin")] public bool IsAdmin { get; init; }
+    public string[] Members { get; init; } = [];
+    public string[] Channels { get; init; } = [];
+}
+
+public sealed record SessionUser(string Id, string Name, bool IsAdmin, RoleInfo[] Roles);

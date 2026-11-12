@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/VTR/Services/ControlClient.cs" Link="ControlClient.cs" />
+    <Compile Include="../../src/VTR/Services/ControlModels.cs" Link="ControlModels.cs" />
+    <Compile Include="../../src/VTR/UI/AppState.cs" Link="AppState.cs" />
+    <Compile Include="../../src/VTR/UI/SessionController.cs" Link="SessionController.cs" />
+    <Compile Include="../../src/VTR/UI/ShellState.cs" Link="ShellState.cs" />
+    <Compile Include="../../src/VTR/UI/LiveShell.cs" Link="LiveShell.cs" />
+    <Compile Include="../../src/VTR/UI/Scene.cs" Link="Scene.cs" />
+    <Compile Include="../../src/VTR/UI/PrototypeScene.cs" Link="PrototypeScene.cs" />
+  </ItemGroup>
+</Project>

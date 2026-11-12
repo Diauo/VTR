@@ -24,10 +24,10 @@ public sealed class Scene : IDisposable
         Text = Color.FromArgb(25, 25, 25), Secondary = Color.FromArgb(75, 75, 75), Muted = Color.FromArgb(160, 160, 160),
         Accent = Color.FromArgb(35, 35, 35), Danger = Color.FromArgb(185, 30, 30);
     readonly ICanvas canvas;
-    readonly PrototypeState state;
+    readonly ShellState state;
     public readonly List<Hit> Hits = [];
     public readonly float Width, Height, Scale;
-    public Scene(ICanvas graphics, Size size, float scale, PrototypeState state)
+    public Scene(ICanvas graphics, Size size, float scale, ShellState state)
     {
         canvas = graphics; this.state = state; Scale = scale; Width = size.Width / scale; Height = size.Height / scale;
         canvas.Begin(size, scale, Background);

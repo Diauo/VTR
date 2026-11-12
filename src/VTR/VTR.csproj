@@ -16,8 +16,11 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <NoWarn>CA1416;WFO1000</NoWarn>
   </PropertyGroup>
-  <!-- Keep backend sources untouched and completely outside the prototype executable. -->
+  <!-- Batch 8A includes only the control and room/audio services needed by the shell. -->
   <ItemGroup>
-    <Compile Remove="Services/**/*.cs;Config/**/*.cs;third_party/**/*.cs;UI/ViewState.cs;UI/Log.cs" />
+    <Compile Remove="Services/**/*.cs;Config/**/*.cs;third_party/**/*.cs;UI/ViewState.cs" />
+    <Compile Include="Services/ControlClient.cs;Services/ControlModels.cs;Services/RoomVoice.cs;Services/AudioService.cs" />
+    <PackageReference Include="Livekit.Rtc.Dotnet" Version="0.1.4" />
+    <PackageReference Include="NAudio" Version="2.2.1" />
   </ItemGroup>
 </Project>
