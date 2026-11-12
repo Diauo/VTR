@@ -196,12 +196,12 @@ class RolesTests(unittest.TestCase):
                                 {'sid': self.admin['sid'], 'channel_id': bid})
                 self.assertTrue(out['exclusive'])
                 self.assertEqual(out['channels'], [bid])
-                self.assertIsNone(out['txChannelId'])
+                self.assertEqual(out['txChannelId'], bid)
                 self.assertEqual(out['listen'], [])
                 self.assertEqual(out['bindings'], [])
                 self.assertEqual(out['talk']['channelId'], bid)
-                self.assertFalse(out['talk']['talkAllowed'])
-                self.assertFalse(test_penalty.claims(out['talk']['token'])['canPublish'])
+                self.assertTrue(out['talk']['talkAllowed'])
+                self.assertTrue(test_penalty.claims(out['talk']['token'])['canPublish'])
                 removed = {call.args[1]['room'] for call in api.lk_call.call_args_list
                            if call.args[0] == 'RemoveParticipant'}
                 self.assertEqual(removed, old_rooms - {bid})
@@ -210,7 +210,7 @@ class RolesTests(unittest.TestCase):
                 self.assertEqual([ch['id'] for ch in state['channels']], [bid])
                 broadcast = next(ch for ch in state['channels'] if ch['id'] == bid)
                 self.assertTrue(broadcast['canEnter'])
-                self.assertFalse(broadcast['canTransmit'])
+                self.assertTrue(broadcast['canTransmit'])
                 for cid in (self.cid, other_bid):
                     denied = self.join_channel(cid, session=self.admin, status=403)
                     self.assertEqual(denied['detail'], '广播频道独占，请先退出')
@@ -241,7 +241,8 @@ class RolesTests(unittest.TestCase):
                     for ch in channels:
                         allowed = is_admin or ch['id'] not in restricted
                         self.assertIs(ch['canEnter'], allowed)
-                        self.assertIs(ch['canTransmit'], allowed and ch['kind'] == 'voice')
+                        # 匿名可听公开广播但不可发言
+                        self.assertIs(ch['canTransmit'], allowed and not (isinstance(session, dict) and session.get('user') is None and ch['kind'] == 'broadcast'))
             state = self.call('GET', f'/api/session/channels?sid={session["sid"]}')
             self.assertFalse(state['exclusive'])
             self.assertEqual([ch['id'] for ch in state['channels']], [self.cid] if session == self.users[0] else [])
@@ -330,7 +331,7 @@ class RolesTests(unittest.TestCase):
         bid = self.channel(kind='broadcast')
         out = self.join_channel(bid, session=anon)
         self.assertTrue(out['exclusive'])
-        self.assertIsNone(out['txChannelId'])
+        self.assertEqual(out['txChannelId'], bid)
         self.assertFalse(out['talk']['talkAllowed'])
         self.assertFalse(test_penalty.claims(out['talk']['token'])['canPublish'])
         self.call('POST', f'/api/channels/{bid}/playback?sid={anon["sid"]}', {'action': 'stop'})

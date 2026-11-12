@@ -31,9 +31,9 @@ class BgmStateTests(unittest.TestCase):
             audio.setframerate(8000)
             audio.writeframes(b'\0\0' * 80000)
         recipe = self.select(self.users[0], self.bid)
-        self.assertIsNone(recipe['txChannelId'])
-        self.assertFalse(recipe['talk']['talkAllowed'])
-        self.assertFalse(test_penalty.claims(recipe['talk']['token'])['canPublish'])
+        self.assertEqual(recipe['txChannelId'], self.bid)
+        self.assertTrue(recipe['talk']['talkAllowed'])
+        self.assertTrue(test_penalty.claims(recipe['talk']['token'])['canPublish'])
 
     def command(self, action, user=0, **kwargs):
         return api.playback_set(self.bid, dict(action=action, **kwargs), self.users[user]['sid'])

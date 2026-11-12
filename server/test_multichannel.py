@@ -158,7 +158,7 @@ try:
     # ------------------------------------------------------------ 广播独占
     st, r3 = call("/api/session/join-channel", {"sid": sid, "channel_id": b1})
     check("加入广播频道即独占：只剩该广播",
-          st == 200 and r3["channels"] == [b1] and r3["txChannelId"] is None
+          st == 200 and r3["channels"] == [b1] and r3["txChannelId"] == b1
           and r3["exclusive"] is True, r3)
     check("广播独占配方没有其它频道与绑定",
           r3["listen"] == [] and r3["bindings"] == []
@@ -169,9 +169,9 @@ try:
     check("广播中双击普通频道：自动退出广播并切主频道",
           st == 200 and ex2["channels"] == [v2] and ex2["txChannelId"] == v2
           and ex2["exclusive"] is False, (st, ex2))
-    check("广播频道只收听",
-          r3["talk"]["talkAllowed"] is False
-          and claims(r3["talk"]["token"])["video"]["canPublish"] is False, r3.get("talk"))
+    check("广播成员可发射（能进即可发）",
+          r3["talk"]["talkAllowed"] is True
+          and claims(r3["talk"]["token"])["video"]["canPublish"] is True, r3.get("talk"))
 
     # ------------------------------------------------------------ 退出频道
     st, rj = call("/api/session/join-channel", {"sid": sid, "channel_id": v1})
@@ -254,7 +254,7 @@ try:
     # 广播独占接收，不能同时出现在 bindings 里
     st, rb = call("/api/session/select-channel", {"sid": sid, "channel_id": b1})
     check("广播只收听且不重复下发",
-          st == 200 and rb["talk"]["channelId"] == b1 and not rb["talk"]["talkAllowed"]
+          st == 200 and rb["talk"]["channelId"] == b1 and rb["talk"]["talkAllowed"]
           and b1 not in ids(rb, "bindings"),
           (rb.get("talk"), ids(rb, "bindings")))
     call("/api/session/leave-channel", {"sid": sid, "channel_id": b1})

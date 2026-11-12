@@ -487,7 +487,12 @@ def can_enter_channel(c: sqlite3.Connection, s: sqlite3.Row, ch: sqlite3.Row) ->
 
 
 def can_transmit(c: sqlite3.Connection, s: sqlite3.Row, ch: sqlite3.Row) -> bool:
-    return ch["kind"] == "voice" and can_enter_channel(c, s, ch)
+    # 广播与普通频道同模型：能进就能发；是否真发得出去由禁言在发布时另判。
+    if not can_enter_channel(c, s, ch):
+        return False
+    if ch["kind"] == "broadcast":
+        return s["user_id"] is not None   # 匿名进得来也只能听，不占发言
+    return True
 
 
 def permissions_for(c: sqlite3.Connection, user_id: str | None, channel: sqlite3.Row) -> dict:
@@ -719,7 +724,8 @@ def enter_broadcast_exclusive(c: sqlite3.Connection, s: sqlite3.Row, ch: sqlite3
     """进入广播频道 = 独占收听：清空其它所有频道和发射目标。"""
     clear_other_channels(c, s, ch["id"])
     add_member(c, s["sid"], ch["id"])
-    set_tx(c, s["sid"], None)  # broadcasts never grant publishing authority
+    # 广播内只有这一份成员关系：所在即所发，内部记账的发射目标恒等于该广播。
+    set_tx(c, s["sid"], ch["id"])
 
 
 def require_listenable(c: sqlite3.Connection, s: sqlite3.Row, cid: str) -> sqlite3.Row:
@@ -761,7 +767,7 @@ def build_recipe(c: sqlite3.Connection, s: sqlite3.Row) -> dict:
         talk = {"channelId": bc["id"], "name": bc["name"], "kind": bc["kind"],
                 "talkAllowed": allowed, "muted": muted,
                 "token": checked_media_token(c, s["sid"], bc["id"], allowed)}
-        return {"version": recipe_version(c, s), "txChannelId": None,
+        return {"version": recipe_version(c, s), "txChannelId": bc["id"],
                 "talk": talk, "listen": [], "bindings": [], "channels": [bc["id"]],
                 "exclusive": True, "muted": muted}
 

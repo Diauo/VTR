@@ -171,8 +171,8 @@ try:
     st, rb = call("/api/session/select-channel", {"sid": sid, "channel_id": b1})
     check("双击广播频道：独占，清空其它所有频道",
           st == 200 and rb["exclusive"] is True and rb["channels"] == [b1]
-          and rb["txChannelId"] is None and rb["talk"]["channelId"] == b1
-          and rb["talk"]["talkAllowed"] is False and rb["listen"] == [], rb)
+          and rb["txChannelId"] == b1 and rb["talk"]["channelId"] == b1
+          and rb["talk"]["talkAllowed"] is True and rb["listen"] == [], rb)
 
     st, eb = call("/api/session/join-channel", {"sid": sid, "channel_id": v1})
     check("广播独占期间右键加入普通频道：403 且说明先退出广播",
@@ -202,7 +202,7 @@ try:
     st, rj = call("/api/session/join-channel", {"sid": sid, "channel_id": b1})
     check("右击加入广播同样进入独占",
           st == 200 and rj["exclusive"] is True and rj["channels"] == [b1]
-          and rj["txChannelId"] is None, rj)
+          and rj["txChannelId"] == b1, rj)
     call("/api/session/leave-channel", {"sid": sid, "channel_id": b1})
 
     # ------------------------------------------------------------ 用户级禁言

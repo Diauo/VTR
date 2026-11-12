@@ -145,7 +145,7 @@ try:
           st == 200 and set(admin_channels) == set(channels)
           and all(c["canEnter"] for c in admin_channels.values())
           and admin_channels[v_restricted]["canTransmit"]
-          and not admin_channels[b_restricted]["canTransmit"], admin_state)
+          and admin_channels[b_restricted]["canTransmit"], admin_state)
     st, listing = call(f"/api/channels?sid={anon_sid}")
     listed = {c["id"]: c for c in listing.get("channels", [])}
     check("匿名 /api/channels 与管理员显示同样多的频道",
@@ -171,10 +171,10 @@ try:
     st, admin_bc = call("/api/session/select-channel", {"sid": adm["sid"], "channel_id": b_restricted})
     check("管理员可进受限广播且保持独占只收",
           st == 200 and admin_bc.get("exclusive") is True
-          and admin_bc.get("channels") == [b_restricted] and admin_bc.get("txChannelId") is None
+          and admin_bc.get("channels") == [b_restricted] and admin_bc.get("txChannelId") == b_restricted
           and admin_bc.get("listen") == [] and admin_bc.get("bindings") == []
-          and admin_bc["talk"]["talkAllowed"] is False
-          and claims(admin_bc["talk"]["token"])["video"]["canPublish"] is False,
+          and admin_bc["talk"]["talkAllowed"] is True
+          and claims(admin_bc["talk"]["token"])["video"]["canPublish"] is True,
           (st, admin_bc))
     st, denied = call("/api/session/join-channel", {"sid": adm["sid"], "channel_id": v_restricted})
     check("管理员仍受广播独占互斥限制",
