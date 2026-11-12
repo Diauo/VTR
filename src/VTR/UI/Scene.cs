@@ -1,67 +1,108 @@
-using System;
-using System.Collections.Generic;
 using System.Drawing;
+namespace VTR.UI;
 
-namespace VTR.UI
+public interface ICanvas
 {
-    public interface ICanvas
+    void Begin(Size size, float scale, Color background);
+    void Rectangle(RectangleF bounds, Color? fill, Color? stroke);
+    void Ellipse(RectangleF bounds, Color? fill, Color? stroke);
+    void Line(PointF start, PointF end, Color color);
+    void Text(string text, RectangleF bounds, float size, Color color);
+}
+public sealed class Hit
+{
+    public RectangleF Bounds;
+    public string Action = "", Value = "", Label = "";
+    public bool Enabled = true, Hold;
+    public float Min, Max;
+    public string Key => Action + ":" + Value + ":" + Bounds.X + ":" + Bounds.Y;
+}
+// Logical coordinates and hit regions use the same DPI transform.
+public sealed class Scene : IDisposable
+{
+    public static readonly Color Background = Color.White, Panel = Color.FromArgb(246, 246, 246), Border = Color.FromArgb(100, 100, 100),
+        Text = Color.FromArgb(25, 25, 25), Secondary = Color.FromArgb(75, 75, 75), Muted = Color.FromArgb(160, 160, 160),
+        Accent = Color.FromArgb(35, 35, 35), Danger = Color.FromArgb(185, 30, 30);
+    readonly ICanvas canvas;
+    readonly PrototypeState state;
+    public readonly List<Hit> Hits = [];
+    public readonly float Width, Height, Scale;
+    public Scene(ICanvas graphics, Size size, float scale, PrototypeState state)
     {
-        void Begin(Size size,float scale,Color background);
-        void Rectangle(RectangleF bounds,Color? fill,Color? stroke);
-        void Ellipse(RectangleF bounds,Color? fill,Color? stroke);
-        void Line(PointF start,PointF end,Color color);
-        void Polygon(PointF[] points,Color color);
-        void Text(string text,RectangleF bounds,float size,Color color);
+        canvas = graphics; this.state = state; Scale = scale; Width = size.Width / scale; Height = size.Height / scale;
+        canvas.Begin(size, scale, Background);
     }
-    public sealed class Hit
+    public void Dispose() { }
+    public void Box(float x, float y, float w, float h, Color? fill = null, Color? stroke = null) => canvas.Rectangle(new(x, y, w, h), fill, stroke);
+    public void Line(float x, float y, float xx, float yy, Color? color = null) => canvas.Line(new(x, y), new(xx, yy), color ?? Border);
+    public void Dot(float x, float y, bool filled = true, bool valid = true)
     {
-        public RectangleF Bounds; public string Action = "", Value = "", Label = ""; public bool Enabled = true, Hold;
+        if (valid) canvas.Ellipse(new(x - 4, y - 4, 8, 8), filled ? Text : null, Text);
+        else { Line(x - 4, y - 4, x + 4, y + 4); Line(x - 4, y + 4, x + 4, y - 4); }
     }
-    // All coordinates are logical 96-DPI units. One transform serves drawing and hit testing.
-    public sealed class Scene : IDisposable
+    public void Circle(float x, float y, float radius) => canvas.Ellipse(new(x - radius, y - radius, radius * 2, radius * 2), null, Text);
+    public void Label(string text, float x, float y, float w, float h = 24, float size = 14, Color? color = null) => canvas.Text(text, new(x, y, w, h), size, color ?? Text);
+    public Hit Button(string title, float x, float y, float w, string action = "click", string value = "", float h = 30, bool enabled = true, bool selected = false, bool danger = false, bool hold = false, bool active = false)
     {
-        public static readonly Color Background=ColorTranslator.FromHtml("#0B0C0E"), Panel=ColorTranslator.FromHtml("#14171B"), Border=ColorTranslator.FromHtml("#23272C"),
-            Text=ColorTranslator.FromHtml("#F0F3F5"), Secondary=ColorTranslator.FromHtml("#B9BEC4"), Muted=ColorTranslator.FromHtml("#8A9098"), Accent=ColorTranslator.FromHtml("#5BE49B"), Danger=ColorTranslator.FromHtml("#FF8585");
-        readonly ICanvas g;
-        public readonly List<Hit> Hits=new List<Hit>();
-        public float Scale; public float Width, Height; public string Focus="", Hover="";
-        public Scene(ICanvas graphics, Size size, float scale)
+        var hit = new Hit { Bounds = new(x, y, w, h), Action = action, Value = value, Label = title, Enabled = enabled, Hold = hold };
+        bool pressed = state.Pressed == hit.Key;
+        Box(x, y, w, h, active ? Text : pressed ? Color.FromArgb(215, 215, 215) : Background, !enabled ? Muted : danger ? Danger : Border);
+        if (selected) Box(x, y, 4, h, Text);
+        Label(title, x + 8, y, w - 16, h, 14, active ? Background : enabled ? danger ? Danger : Text : Muted);
+        if (state.Focus == hit.Key) Box(x + 2, y + 2, w - 4, h - 4, null, Text);
+        Hits.Add(hit); return hit;
+    }
+    public void Row(string text, float x, float y, float w, string action, string value, bool selected = false, float h = 32)
+    {
+        var hit = Button("", x, y, w, action, value, h, selected: selected); hit.Label = text;
+        Label(text, x + 12, y, w - 20, h);
+    }
+    public void Field(string title, string key, float x, float y, float w, bool secret = false)
+    {
+        Label(title, x, y, w, 22, 12, Secondary);
+        var hit = Button("", x, y + 24, w, "field", key, 32); hit.Label = title;
+        string text = state.Fields.GetValueOrDefault(key, "");
+        Label(secret ? new string('●', text.Length) : text, x + 8, y + 24, w - 16, 32);
+        if (state.Focus == hit.Key) Line(x + 8, y + 31, x + 8, y + 49, Text);
+    }
+    public void Dropdown(string key, float x, float y, float w, float h = 30)
+    {
+        Button(state.Choices[key], x, y, w, "dropdown", key, h);
+        Line(x + w - 18, y + h / 2 - 2, x + w - 14, y + h / 2 + 2, Text);
+        Line(x + w - 14, y + h / 2 + 2, x + w - 10, y + h / 2 - 2, Text);
+    }
+    public void Tick(float x, float y, bool on)
+    {
+        if (on) { Line(x, y + 7, x + 4, y + 11, Text); Line(x + 4, y + 11, x + 12, y + 1, Text); }
+        else Line(x, y + 7, x + 12, y + 7, Muted);
+    }
+    public void Toggle(string title, string key, float x, float y, float w, bool enabled = true, bool? selected = null, string action = "toggle", string value = "", bool round = false)
+    {
+        bool on = selected ?? state.Switches.GetValueOrDefault(key);
+        var hit = new Hit { Bounds = new(x, y, w, 28), Action = action, Value = action == "toggle" ? key : value, Label = title, Enabled = enabled };
+        if (state.Pressed == hit.Key) Box(x, y, w, 28, Panel);
+        if (round)
         {
-            g=graphics; Scale=scale; Width=size.Width/scale; Height=size.Height/scale;
-            g.Begin(size,scale,Background);
+            Circle(x + 10, y + 14, 8);
+            if (on) Dot(x + 10, y + 14);
         }
-        public void Dispose() { }
-        public void Box(float x,float y,float w,float h,Color color,bool outline=false)
-        { g.Rectangle(new RectangleF(x,y,w,h),color,outline ? Border : (Color?)null); }
-        public void Line(float x,float y,float x2,float y2,Color color) { g.Line(new PointF(x,y),new PointF(x2,y2),color); }
-        public void Dot(float x,float y,float radius,Color color) { g.Ellipse(new RectangleF(x-radius,y-radius,radius*2,radius*2),color,null); }
-        public void Label(string text,float x,float y,float w,float h=24,float size=12,Color? color=null)
-        { g.Text(text,new RectangleF(x,y,w,h),size,color??Text); }
-        public void Button(string title,float x,float y,float w,string action,string value="",bool enabled=true,bool primary=false,float h=32,bool hold=false)
-        {
-            Box(x,y,w,h,!enabled?Color.FromArgb(17,19,22):Hover==action+":"+value?Color.FromArgb(46,55,62):primary?Color.FromArgb(30,65,48):Color.FromArgb(27,31,36),true);
-            if(primary) Box(x,y,3,h,Accent);
-            Label(title,x+10,y,w-20,h,12,enabled?(primary?Accent:Text):Muted);
-            if(Focus==action+":"+value) g.Rectangle(new RectangleF(x+2,y+2,w-4,h-4),null,Accent);
-            Hits.Add(new Hit { Bounds=new RectangleF(x,y,w,h),Action=action,Value=value,Label=title,Enabled=enabled,Hold=hold });
-        }
-        public void Field(string caption,string value,float x,float y,float w,string key,bool password=false)
-        {
-            Label(caption,x,y,w,20,11,Secondary); Button(password&&value.Length>0?new string('●',Math.Min(16,value.Length)):value,x,y+23,w,"field",key,true,false,32);
-        }
-        public void Card(string title,string index,float x,float y,float w,float h)
-        { Box(x,y,w,h,Panel,true); Label(index,x+14,y+10,38,24,10,Accent); Label(title,x+53,y+10,w-65,24,15); Line(x+14,y+44,x+w-14,y+44,Border); }
-        public void Meter(float x,float y,float w,float level)
-        { for(int i=0;i<24;i++) Box(x+i*w/24,y,w/24-3,9,i<level*24?Accent:Border); }
-        public void Controller(float x,float y,float w,float h,ViewState s)
-        {
-            float cx=x+w*.44f, cy=y+h*.52f;
-            g.Ellipse(new RectangleF(cx-42,cy-40,84,48),null,Secondary); g.Polygon(new[] { new PointF(cx-23,cy),new PointF(cx+23,cy),new PointF(cx+8,cy+65),new PointF(cx-14,cy+65) },Secondary);
-            Dot(cx,cy-18,9,Border); Dot(cx,cy-18,3,Accent);
-            Dot(cx+23,cy+4,4,s.Trigger?Accent:Secondary); Dot(cx-17,cy+27,4,s.Grip?Accent:Secondary);
-            Line(cx,cy-18,x+14,y+10,Muted); Label("摇杆",x+4,y-10,65,20,11,Secondary);
-            Line(cx+23,cy+4,x+w-60,y+38,Muted); Label("扳机",x+w-62,y+16,60,20,11,s.Trigger?Accent:Secondary);
-            Line(cx-17,cy+27,x+12,y+h-18,Muted); Label("握持",x+4,y+h-14,60,20,11,s.Grip?Accent:Secondary);
-        }
+        else Box(x + 2, y + 6, 16, 16, on ? enabled ? Text : Muted : Background, enabled ? Text : Muted);
+        Label(title, x + 25, y, w - 25, 28, 12, enabled ? Text : Muted);
+        if (state.Focus == hit.Key) Box(x, y, w, 28, null, Border);
+        Hits.Add(hit);
+    }
+    public void Slider(string title, string key, float x, float y, float w, float min, float max)
+    {
+        Label(title, x, y, 88, 30, 12);
+        float start = x + 92, width = w - 174;
+        float position = Math.Clamp((state.Sliders[key] - min) / (max - min), 0, 1);
+        Line(start + 5, y + 15, start + width - 5, y + 15);
+        Box(start + position * (width - 10), y + 9, 10, 12, Text);
+        Label(state.Number(key), x + w - 76, y, 76, 30, 12);
+        Hits.Add(new Hit { Bounds = new(start, y, width, 30), Action = "slider", Value = key, Label = title, Min = min, Max = max });
+    }
+    public void Meter(float x, float y, float w, float fraction)
+    {
+        Box(x, y, w, 10, null, Border); Box(x + 1, y + 1, (w - 2) * fraction, 8, Text);
     }
 }

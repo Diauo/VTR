@@ -1,5 +1,4 @@
 <Project Sdk="Microsoft.NET.Sdk">
-
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
@@ -9,36 +8,16 @@
     <LangVersion>latest</LangVersion>
     <RootNamespace>VTR</RootNamespace>
     <AssemblyName>VTR</AssemblyName>
-    <Version>1.0.0</Version>
     <Platforms>x64</Platforms>
     <PlatformTarget>x64</PlatformTarget>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
-    <NoWarn>CA1416;CS8632;WFO1000</NoWarn>
+    <NoWarn>CA1416;WFO1000</NoWarn>
   </PropertyGroup>
-
+  <!-- Keep backend sources untouched and completely outside the prototype executable. -->
   <ItemGroup>
-    <PackageReference Include="Livekit.Rtc.Dotnet" Version="0.1.4" />
-    <PackageReference Include="NAudio" Version="2.2.1" />
+    <Compile Remove="Services/**/*.cs;Config/**/*.cs;third_party/**/*.cs;UI/ViewState.cs;UI/Log.cs" />
   </ItemGroup>
-
-  <ItemGroup>
-    <None Include="..\..\runtime\win64\openvr_api.dll" Link="openvr_api.dll">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
-    </None>
-  </ItemGroup>
-
-  <!-- 单文件发布时 None 项可能被跳过，这里显式保证 openvr_api.dll 始终躺在 exe 旁边 -->
-  <Target Name="CopyOpenVrRuntime" AfterTargets="Publish">
-    <Copy SourceFiles="$(MSBuildThisFileDirectory)..\..\runtime\win64\openvr_api.dll"
-          DestinationFolder="$(PublishDir)"
-          SkipUnchangedFiles="true"
-          Condition="Exists('$(MSBuildThisFileDirectory)..\..\runtime\win64\openvr_api.dll')" />
-  </Target>
-
 </Project>

@@ -11,7 +11,6 @@ internal sealed class GdiCanvas(Graphics graphics) : ICanvas, IDisposable
     public void Ellipse(RectangleF bounds,Color? fill,Color? stroke)
     { if(fill is {} f) { using var brush=new SolidBrush(f); graphics.FillEllipse(brush,bounds); } if(stroke is {} s) { using var pen=new Pen(s); graphics.DrawEllipse(pen,bounds); } }
     public void Line(PointF start,PointF end,Color color) { using var pen=new Pen(color); graphics.DrawLine(pen,start,end); }
-    public void Polygon(PointF[] points,Color color) { using var pen=new Pen(color); graphics.DrawPolygon(pen,points); }
     public void Text(string text,RectangleF bounds,float size,Color color)
     {
         if(!fonts.TryGetValue(size,out var font)) fonts[size]=font=new Font("Microsoft YaHei UI",size,FontStyle.Regular,GraphicsUnit.Pixel);

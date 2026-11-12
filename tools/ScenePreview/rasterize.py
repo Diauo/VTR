@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
-root = Path(sys.argv[1] if len(sys.argv) > 1 else 'docs/batch6-renders')
+root = Path(sys.argv[1] if len(sys.argv) > 1 else 'docs/prototype-renders')
 font_path = '/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc'
 fonts = {}
 for path in sorted(root.glob('*.json')):
@@ -32,10 +32,8 @@ for path in sorted(root.glob('*.json')):
             size = max(1, round(op['size'] * scale))
             font = fonts.setdefault(size, ImageFont.truetype(font_path, size))
             text = op['text']
-            if draw.textlength(text, font=font) > w:
-                while text and draw.textlength(text + '…', font=font) > w:
-                    text = text[:-1]
-                text += '…'
+            if draw.textlength(text, font=font) > w + scale:
+                raise ValueError(f'{path.name}: text would be clipped: {text!r}')
             box = draw.textbbox((0, 0), text, font=font)
             draw.text((x, y + (h - box[3] + box[1]) / 2 - box[1]), text, fill=op['fill'], font=font)
     image.resize((data['width'], data['height']), Image.Resampling.LANCZOS).save(path.with_suffix('.png'))
