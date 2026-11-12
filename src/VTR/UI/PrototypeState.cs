@@ -6,9 +6,70 @@ namespace VTR.UI;
 // This model is deliberately isolated from Services, configuration, devices and disk.
 public sealed class PrototypeState
 {
-    public static readonly string[] Screens = ["login", "lobby", "broadcast", "vr", "admin", "settings", "confirm", "upload", "error", "disconnect"];
+    public static readonly string[] Screens = ["login", "lobby", "broadcast", "vr", "admin", "roles", "roles-delete", "settings", "confirm", "upload", "error", "disconnect"];
     public string Page = "lobby", Selected = "公共频道", Target = "公共频道", AdminChannel = "公共频道";
-    public bool Admin = true, Talking, Emergency;
+    public bool Admin = true, Talking, Emergency, BroadcastBusy;
+    public static readonly string[] RoleNames = ["战争铁匠", "凡人辅助军", "后勤辎重队", "前线督导"];
+    public static readonly string[] ChannelNames = ["全体广播", "公共频道", "指挥频道"];
+    public readonly Dictionary<string, string> RoleLabels = RoleNames.ToDictionary(name => name, name => name);
+    public readonly Dictionary<string, string> LastGrantedRole = new();
+    public string RoleLabel(string role) => RoleLabels.GetValueOrDefault(role, role);
+    public readonly Dictionary<string, bool> RoleAdmins = RoleNames.ToDictionary(role => role, role => role == "战争铁匠");
+    public string PendingDeleteRole = "";
+    public bool MappingCanTrigger(string key) => Switches.GetValueOrDefault(key + ":left") != Switches.GetValueOrDefault(key + ":right");
+    public string SelectedRole = "前线督导", RoleMember = "秋风";
+    public int MemberAnchor = -1, TemporaryScroll;
+    public readonly HashSet<int> SelectedMembers = [];
+    public readonly Dictionary<string, HashSet<string>> MemberRoles = new()
+    {
+        ["指挥官"] = ["战争铁匠"], ["秋风"] = ["前线督导"], ["青山"] = ["前线督导"],
+        ["白露"] = ["前线督导"], ["远航"] = ["前线督导"], ["晨星"] = ["前线督导"],
+        ["山海"] = ["前线督导"], ["流云"] = ["凡人辅助军"], ["松涛"] = [],
+        ["栗子"] = ["凡人辅助军"], ["飞羽"] = ["后勤辎重队"], ["星河"] = ["后勤辎重队"],
+    };
+    public readonly Dictionary<string, string> RoleDescriptions = new()
+    { ["战争铁匠"] = "服务器管理", ["前线督导"] = "活动现场指挥", ["凡人辅助军"] = "日常通话", ["后勤辎重队"] = "临时来访" };
+    public readonly Dictionary<string, HashSet<string>> RoleChannels = new()
+    { ["战争铁匠"] = ["公共频道", "指挥频道", "全体广播"], ["前线督导"] = ["公共频道", "指挥频道"], ["凡人辅助军"] = ["公共频道", "全体广播"], ["后勤辎重队"] = ["公共频道"] };
+    public readonly Dictionary<string, HashSet<string>> ChannelRoles = new()
+    { ["公共频道"] = ["战争铁匠", "凡人辅助军", "后勤辎重队", "前线督导"], ["指挥频道"] = ["战争铁匠", "前线督导"], ["全体广播"] = ["战争铁匠", "凡人辅助军"] };
+    public string EditingChannel = "";
+    public readonly HashSet<string> EditRoles = [];
+    public readonly List<string> TemporaryChannels = ["指挥频道", "后勤频道"];
+    public bool RoleCanSave => !string.IsNullOrWhiteSpace(Fields["role-name"]);
+    public bool EditorCanSave => true;
+    public IEnumerable<string> AvailableRoles => RoleLabels.Keys;
+    public bool LastAdminRole(string role) => RoleAdmins.GetValueOrDefault(role) && RoleAdmins.Values.Count(admin => admin) == 1;
+    public string OwnRole => MemberRoles.GetValueOrDefault("指挥官")?.FirstOrDefault() is string role ? RoleLabel(role) : "无身份";
+    public IEnumerable<string> MembersInRole => Members.Where(m => MemberRoles.GetValueOrDefault(m.Name)?.Contains(SelectedRole) == true).Select(m => m.Name);
+    public void SelectMember(string name, bool shift = false, bool control = false)
+    {
+        int index = Members.FindIndex(m => m.Name == name);
+        if (index < 0) return;
+        Member = name;
+        if (shift && MemberAnchor >= 0)
+        {
+            if (!control) SelectedMembers.Clear();
+            for (int i = Math.Min(MemberAnchor, index); i <= Math.Max(MemberAnchor, index); i++) SelectedMembers.Add(i);
+        }
+        else
+        {
+            if (!control) SelectedMembers.Clear();
+            if (!SelectedMembers.Add(index) && control) SelectedMembers.Remove(index);
+            MemberAnchor = index;
+        }
+    }
+    public void SelectRole(string role)
+    {
+        SelectedRole = role; Switches["role-admin"] = RoleAdmins[role]; Fields["role-name"] = RoleLabel(role); Fields["role-description"] = RoleDescriptions[role];
+        foreach (string ch in ChannelNames) Switches["role-channel:" + ch] = RoleChannels[role].Contains(ch);
+        RoleMember = MembersInRole.FirstOrDefault() ?? "";
+    }
+    public PrototypeState()
+    {
+        SelectRole(SelectedRole);
+        foreach (string key in new[] { "map:发射:left", "map:发射:trigger", "map:向前循环切换:right", "map:向后循环切换:right", "map:向后循环切换:trigger", "temp:指挥频道:left", "temp:指挥频道:trigger", "temp:后勤频道:right", "temp:后勤频道:grip" }) Switches[key] = true;
+    }
     public int SoftCapacity = 80, MemberScroll;
     public readonly List<(string Name, string Channel, string Status)> Members =
     [
@@ -38,6 +99,8 @@ public sealed class PrototypeState
     public string MenuKey = "";
     public PointF MenuAt;
     public List<(string Text, string Action, string Value, bool Enabled)> MenuItems = [];
+    public List<(string Text, string Action, string Value, bool Enabled)> ParentMenuItems = [];
+    public PointF ParentMenuAt;
     public readonly Dictionary<string, string> Fields = new()
     {
         ["address"] = "https://radio.example.test", ["callsign"] = "指挥官", ["token"] = "", ["username"] = "", ["password"] = "",
@@ -46,8 +109,6 @@ public sealed class PrototypeState
     public readonly Dictionary<string, string> Choices = new()
     {
         ["input"] = "系统默认麦克风", ["output"] = "系统默认扬声器", ["auth"] = "匿名", ["kind"] = "voice", ["access"] = "public", ["announce"] = "简称",
-        ["left-0"] = "无", ["left-1"] = "PTT", ["left-2"] = "上一", ["left-3"] = "下一",
-        ["right-0"] = "无", ["right-1"] = "PTT", ["right-2"] = "下一", ["right-3"] = "无",
     };
     public readonly Dictionary<string, bool> Switches = new() { ["listen"] = true, ["transmit"] = true, ["remember"] = true, ["auto"] = false, ["startup"] = false };
     public readonly Dictionary<string, float> Sliders = new() { ["volume"] = 65, ["cache"] = 200, ["enter"] = .20f, ["exit"] = .28f, ["debounce"] = 80 };
@@ -57,8 +118,14 @@ public sealed class PrototypeState
     {
         if (!Screens.Contains(screen)) throw new ArgumentException("Unknown screen: " + screen);
         var s = new PrototypeState();
-        if (screen is "lobby" or "broadcast" or "vr" or "admin" or "settings") s.Page = screen;
+        if (screen is "lobby" or "broadcast" or "vr" or "admin" or "roles" or "settings") s.Page = screen;
         else s.Modals.Add(screen);
+        if (screen == "roles-delete") { s.Page = "roles"; s.PendingDeleteRole = s.SelectedRole; }
+        if (screen == "admin") s.Activate(new Hit { Action = "edit-channel", Enabled = true });
+        s.Toast = "";
+        if (screen == "broadcast") { s.Selected = "全体广播"; s.BroadcastBusy = true; }
+        // Demonstrate a Shift range followed by a Ctrl selection in the required lobby renders.
+        if (screen == "lobby") { s.SelectMember("秋风"); s.SelectMember("青山", shift: true); s.SelectMember("远航", control: true); }
         return s;
     }
     public void Notify(string label)
@@ -68,20 +135,68 @@ public sealed class PrototypeState
     }
     public void Open(string modal) { CloseMenu(); Focus = ""; Talking = false; Modals.Add(modal); }
     public void CloseModal() { if (Modals.Count > 0) Modals.RemoveAt(Modals.Count - 1); CloseMenu(); Focus = ""; }
-    public void CloseMenu() { MenuKey = ""; MenuItems.Clear(); }
+    public void CloseMenu() { MenuKey = ""; MenuItems.Clear(); ParentMenuItems.Clear(); }
     public void Escape() { if (Modal.Length > 0) CloseModal(); }
-    public void Activate(Hit h)
+    public void Activate(Hit h, bool shift = false, bool control = false)
     {
         if (!h.Enabled) return;
         Notify(h.Label);
-        if (h.Action != "dropdown") CloseMenu();
+        if (h.Action is not ("dropdown" or "grant-menu")) CloseMenu();
         string value = h.Value;
         switch (h.Action)
         {
-            case "page": if (value != "admin" || Admin) { Page = value; Focus = ""; } break;
-            case "channel": Selected = value; break;
+            case "page": if (value is not ("admin" or "roles") || Admin) { Page = value; Focus = ""; } break;
+            case "channel": Selected = value; if (value == "全体广播") Page = "broadcast"; break;
             case "admin-channel": AdminChannel = value; break;
-            case "member": Member = value; break;
+            case "member": SelectMember(value, shift, control); break;
+            case "new-role":
+                string created = "role-" + Guid.NewGuid().ToString("N");
+                RoleLabels[created] = "新角色"; RoleDescriptions[created] = ""; RoleAdmins[created] = false; RoleChannels[created] = [];
+                SelectRole(created); break;
+            case "role": SelectRole(value); break;
+            case "role-member": RoleMember = value; break;
+            case "remove-role-member": if (MemberRoles.TryGetValue(RoleMember, out var roles)) roles.Remove(SelectedRole); RoleMember = MembersInRole.FirstOrDefault() ?? ""; break;
+            case "save-role":
+                if (!RoleCanSave) break;
+                RoleAdmins[SelectedRole] = Switches.GetValueOrDefault("role-admin");
+                RoleLabels[SelectedRole] = Fields["role-name"];
+                RoleDescriptions[SelectedRole] = Fields["role-description"];
+                RoleChannels[SelectedRole] = ChannelNames.Where(ch => Switches.GetValueOrDefault("role-channel:" + ch)).ToHashSet();
+                foreach (string ch in ChannelNames) { if (RoleChannels[SelectedRole].Contains(ch)) ChannelRoles[ch].Add(SelectedRole); else ChannelRoles[ch].Remove(SelectedRole); }
+                break;
+            case "delete-role":
+                PendingDeleteRole = SelectedRole; Open("roles-delete"); break;
+            case "confirm-delete-role":
+                string deleted = PendingDeleteRole;
+                if (!RoleDescriptions.ContainsKey(deleted) || LastAdminRole(deleted) || RoleDescriptions.Count <= 1) break;
+                foreach (var roleSet in MemberRoles.Values) roleSet.Remove(deleted);
+                foreach (var roleSet in ChannelRoles.Values) roleSet.Remove(deleted);
+                RoleDescriptions.Remove(deleted); RoleChannels.Remove(deleted); RoleAdmins.Remove(deleted); RoleLabels.Remove(deleted); EditRoles.Remove(deleted);
+                CloseModal(); PendingDeleteRole = ""; SelectRole(AvailableRoles.First()); break;
+            case "edit-role": if (!EditRoles.Add(value)) EditRoles.Remove(value); break;
+            case "save-channel":
+                if (!EditorCanSave) break;
+                if (EditingChannel.Length > 0)
+                {
+                    ChannelRoles[EditingChannel] = new(EditRoles);
+                    foreach (string role in RoleChannels.Keys) { if (EditRoles.Contains(role)) RoleChannels[role].Add(EditingChannel); else RoleChannels[role].Remove(EditingChannel); }
+                }
+                CloseModal(); break;
+            case "grant-menu":
+                if (MenuKey == "grant") break;
+                ParentMenuItems = new(MenuItems); ParentMenuAt = MenuAt; MenuItems.Clear();
+                MenuKey = "grant";
+                foreach (string role in AvailableRoles) MenuItems.Add(((SelectedMembers.Count > 0 && SelectedMembers.All(i => MemberRoles.GetValueOrDefault(Members[i].Name)?.Contains(role) == true) ? "✓ " : "") + RoleLabel(role), "grant-role", role, Admin)); break;
+            case "grant-role":
+                if (!Admin) break;
+                foreach (int index in SelectedMembers) { string name = Members[index].Name; if (!MemberRoles.ContainsKey(name)) MemberRoles[name] = []; MemberRoles[name].Add(value); LastGrantedRole[name] = value; }
+                break;
+            case "temporary-menu":
+                MenuKey = "temporary"; MenuAt = new(h.Bounds.X, h.Bounds.Bottom);
+                foreach (string ch in new[] { "公共频道", "指挥频道", "后勤频道", "保障频道", "医疗频道" }.Where(ch => !TemporaryChannels.Contains(ch))) MenuItems.Add((ch, "add-temporary", ch, true)); break;
+            case "add-temporary": TemporaryChannels.Add(value); TemporaryScroll = Math.Max(0, TemporaryChannels.Count - 2); break;
+            case "delete-temporary": TemporaryChannels.Remove(value); TemporaryScroll = Math.Min(TemporaryScroll, Math.Max(0, TemporaryChannels.Count - 2)); break;
+            case "temporary-scroll": TemporaryScroll = Math.Clamp(TemporaryScroll + int.Parse(value), 0, Math.Max(0, TemporaryChannels.Count - 2)); break;
             case "track": SelectedTrack = value; break;
             case "modal": Open(value); break;
             case "close": CloseModal(); break;
@@ -89,18 +204,21 @@ public sealed class PrototypeState
             case "test": ErrorText = "连接测试失败：示例服务器不可用。"; break;
             case "reconnect": CloseModal(); break;
             case "logout": Modals.Clear(); Open("login"); break;
-            case "join-tx": JoinedChannels.Add(Selected); Target = Selected; break;
-            case "join-listen": JoinedChannels.Add(Selected); if (Target == Selected) { Target = ""; Talking = false; } break;
+            case "join-tx": if (Selected != "全体广播" && !BroadcastBusy) { JoinedChannels.Add(Selected); Target = Selected; } break;
+            case "join-listen": if (BroadcastBusy && Selected != "全体广播") break; JoinedChannels.Add(Selected); if (Target == Selected) { Target = ""; Talking = false; } break;
             case "leave": JoinedChannels.Remove(Selected); if (Target == Selected) { Target = ""; Talking = false; } break;
             case "switch-channel":
-                string[] channels = ["全体广播", "公共频道", "指挥频道"];
-                int i = Array.IndexOf(channels, Target); Target = channels[(i + (value == "next" ? 1 : 2) + 3) % 3]; break;
+                string[] channels = ChannelNames.Where(ch => ch != "全体广播" && JoinedChannels.Contains(ch)).ToArray();
+                if (channels.Length > 0) { int i = Array.IndexOf(channels, Target); Target = channels[(i + (value == "next" ? 1 : channels.Length - 1) + channels.Length) % channels.Length]; } break;
             case "ptt": Talking = !Emergency && Target.Length > 0; break;
             case "emergency": Emergency = !Emergency; Talking = false; break;
             case "toggle":
                 Switches[value] = !Switches.GetValueOrDefault(value);
-                if (value.EndsWith("-tx") && Switches[value]) Switches[value[..^3] + "-listen"] = true;
-                if (value.EndsWith("-listen") && !Switches[value]) Switches[value[..^7] + "-tx"] = false;
+                break;
+            case "hand":
+                string mapping = value[..value.LastIndexOf(':')];
+                Switches[mapping + ":left"] = value.EndsWith(":left");
+                Switches[mapping + ":right"] = value.EndsWith(":right");
                 break;
             case "radio": var pair = value.Split('|'); Choices[pair[0]] = pair[1]; break;
             case "dropdown": OpenDropdown(value, h.Bounds); break;
@@ -110,9 +228,10 @@ public sealed class PrototypeState
                 CloseMenu(); MenuKey = "move"; MenuAt = new PointF(h.Bounds.X, h.Bounds.Y);
                 foreach (var channel in new[] { "全体广播", "公共频道", "指挥频道" }) MenuItems.Add((channel, "menu-action", channel, true)); break;
             case "menu-action": CloseMenu(); break;
-            case "new-channel": Fields["channel-name"] = ""; Fields["description"] = ""; Open("edit"); break;
-            case "edit-channel": Fields["channel-name"] = AdminChannel; Choices["kind"] = AdminChannel == "全体广播" ? "broadcast" : "voice"; Open("edit"); break;
+            case "new-channel": EditingChannel = ""; Fields["channel-name"] = ""; Fields["description"] = ""; Choices["kind"] = "voice"; EditRoles.Clear(); Open("edit"); break;
+            case "edit-channel": EditingChannel = AdminChannel; Fields["channel-name"] = AdminChannel; Choices["kind"] = AdminChannel == "全体广播" ? "broadcast" : "voice"; EditRoles.Clear(); EditRoles.UnionWith(ChannelRoles.GetValueOrDefault(AdminChannel) ?? new HashSet<string>()); Open("edit"); break;
             case "playback": Playback = value; break;
+            case "broadcast-busy": BroadcastBusy = !BroadcastBusy; break;
             case "upload": Sliders["upload"] = 100; break;
         }
     }
@@ -123,7 +242,7 @@ public sealed class PrototypeState
         {
             "input" => ["系统默认麦克风", "头戴麦克风", "USB 麦克风"],
             "output" => ["系统默认扬声器", "头戴耳机", "USB 扬声器"],
-            _ => ["无", "PTT", "上一", "下一"]
+            _ => []
         };
         foreach (string option in options) MenuItems.Add((option, "choose", key + "|" + option, true));
     }
@@ -133,14 +252,18 @@ public sealed class PrototypeState
         CloseMenu(); MenuAt = at; MenuKey = h.Action;
         if (h.Action == "member")
         {
+            int index = Members.FindIndex(m => m.Name == h.Value);
+            if (!SelectedMembers.Contains(index)) SelectMember(h.Value);
             Member = h.Value;
+            if (Admin) MenuItems.Add(("授予身份 ▸", "grant-menu", "", true));
             MenuItems.AddRange(new[] { ("禁言", "menu-action", "mute", Admin), ("解除禁言", "menu-action", "unmute", Admin),
                 ("移出服务器", "punish", "移出服务器", Admin), ("封禁 24 小时", "punish", "封禁 24 小时", Admin), ("强制移动到…", "move", "", Admin) });
         }
         else
         {
             Selected = h.Value;
-            MenuItems.AddRange(new[] { ("加入并发射", "join-tx", "", !Listening), ("加入收听", "join-listen", "", !Listening), ("退出", "leave", "", Listening), ("编辑频道", "edit-channel", "", Admin) });
+            if (Selected == "全体广播") Page = "broadcast";
+            MenuItems.AddRange(new[] { ("加入并发射", "join-tx", "", !Listening && Selected != "全体广播" && !BroadcastBusy), (BroadcastBusy && Selected != "全体广播" ? "加入收听 · 广播进行中，独占" : "加入收听", "join-listen", "", !Listening && (!BroadcastBusy || Selected == "全体广播")), ("退出", "leave", "", Listening), ("编辑频道", "edit-channel", "", Admin) });
             AdminChannel = h.Value;
         }
     }

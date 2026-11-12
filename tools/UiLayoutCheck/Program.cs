@@ -23,7 +23,7 @@ foreach (bool admin in new[] { true, false })
     var s = screen == "edit" ? PrototypeState.Fixture("lobby") : PrototypeState.Fixture(screen); s.Admin = admin;
     if (screen == "edit") s.Open("edit");
     var hits = Draw(s, width, height, scale);
-    if (!admin) Require(!hits.Any(h => h.Action == "page" && h.Value == "admin"), "Admin tab leaked");
+    if (!admin) Require(!hits.Any(h => h.Action == "page" && (h.Value is "admin" or "roles")), "Admin tab leaked");
     if (s.Modal.Length > 0) Require(!hits.Any(h => h.Action is "page" or "channel" or "member"), "Modal leaked background interaction");
     foreach (var hit in hits.Where(h => h.Enabled && h.Action is not ("field" or "slider")))
     {
@@ -62,20 +62,65 @@ Require(relationship.SelfStatus == "发射中", "PTT and member status disagree"
 Click(relationship, "page", "vr"); Click(relationship, "emergency");
 Require(relationship.SelfStatus == "已禁言" && !relationship.Talking, "Emergency status disagrees");
 var vrFixture = PrototypeState.Fixture("vr");
-Require(vrFixture.Choices["left-1"] == "PTT" && vrFixture.Choices["left-2"] == "上一" && vrFixture.Choices["left-3"] == "下一" && vrFixture.Choices["right-1"] == "PTT" && vrFixture.Choices["right-2"] == "下一" && vrFixture.Choices["right-3"] == "无", "Hand mapping fixture is incorrect");
+Require(Draw(vrFixture).Count(h => h.Action is "toggle" or "hand" && h.Value.StartsWith("map:")) == 12, "Need three function mapping combinations");
+Require(vrFixture.Switches["map:发射:left"] && vrFixture.Switches["map:发射:trigger"] && vrFixture.Switches["map:向前循环切换:right"] && vrFixture.Switches["map:向后循环切换:trigger"], "Function mapping fixture is incorrect");
+Require(vrFixture.TemporaryChannels.SequenceEqual(new[] { "指挥频道", "后勤频道" }), "Temporary fixture missing");
 foreach (string option in new[] { "关", "提示音", "简称", "全名", "提示音+简称" })
 {
     Click(vrFixture, "radio", "announce|" + option);
     Require(vrFixture.Choices["announce"] == option, "Announcement choice did not replace previous choice");
 }
+Require(PrototypeScene.MappingHover(vrFixture, 260, 290, 960) == "map:发射" && PrototypeScene.MappingHover(vrFixture, 680, 360, 960) == "temporary-function", "Function row hover misses blank space");
+Require(PrototypeScene.MappingHover(vrFixture, 260, 410, 960) == "temp:指挥频道", "Temporary row hover missing");
+vrFixture.Hover = "map:发射"; Draw(vrFixture); vrFixture.Hover = "temporary-function"; Draw(vrFixture);
+foreach (string key in new[] { "map:发射", "map:向前循环切换", "map:向后循环切换", "temp:指挥频道", "temp:后勤频道" })
+{
+    foreach (string side in new[] { "right", "left", "left" })
+    {
+        Click(vrFixture, "hand", key + ":" + side);
+        Require(vrFixture.MappingCanTrigger(key) && vrFixture.Switches[key + ":left"] == (side == "left") && vrFixture.Switches[key + ":right"] == (side == "right"), "Hand radios are not exclusive and required");
+    }
+}
+var noHand = PrototypeState.Fixture("vr");
+noHand.Switches["map:发射:left"] = false;
+Require(!noHand.MappingCanTrigger("map:发射"), "Missing hand can trigger function");
+var missingCanvas = new CheckingCanvas();
+using (var scene = new Scene(missingCanvas, new Size(960, 700), 1, noHand)) PrototypeScene.Draw(scene, noHand);
+Require(missingCanvas.Texts.Contains("未选择手柄"), "Missing hand warning not rendered");
+var flags = PrototypeState.Fixture("roles");
+Require(flags.RoleAdmins["战争铁匠"] && flags.RoleAdmins.Values.Count(admin => admin) == 1, "Initial management role incorrect");
+Click(flags, "toggle", "role-admin"); Click(flags, "save-role");
+Click(flags, "role", "战争铁匠"); Click(flags, "role", "前线督导");
+Require(flags.Switches["role-admin"], "Management flag was not persisted");
+var deletion = PrototypeState.Fixture("roles");
+Require(deletion.MembersInRole.Count() == 6, "Delete fixture must show six members");
+Click(deletion, "delete-role"); Click(deletion, "close");
+Require(deletion.RoleDescriptions.ContainsKey("前线督导") && deletion.MembersInRole.Count() == 6, "Cancel deleted the role");
+Click(deletion, "delete-role"); Click(deletion, "confirm-delete-role");
+Require(deletion.Modal == "" && !deletion.RoleDescriptions.ContainsKey("前线督导") && deletion.MemberRoles.Values.All(roles => !roles.Contains("前线督导")) && deletion.ChannelRoles.Values.All(roles => !roles.Contains("前线督导")), "Confirmed role deletion left permissions behind");
+var roleDraft = PrototypeState.Fixture("roles");
+roleDraft.Fields["role-name"] = "现场指挥"; roleDraft.Fields["role-description"] = "现场协调"; Click(roleDraft, "save-role");
+Click(roleDraft, "role", "战争铁匠"); Click(roleDraft, "role", "前线督导");
+Require(roleDraft.Fields["role-name"] == "现场指挥" && roleDraft.Fields["role-description"] == "现场协调", "Role draft was not saved");
+foreach (var member in roleDraft.Members) roleDraft.MemberRoles[member.Name].Add("前线督导");
+Require(Draw(roleDraft).Count(h => h.Action == "role-member") == 12, "Full role member list does not fit");
 var state = PrototypeState.Fixture("login");
 foreach (string auth in new[] { "令牌", "账号", "匿名" }) { Click(state, "radio", "auth|" + auth); Require(state.Choices["auth"] == auth, "Auth tab failed"); Draw(state); }
 Click(state, "test"); Click(state, "modal", "error"); Require(state.Modals.Count == 2, "Error must stack over login"); state.Escape(); Require(state.Modal == "login", "ESC did not close top modal");
 Click(state, "connect"); Require(state.Modal == "", "Connect did not close login"); state.Escape(); Require(state.Page == "lobby", "ESC changed main view");
-foreach (string page in new[] { "broadcast", "vr", "admin", "settings", "lobby" }) { Click(state, "page", page); Require(state.Page == page, "Page did not switch"); }
+foreach (string page in new[] { "broadcast", "vr", "admin", "roles", "settings", "lobby" }) { Click(state, "page", page); Require(state.Page == page, "Page did not switch"); }
 Click(state, "dropdown", "input"); Require(state.MenuItems.Count == 3, "Device menu needs three options"); Click(state, "choose", "input|USB 麦克风"); Require(state.Choices["input"] == "USB 麦克风" && state.MenuKey == "", "Dropdown selection failed");
-Click(state, "page", "vr"); Require(Draw(state).Count(h => h.Action == "dropdown") == 8, "Need four mapping rows for each hand");
-Click(state, "dropdown", "right-3"); Click(state, "choose", "right-3|PTT"); Require(state.Choices["right-3"] == "PTT", "Mapping selection failed");
+Click(state, "page", "vr");
+Click(state, "hand", "map:发射:left");
+Require(state.Switches["map:发射:left"], "Selected hand must remain selected");
+Click(state, "hand", "map:发射:right"); Click(state, "toggle", "map:发射:grip");
+Require(state.Switches["map:发射:right"] && state.Switches["map:发射:grip"] && state.Switches["map:发射:trigger"], "Combination checkbox state lost");
+Click(state, "temporary-menu"); Click(state, "add-temporary", "医疗频道");
+Require(state.TemporaryChannels.Count == 3 && state.TemporaryScroll == 1, "Add temporary channel failed");
+Click(state, "hand", "temp:医疗频道:right"); Click(state, "toggle", "temp:医疗频道:grip");
+Click(state, "temporary-scroll", "-1"); Click(state, "temporary-scroll", "1");
+Require(state.Switches["temp:医疗频道:grip"], "Temporary combination lost when scrolling");
+Click(state, "delete-temporary", "医疗频道"); Require(state.TemporaryChannels.Count == 2, "Delete temporary channel failed");
 Click(state, "emergency"); Click(state, "emergency"); Require(!state.Emergency, "Emergency toggle failed");
 state.Target = "全体广播"; Require(Draw(state).Where(h => h.Action == "switch-channel").All(h => !h.Enabled), "Broadcast switching not disabled");
 foreach (var slider in Draw(state).Where(h => h.Action == "slider"))
@@ -83,10 +128,53 @@ foreach (var slider in Draw(state).Where(h => h.Action == "slider"))
     state.Drag(slider, slider.Bounds.Left - 100); Require(state.Sliders[slider.Value] == slider.Min, "Slider minimum failed");
     state.Drag(slider, slider.Bounds.Right + 100); Require(state.Sliders[slider.Value] == slider.Max, "Slider maximum failed");
 }
-Click(state, "page", "admin"); Click(state, "toggle", "grant-0-tx"); Require(state.Switches["grant-0-listen"], "Transmit must enable listen");
-Click(state, "toggle", "grant-0-listen"); Require(!state.Switches["grant-0-tx"], "Disabling listen must disable transmit");
+Click(state, "page", "roles");
+foreach (string role in PrototypeState.RoleNames)
+{
+    Click(state, "role", role);
+    Require(state.Fields["role-name"] == role && state.Fields["role-description"] == state.RoleDescriptions[role], "Role editor did not follow selection");
+    Require(Draw(state).Count(h => h.Action == "role-member") == state.MembersInRole.Count(), "Role member list did not follow selection");
+}
+Click(state, "role", "战争铁匠"); Require(Find(state, "delete-role").Enabled, "Management role deletion must use confirmation");
+Click(state, "delete-role"); Require(state.Modal == "roles-delete" && state.RoleDescriptions.ContainsKey("战争铁匠"), "Deletion happened before confirmation"); Click(state, "close");
+Click(state, "role", "前线督导");
+foreach (string channel in PrototypeState.ChannelNames.Where(ch => state.Switches.GetValueOrDefault("role-channel:" + ch))) Click(state, "toggle", "role-channel:" + channel);
+Require(Find(state, "save-role").Enabled, "Role without channel restrictions cannot be saved");
+Click(state, "toggle", "role-channel:全体广播"); Click(state, "save-role");
+Require(state.RoleChannels["前线督导"].SetEquals(new[] { "全体广播" }) && state.ChannelRoles["全体广播"].Contains("前线督导") && !state.ChannelRoles["公共频道"].Contains("前线督导"), "Role/channel authorization did not synchronize");
+Click(state, "role-member", "青山"); Click(state, "remove-role-member"); Require(!state.MemberRoles["青山"].Contains("前线督导"), "Removing member role failed");
+Click(state, "role", "后勤辎重队"); Click(state, "delete-role"); Click(state, "confirm-delete-role"); Require(!state.RoleDescriptions.ContainsKey("后勤辎重队") && state.SelectedRole == "战争铁匠", "Delete role failed");
+Click(state, "page", "admin");
 Click(state, "admin-channel", "全体广播"); Require(Draw(state).Where(h => h.Value.StartsWith("binding-")).All(h => !h.Enabled), "Broadcast bindings enabled");
-Click(state, "new-channel"); Require(state.Modal == "edit", "Missing editor modal"); Click(state, "close");
+Click(state, "new-channel"); Require(state.Modal == "edit" && state.EditRoles.Count == 0 && Find(state, "save-channel").Enabled, "New channel must allow everyone");
+Click(state, "edit-role", "战争铁匠"); Click(state, "save-channel"); Require(state.Modal == "", "New channel dialog did not close");
+Click(state, "edit-channel");
+foreach (string role in state.EditRoles.ToArray()) Click(state, "edit-role", role);
+Require(Find(state, "save-channel").Enabled, "Public channel cannot be saved");
+Click(state, "save-channel");
+Require(state.ChannelRoles[state.AdminChannel].Count == 0 && state.RoleChannels.Values.All(channels => !channels.Contains(state.AdminChannel)), "Public channel left role restrictions behind");
+Click(state, "edit-channel"); Require(state.EditRoles.Count == 0, "Public channel restrictions did not persist");
+Click(state, "edit-role", "战争铁匠"); Click(state, "save-channel"); Require(state.ChannelRoles[state.AdminChannel].SetEquals(new[] { "战争铁匠" }), "Channel role save failed");
+Click(state, "edit-channel"); Require(state.EditRoles.SetEquals(new[] { "战争铁匠" }), "Channel role checkboxes did not reload"); Click(state, "close");
+// Plain, Shift, Ctrl, reverse range, and right-click preserve the intended selection.
+var selection = PrototypeState.Fixture("lobby");
+selection.Activate(Find(selection, "member", "秋风")); Require(selection.SelectedMembers.SetEquals(new[] { 1 }), "Plain click did not replace selection");
+selection.Activate(Find(selection, "member", "白露"), shift: true); Require(selection.SelectedMembers.SetEquals(new[] { 1, 2, 3, 4 }), "Shift range failed");
+selection.Activate(Find(selection, "member", "远航"), control: true); selection.Activate(Find(selection, "member", "栗子"), control: true);
+Require(selection.SelectedMembers.SetEquals(new[] { 1, 3, 4, 5 }), "Ctrl add/remove failed");
+selection.ContextMenu(Find(selection, "member", "秋风"), new PointF(950, 690));
+Require(selection.SelectedMembers.SetEquals(new[] { 1, 3, 4, 5 }), "Right click lost multi-selection");
+Require(selection.MenuItems.Select(i => i.Text).SequenceEqual(new[] { "授予身份 ▸", "禁言", "解除禁言", "移出服务器", "封禁 24 小时", "强制移动到…" }), "Member menu ordering incorrect");
+Click(selection, "grant-menu"); Require(selection.MenuItems.Select(item => item.Value).SequenceEqual(PrototypeState.RoleNames), "Grant submenu role names incorrect"); Require(selection.MenuItems.Count == 4 && selection.ParentMenuItems.Count == 6 && Draw(selection).Count == 10, "Grant role submenu missing");
+Click(selection, "grant-menu"); Require(selection.MenuItems.Count == 4 && selection.ParentMenuItems.Count == 6, "Reopening grant submenu lost parent");
+Click(selection, "grant-role", "战争铁匠");
+Require(selection.SelectedMembers.All(i => selection.MemberRoles[selection.Members[i].Name].Contains("战争铁匠")) && !selection.MemberRoles["栗子"].Contains("战争铁匠"), "Batch grant affected wrong members");
+selection.Activate(Find(selection, "member", "秋风"), shift: true); Require(selection.SelectedMembers.SetEquals(new[] { 1, 2 }), "Reverse Shift range failed");
+selection.ContextMenu(Find(selection, "member", "星河"), new PointF(950, 690)); Require(selection.SelectedMembers.SetEquals(new[] { 11 }), "Unselected right click must select member"); selection.CloseMenu();
+Click(selection, "channel", "全体广播"); Require(selection.Page == "broadcast", "Broadcast selection must switch view");
+selection.BroadcastBusy = true; selection.ContextMenu(Find(selection, "channel", "指挥频道"), new PointF(10, 100));
+Require(selection.MenuItems.Any(i => i.Action == "join-listen" && !i.Enabled && i.Text.Contains("广播进行中，独占")), "Broadcast exclusivity not explained");
+selection.CloseMenu();
 state.ContextMenu(Find(state, "member", "秋风"), new PointF(950, 690)); Draw(state); Click(state, "punish", "移出服务器"); Require(state.Modal == "confirm", "Missing punishment confirmation"); state.Escape();
 state.ContextMenu(Find(state, "member", "秋风"), new PointF(950, 690)); Click(state, "move"); Require(Draw(state).Count == 3, "Move submenu missing"); Click(state, "menu-action", "公共频道"); Require(state.MenuKey == "", "Move menu did not close");
 state.ContextMenu(Find(state, "channel", "公共频道"), new PointF(10, 100)); Click(state, "leave");
@@ -104,9 +192,35 @@ foreach (string[] invalid in new[] { new[] { "--render", "test.png", "960x699", 
 {
     bool rejected = false; try { RenderRequest.Parse(invalid); } catch (ArgumentException) { rejected = true; } Require(rejected, "Unsafe/undersized render request accepted");
 }
+// V4: last-management deletion is blocked even if invoked without a button.
+var protectedRole = PrototypeState.Fixture("roles");
+Click(protectedRole, "role", "战争铁匠"); Click(protectedRole, "delete-role");
+Require(Draw(protectedRole).Count == 1 && Find(protectedRole, "close").Label == "知道了", "Last management role dialog must have only acknowledgement");
+protectedRole.Activate(new Hit { Action = "confirm-delete-role", Enabled = true });
+Require(protectedRole.RoleAdmins.ContainsKey("战争铁匠"), "Last management role deleted through state handler");
+Click(protectedRole, "close");
+Click(protectedRole, "new-role"); string createdRole = protectedRole.SelectedRole;
+Require(!protectedRole.RoleAdmins[createdRole] && protectedRole.RoleChannels[createdRole].Count == 0, "New role inherited permissions");
+protectedRole.Fields["role-name"] = "增援队"; Click(protectedRole, "toggle", "role-admin"); Click(protectedRole, "save-role");
+Click(protectedRole, "role", "战争铁匠"); Click(protectedRole, "delete-role"); Click(protectedRole, "confirm-delete-role");
+Require(!protectedRole.RoleAdmins.ContainsKey("战争铁匠") && protectedRole.RoleAdmins[createdRole], "Management role deletion with successor failed");
+protectedRole.Page = "lobby"; protectedRole.SelectMember("松涛");
+protectedRole.ContextMenu(Find(protectedRole, "member", "松涛"), new PointF(950, 690)); Click(protectedRole, "grant-menu");
+Require(protectedRole.MenuItems.Any(item => item.Value == createdRole), "Created role missing from grants");
+Click(protectedRole, "grant-role", createdRole);
+protectedRole.ContextMenu(Find(protectedRole, "member", "松涛"), new PointF(950, 690)); Click(protectedRole, "grant-menu");
+Require(protectedRole.MenuItems.Single(item => item.Value == createdRole).Text.StartsWith("✓ "), "Granted role lacks check mark");
+protectedRole.CloseMenu(); protectedRole.MemberRoles["指挥官"].Clear();
+Require(protectedRole.OwnRole == "无身份", "Own role did not reflect removal");
+var identityCanvas = new CheckingCanvas();
+using (var scene = new Scene(identityCanvas, new Size(960, 700), 1, protectedRole)) PrototypeScene.Draw(scene, protectedRole);
+Require(identityCanvas.Texts.Contains("无身份") && identityCanvas.Texts.Contains("指挥官 · 无身份"), "Role-less identities missing from roster/top bar");
+Console.WriteLine($"V4_CHECK assertions={checks} failures=0");
+
 Console.WriteLine($"PASS {checks} layout and interaction assertions");
 sealed class CheckingCanvas : ICanvas
 {
+    public readonly List<string> Texts = [];
     float width, height;
     public void Begin(Size size, float scale, Color color) { width = size.Width / scale; height = size.Height / scale; }
     void Check(RectangleF b)
@@ -116,5 +230,5 @@ sealed class CheckingCanvas : ICanvas
     public void Rectangle(RectangleF bounds, Color? fill, Color? stroke) => Check(bounds);
     public void Ellipse(RectangleF bounds, Color? fill, Color? stroke) => Check(bounds);
     public void Line(PointF start, PointF end, Color color) { }
-    public void Text(string text, RectangleF bounds, float size, Color color) { Check(bounds); if (size is not (12 or 14 or 20)) throw new InvalidOperationException("Invalid font size"); }
+    public void Text(string text, RectangleF bounds, float size, Color color) { Texts.Add(text); Check(bounds); if (size is not (12 or 14 or 20)) throw new InvalidOperationException("Invalid font size"); }
 }

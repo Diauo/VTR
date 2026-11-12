@@ -15,7 +15,7 @@ else
     directory = args.Length > 0 ? args[0] : "docs/prototype-renders";
     var all = new List<(int, int, float, string, string)>();
     foreach (string page in PrototypeState.Screens) all.Add((1120, 760, 1, page, page + "-1120x760@1"));
-    foreach (string page in new[] { "lobby", "vr", "broadcast", "admin" }) all.Add((1680, 1140, 1.5f, page, page + "-1680x1140@1.5"));
+    foreach (string page in new[] { "lobby", "vr", "roles", "broadcast" }) all.Add((1680, 1140, 1.5f, page, page + "-1680x1140@1.5"));
     foreach (string page in new[] { "lobby", "vr" }) all.Add((960, 700, 1, page, page + "-960x700@1"));
     jobs = all;
 }

@@ -36,8 +36,12 @@ internal sealed class MainForm : Form
                 else state.Drag(dragging, e.X / ScaleFactor);
                 Invalidate(); return;
             }
-            var hit = At(e.Location); Cursor = hit?.Action == "field" ? Cursors.IBeam : hit is null ? Cursors.Default : Cursors.Hand;
+            var hit = At(e.Location);
+            string hover = PrototypeScene.MappingHover(state, e.X / ScaleFactor, e.Y / ScaleFactor, ClientSize.Width / ScaleFactor);
+            if (state.Hover != hover) { state.Hover = hover; Invalidate(); }
+            Cursor = hit?.Action == "field" ? Cursors.IBeam : hit is null ? Cursors.Default : Cursors.Hand;
         };
+        MouseLeave += (_, _) => { state.Hover = ""; Invalidate(); };
         MouseCaptureChanged += (_, _) => { if (!Capture && !releasing) ReleasePointer(); };
         Deactivate += (_, _) => { ReleasePointer(); state.Talking = false; Invalidate(); };
     }
@@ -82,7 +86,7 @@ internal sealed class MainForm : Form
     {
         if (e.Button != MouseButtons.Left) return;
         var clicked = pointer;
-        if (clicked is not null && !clicked.Hold && dragging is null && clicked.Bounds.Contains(e.X / ScaleFactor, e.Y / ScaleFactor)) state.Activate(clicked);
+        if (clicked is not null && !clicked.Hold && dragging is null && clicked.Bounds.Contains(e.X / ScaleFactor, e.Y / ScaleFactor)) state.Activate(clicked, (ModifierKeys & Keys.Shift) != 0, (ModifierKeys & Keys.Control) != 0);
         ReleasePointer(); Invalidate();
     }
     void ReleasePointer()

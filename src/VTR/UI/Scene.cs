@@ -35,12 +35,12 @@ public sealed class Scene : IDisposable
     public void Dispose() { }
     public void Box(float x, float y, float w, float h, Color? fill = null, Color? stroke = null) => canvas.Rectangle(new(x, y, w, h), fill, stroke);
     public void Line(float x, float y, float xx, float yy, Color? color = null) => canvas.Line(new(x, y), new(xx, yy), color ?? Border);
-    public void Dot(float x, float y, bool filled = true, bool valid = true)
+    public void Dot(float x, float y, bool filled = true, bool valid = true, Color? color = null)
     {
-        if (valid) canvas.Ellipse(new(x - 4, y - 4, 8, 8), filled ? Text : null, Text);
+        if (valid) canvas.Ellipse(new(x - 4, y - 4, 8, 8), filled ? color ?? Text : null, color ?? Text);
         else { Line(x - 4, y - 4, x + 4, y + 4); Line(x - 4, y + 4, x + 4, y - 4); }
     }
-    public void Circle(float x, float y, float radius) => canvas.Ellipse(new(x - radius, y - radius, radius * 2, radius * 2), null, Text);
+    public void Circle(float x, float y, float radius, Color? color = null) => canvas.Ellipse(new(x - radius, y - radius, radius * 2, radius * 2), null, color ?? Text);
     public void Label(string text, float x, float y, float w, float h = 24, float size = 14, Color? color = null) => canvas.Text(text, new(x, y, w, h), size, color ?? Text);
     public Hit Button(string title, float x, float y, float w, string action = "click", string value = "", float h = 30, bool enabled = true, bool selected = false, bool danger = false, bool hold = false, bool active = false)
     {
@@ -76,19 +76,24 @@ public sealed class Scene : IDisposable
         if (on) { Line(x, y + 7, x + 4, y + 11, Text); Line(x + 4, y + 11, x + 12, y + 1, Text); }
         else Line(x, y + 7, x + 12, y + 7, Muted);
     }
-    public void Toggle(string title, string key, float x, float y, float w, bool enabled = true, bool? selected = null, string action = "toggle", string value = "", bool round = false)
+    public void Toggle(string title, string key, float x, float y, float w, bool enabled = true, bool? selected = null, string action = "toggle", string value = "", bool round = false, bool inverse = false, float h = 28)
     {
         bool on = selected ?? state.Switches.GetValueOrDefault(key);
-        var hit = new Hit { Bounds = new(x, y, w, 28), Action = action, Value = action == "toggle" ? key : value, Label = title, Enabled = enabled };
-        if (state.Pressed == hit.Key) Box(x, y, w, 28, Panel);
+        var hit = new Hit { Bounds = new(x, y, w, h), Action = action, Value = action == "toggle" ? key : value, Label = title, Enabled = enabled };
+        if (state.Pressed == hit.Key) Box(x, y, w, h, Panel);
         if (round)
         {
-            Circle(x + 10, y + 14, 8);
-            if (on) Dot(x + 10, y + 14);
+            Circle(x + 10, y + 14, 8, inverse ? Background : Text);
+            if (on) Dot(x + 10, y + 14, color: inverse ? Background : Text);
         }
-        else Box(x + 2, y + 6, 16, 16, on ? enabled ? Text : Muted : Background, enabled ? Text : Muted);
-        Label(title, x + 25, y, w - 25, 28, 12, enabled ? Text : Muted);
-        if (state.Focus == hit.Key) Box(x, y, w, 28, null, Border);
+        else
+        {
+            var ink = inverse ? Background : enabled ? Text : Muted;
+            Box(x + 2, y + 6, 16, 16, on ? ink : inverse ? Text : Background, ink);
+            if (on) { var tick = inverse ? Text : Background; Line(x + 5, y + 13, x + 9, y + 17, tick); Line(x + 9, y + 17, x + 15, y + 10, tick); }
+        }
+        Label(title, x + 25, y, Math.Max(0, w - 25), h, 12, inverse ? Background : enabled ? Text : Muted);
+        if (state.Focus == hit.Key) Box(x, y, w, h, null, Border);
         Hits.Add(hit);
     }
     public void Slider(string title, string key, float x, float y, float w, float min, float max)
