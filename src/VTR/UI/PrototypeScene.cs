@@ -414,15 +414,21 @@ public static class PrototypeScene
     {
         // Only the top modal receives input; the mask blocks every background control.
         c.Hits.Clear(); c.Box(0, 0, c.Width, c.Height - 28, s.Live?.Reconnecting == true ? System.Drawing.Color.FromArgb(180, 225, 225, 225) : System.Drawing.Color.FromArgb(225, 225, 225));
-        float w = Math.Min(560, c.Width - 64), h = s.Modal == "edit" ? 600 : s.Modal == "login" ? 520 : s.Modal == "upload" ? 340 : 260;
+        float w = Math.Min(560, c.Width - 64), h = s.Modal == "edit" ? 600 : s.Modal == "login" ? 520 : s.Modal == "upload" ? 340 : s.Modal == "callsign" ? 300 : 260;
         float x = (c.Width - w) / 2, y = (c.Height - 28 - h) / 2;
         c.Box(x, y, w, h, Scene.Background, Scene.Border);
-        string title = s.Modal switch { "login" => "登录", "edit" => "频道编辑", "confirm" => "处罚确认", "roles-delete" => "删除角色", "channel-delete" => "删除频道", "upload" => "BGM 上传", "error" => "错误详情", _ => "连接已断开" };
+        string title = s.Modal switch { "login" => "登录", "callsign" => "设置呼号", "edit" => "频道编辑", "confirm" => "处罚确认", "roles-delete" => "删除角色", "channel-delete" => "删除频道", "upload" => "BGM 上传", "error" => "错误详情", _ => "连接已断开" };
         c.Label(title, x + 20, y + 16, w - 120, 32, 20);
         if (s.Modal != "roles-delete") c.Button("关闭", x + w - 80, y + 16, 60, "close", enabled: s.Live?.Reconnecting != true); c.Line(x + 20, y + 60, x + w - 20, y + 60);
         float xx = x + 20, ww = w - 40;
         switch (s.Live?.Reconnecting == true ? "disconnect" : s.Modal)
         {
+            case "callsign":
+                c.Field("呼号", "callsign", xx, y + 76, ww);
+                c.Label("中文、符号与空格允许，长度 2–16；重名由服务端自动区分。", xx, y + 146, ww, 28, 12, Scene.Muted);
+                c.Label(s.ErrorText, xx, y + 180, ww, 28, 12, Scene.Danger);
+                c.Button("保存", xx + ww - 184, y + h - 54, 84, "save-callsign"); c.Button("取消", xx + ww - 92, y + h - 54, 92, "close");
+                break;
             case "login":
                 c.Field("地址", "address", xx, y + 76, ww); c.Field("呼号", "callsign", xx, y + 146, ww);
                 for (int i = 0; i < 3; i++)

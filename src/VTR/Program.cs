@@ -7,6 +7,17 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == "--selftest")
+        {
+            if (args.Length != 3)
+            {
+                Console.WriteLine("用法: VTR.exe --selftest <control-url> <callsign>");
+                Console.WriteLine("SELFTEST FAIL usage");
+                Environment.ExitCode = 1;
+            }
+            else Environment.ExitCode = Selftest.RunAsync(args[1], args[2]).GetAwaiter().GetResult();
+            return;
+        }
         ApplicationConfiguration.Initialize();
         if (args.Length > 0)
         {

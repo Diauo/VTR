@@ -53,10 +53,10 @@ foreach (var mode in new[] { "匿名", "令牌", "账号" })
         Check(canvas.Labels.Any(l => l.Text == "真实呼号 · 值班管理员"), "Top identity does not use join result");
     }
     shell.PttSafeOff = true; shell.PttStatus = "SAFE_OFF · 设备丢失";
-    shell.RoomStatus = "talk 1 / listen 2 / bindings 1";
+    shell.BgmStatus = "曲目 · revision 7";
     var safetyCanvas = new Canvas();
     using (var scene = new Scene(safetyCanvas, new Size(1120, 760), 1, shell)) PrototypeScene.Draw(scene, shell);
-    Check(safetyCanvas.Labels.Contains((shell.PttStatus, Scene.Danger)) && safetyCanvas.Labels.Any(l => l.Text == shell.RoomStatus), "Safety reason or room counts missing");
+    Check(safetyCanvas.Labels.Contains((shell.PttStatus, Scene.Danger)) && safetyCanvas.Labels.Any(l => l.Text == shell.BgmStatus), "Safety reason or BGM status missing");
     shell.Emergency = true; LiveShell.Sync(shell, app);
     Check(shell.Members.Single(m => m.Name == "self").Status == "已静音", "Emergency mute not visible on self row");
     shell.Emergency = false; LiveShell.Sync(shell, app, _ => .6f);

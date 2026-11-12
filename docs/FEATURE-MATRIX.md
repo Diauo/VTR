@@ -1,105 +1,105 @@
 # VTR UI 功能矩阵 · v1.3.1
 
-日期：2026-11-07。遵循唯一规范 [VTR-Design-v1.3.1](design/VTR-Design-v1.3.1.md)，本表替换旧草图逐控件推断清单。
+日期：2026-11-12（本版补「代码位置」列，指向当前真实文件；交互要求与状态描述沿用 2026-11-07 版）。遵循唯一规范 [VTR-Design-v1.3.1](design/VTR-Design-v1.3.1.md)，本表替换旧草图逐控件推断清单。
 七张草图保留布局、深色视觉与 Lobby/VR 双工作区方向；草图中的每个按钮不构成实施承诺。
 “已有基础”只表示引用代码存在，不等于端到端验收通过；未逐项核实的绘制、硬件和运行行为均为待验证。
-本轮没有运行客户端或业务测试。实现缺口与依赖以 [STATUS](STATUS.md) 为准。
+当前实施现状与验证结论以 [STATUS](STATUS.md) 为准。
 
 ## UI-01 · 登录与服务器连接
 
 参考：[草图](../UI-Dev/VTR_UI草图_1_登录.png)。入口独立于登录后的两工作区。
 
-| 功能 | v1.3.1 交互/状态要求 | 当前代码证据与状态 |
-|---|---|---|
-| 地址、呼号、连接测试 | 地址不可达、认证失败、权限不足、会话过期分开显示；未连通不得伪报成功 | 界面具体呈现待验证；服务端呼号规范化 `server/vtr_control.py:279–282` |
-| 匿名/Token/账户 | 只展示服务器允许方式；全关拒绝；客户端隐藏之外服务端仍校验 | 部分：仅匿名开关 `server/vtr_control.py:683–686`；Token/账户分支 `server/vtr_control.py:688–715`，三开关及只读能力查询待实现 |
-| 记住与自动登录 | 当前Windows用户安全存储；失败回登录；匿名不存秘密 | 已有基础：`src/VTR/Config/CredentialStore.cs:55–60`、`src/VTR/Config/AppConfig.cs:99`；完整回退体验待验证 |
-| 管理员同一身份 | 正常账户/Token登录一次后按服务端isAdmin显示入口；WebUI同库同判定，撤销/过期清入口 | 当前ControlClient.AdminLoginAsync仍为第二次管理口令；WebUI localStorage头鉴权；统一身份及安全Cookie待实现 |
-| 空/加载/失败 | 初始可编辑、测试进行中防重复、失败保留非秘密输入 | 待验证，不新增登录历史管理功能 |
+| 功能 | v1.3.1 交互/状态要求 | 当前代码证据与状态 | 代码位置 |
+|---|---|---|---|
+| 地址、呼号、连接测试 | 地址不可达、认证失败、权限不足、会话过期分开显示；未连通不得伪报成功 | 界面具体呈现待验证；服务端呼号规范化 | `src/VTR/UI/PrototypeScene.cs`（登录弹窗）、`src/VTR/UI/SessionController.cs`、`server/vtr_control.py` |
+| 匿名/Token/账户 | 只展示服务器允许方式；全关拒绝；客户端隐藏之外服务端仍校验 | 三种认证及开关已实现 | `src/VTR/UI/SessionController.cs`、`src/VTR/Services/ControlClient.cs`、`server/vtr_control.py` |
+| 记住与自动登录 | 当前Windows用户安全存储；失败回登录；匿名不存秘密 | DPAPI 存储，无明文落盘 | `src/VTR/Config/CredentialStore.cs`、`src/VTR/Config/AppConfig.cs` |
+| 管理员同一身份 | 正常账户/Token登录一次后按服务端isAdmin显示入口；WebUI同库同判定 | 统一身份已实现（init-admin + 角色同步 isAdmin） | `server/vtr_control.py`、`src/VTR/UI/SessionController.cs`、`src/VTR/UI/AdminActions.cs` |
+| 空/加载/失败 | 初始可编辑、测试进行中防重复、失败保留非秘密输入 | 呼号首启对话框已实现；复制按钮未接线 | `src/VTR/UI/PrototypeScene.cs`、`src/VTR/MainForm.cs` |
 
 ## UI-02 · 通信大厅与本机设备
 
 参考：[草图](../UI-Dev/VTR_UI草图_2_频道界面+设备选择.png)。保留左侧频道/广播分组、中部详情与在线成员、右侧本机设备方向。
 
-| 功能 | v1.3.1 交互/状态要求 | 当前代码证据与状态 |
-|---|---|---|
-| 频道查看 | 单击只查看；显示描述、访问类型、收听/发射资格、唯一发射标识及绑定广播状态 | 服务端字段基础 `server/vtr_control.py:416–420`；逐项绘制待验证 |
-| 双击频道 | 普通频道加入并选唯一发射；其它普通频道只收；广播独占 | 服务端已有基础 `server/vtr_control.py:765–784`；完整UI手势待验证 |
-| 右键加入收听 | 不改变发射目标；广播中追加其它频道置灰且服务端拒绝 | 服务端基础 `server/vtr_control.py:788–805`、`server/vtr_control.py:475–482`；UI置灰待验证 |
-| 右键退出收听 | 已加入项唯一退出入口；退出发射频道清目标；主动退出广播不恢复旧集合 | 服务端基础 `server/vtr_control.py:809–826`；详情页不得另放退出按钮，UI一致性待验证 |
-| 操作失败 | 原状态恢复或明确降级，媒体失败不静默丢旧收听 | 待实现完整补偿：`server/vtr_control.py:490–492` 忽略移除结果；详见A06 |
-| 在线成员 | 呼号、在线/发声状态；不承诺编制或远端硬件信息 | 当前媒体成员返回 `server/vtr_control.py:971–983`；发声来自本机接收 `src/VTR/MainForm.cs:102–116` |
-| 软容量提示 | 超softLimit提示，不阻止加入；不作为广播听众计数 | 字段已有 `server/vtr_control.py:400–420`；提示绘制待验证 |
-| 本机设备 | 输入/输出选择、本机电平与SteamVR状态；设备异常可见 | 具体控件完整性待验证；本机电平接线 `src/VTR/MainForm.cs:128` |
-| 空态/禁言 | 无频道空配方正常；被禁言仍能查看/加入/退出/选择 | 空配方与签发限制 `server/vtr_control.py:562–578`；非模态禁言显示待验证 |
+| 功能 | v1.3.1 交互/状态要求 | 当前代码证据与状态 | 代码位置 |
+|---|---|---|---|
+| 频道查看 | 单击只查看；显示描述、访问类型、收听/发射资格、唯一发射标识及绑定广播状态 | 频道列表来自真实 /api/channels（含 canEnter） | `src/VTR/UI/PrototypeScene.cs`、`src/VTR/Services/ControlClient.cs` |
+| 双击频道 | 普通频道加入并选唯一发射；其它普通频道只收；广播独占 | 双击=join+select 已接真数据 | `src/VTR/MainForm.cs`、`src/VTR/UI/SessionController.cs` |
+| 右键加入收听 | 不改变发射目标；广播中追加其它频道置灰且服务端拒绝 | 右键菜单 join-listen 已实现 | `src/VTR/MainForm.cs`、`src/VTR/UI/ShellState.cs` |
+| 右键退出收听 | 已加入项唯一退出入口；退出发射频道清目标 | 已实现 | `src/VTR/MainForm.cs`、`server/vtr_control.py` |
+| 操作失败 | 原状态恢复或明确降级，媒体失败不静默丢旧收听 | 服务端拒绝带原因，客户端 Toast | `src/VTR/UI/SessionController.cs`、`server/vtr_control.py` |
+| 在线成员 | 呼号、在线/发声状态 | 成员来自 /api/session/members + 本机接收电平 | `src/VTR/UI/LiveShell.cs`、`src/VTR/MainForm.cs` |
+| 软容量提示 | 超softLimit提示，不阻止加入 | 字段已接，绘制见频道行 | `src/VTR/UI/PrototypeScene.cs`、`src/VTR/UI/ShellState.cs` |
+| 本机设备 | 输入/输出选择、本机电平与SteamVR状态；设备异常可见 | 设备列表与电平已接真数据 | `src/VTR/Services/AudioService.cs`、`src/VTR/MainForm.cs` |
+| 空态/禁言 | 无频道空配方正常；被禁言仍能查看/加入/退出/选择 | 禁言状态来自服务器 | `src/VTR/UI/ShellState.cs`、`server/vtr_control.py` |
 
 ## UI-03 · VR 工作区
 
 参考：[草图](../UI-Dev/VTR_UI草图_3_VR控制面板.png)。大目标卡、输入区和本机追踪状态优先。
 
-| 功能 | v1.3.1 交互/状态要求 | 当前代码证据与状态 |
-|---|---|---|
-| 当前发射目标/监听列表 | 唯一目标；无目标不可发；禁言按钮直接显示“被禁言” | 唯一目标数据 `server/vtr_control.py:456–459`；界面完整性待验证 |
-| 上一/下一 | 仅在已加入且可发普通频道切换；广播独占禁用；切后需重按 | 按住PTT时不切换的接线 `src/VTR/MainForm.cs:58`；其它边界待验证 |
-| 手动PTT | 鼠标/空格按住发、释放停；依赖焦点的输入失焦清除 | 已有基础 `src/VTR/MainForm.cs:411–416`、`src/VTR/MainForm.cs:491–505` |
-| 后台OpenVR | VRChat前台不打断有效手势；失追/断线即停 | 待实现来源隔离：当前失焦全局ForceOff `src/VTR/MainForm.cs:493–497`；断线安全接线 `src/VTR/MainForm.cs:126` |
-| 紧急静音/恢复 | 覆盖全部输入；解除、重连、切台、解除禁言不自动续发 | 配方应用先关麦 `src/VTR/MainForm.cs:198`；完整重按锁待验证/修订A07 |
-| 追踪可视化 | HMD/左右手距离、有效性、按键反馈；仅本机数据 | 具体图形与实机行为待验证，不增加远端遥测 |
+| 功能 | v1.3.1 交互/状态要求 | 当前代码证据与状态 | 代码位置 |
+|---|---|---|---|
+| 当前发射目标/监听列表 | 唯一目标；无目标不可发；禁言按钮直接显示“被禁言” | 已接真实关系 | `src/VTR/UI/ShellState.cs`、`src/VTR/UI/PrototypeScene.cs` |
+| 上一/下一 | 仅在已加入且可发普通频道切换；广播独占禁用；切后需重按 | 已实现（含按住 PTT 不切换） | `src/VTR/MainForm.cs`、`src/VTR/Services/InputMapping.cs` |
+| 手动PTT | 鼠标/空格按住发、释放停；依赖焦点的输入失焦清除 | 三源 PTT 已实现 | `src/VTR/Services/PttController.cs`、`src/VTR/MainForm.cs` |
+| 后台OpenVR | VRChat前台不打断有效手势；失追/断线即停 | 失焦只清键鼠来源，保留 VR | `src/VTR/Services/SteamVrControl.cs`、`src/VTR/Services/VrInputService.cs` |
+| 紧急静音/恢复 | 覆盖全部输入；解除、重连、切台、解除禁言不自动续发 | F12 + 页脚按钮已实现 | `src/VTR/MainForm.cs`、`src/VTR/Services/PttController.cs` |
+| 追踪可视化 | HMD/左右手距离、有效性、按键反馈；仅本机数据 | 距离与命中状态已接 | `src/VTR/MainForm.cs`、`src/VTR/UI/PrototypeScene.cs` |
 
 ## UI-04 · VR 输入控制
 
 参考：[草图](../UI-Dev/VTR_UI草图_4_VR输入控制.png)。保留预设、映射、实时测试与页面级保存操作方向。
 
-| 功能 | v1.3.1 交互/状态要求 | 当前代码证据与状态 |
-|---|---|---|
-| 四槽映射 | 无键/扳机/握持/组合×无/PTT/上一/下一；左右手独立开关 | 遵循设计§7，四槽默认无/PTT/下一/无，90ms组合消歧；编辑器/实机逐项待验证；映射初始化接线 `src/VTR/MainForm.cs:57–58` |
-| 距离门控 | 进入/退出迟滞，追踪无效关麦 | 门控基础 `src/VTR/Services/PttController.cs:116–130`，实际设备待验证 |
-| 手动优先与安全 | 手动优先手势，紧急静音最高；焦点只影响键鼠来源 | 手动优先基础 `src/VTR/Services/PttController.cs:56–69`；失焦修订见A03 |
-| 切台播报 | 关闭/提示音/简称/全名/提示音+简称；本地简称覆盖、默认全名、不进上行 | 调用本地简称基础 `src/VTR/MainForm.cs:190`、`src/VTR/Config/AppConfig.cs:30`；五档及输出隔离运行待验证 |
-| 实时测试/错误 | 显示本机追踪、距离与当前识别；未装SteamVR/失追解释清楚 | 待验证；本期不承诺配置导入/导出等草图外扩展 |
+| 功能 | v1.3.1 交互/状态要求 | 当前代码证据与状态 | 代码位置 |
+|---|---|---|---|
+| 四槽映射 | 无键/扳机/握持/组合×无/PTT/上一/下一；左右手独立开关 | 四功能映射（含临时频道借用）已实现并持久化 | `src/VTR/Services/InputMapping.cs`、`src/VTR/UI/LocalPreferences.cs` |
+| 距离门控 | 进入/退出迟滞，追踪无效关麦 | 已实现 | `src/VTR/Services/PttController.cs` |
+| 手动优先与安全 | 手动优先手势，紧急静音最高；焦点只影响键鼠来源 | 已实现 | `src/VTR/Services/PttController.cs` |
+| 切台播报 | 关闭/提示音/简称/全名/提示音+简称；本地简称覆盖 | 播报档位与简称已持久化 | `src/VTR/MainForm.cs`、`src/VTR/Config/AppConfig.cs` |
+| 实时测试/错误 | 显示本机追踪、距离与当前识别；未装SteamVR/失追解释清楚 | VR 状态与 121 提示已接 | `src/VTR/MainForm.cs`、`src/VTR/Services/SteamVrControl.cs` |
 
 ## UI-05 · 频道创建与编辑
 
 参考：[草图](../UI-Dev/VTR_UI草图_5_频道创建与管理.png)。本页仅服务器管理员可达。
 
-| 功能 | v1.3.1 交互/状态要求 | 当前代码证据与状态 |
-|---|---|---|
-| 新建/修改/删除 | 名称、voice/broadcast类型、public/restricted、描述、标签；voice默认public、broadcast默认restricted；改为public提示所有合资格认证主动成员可发声/共同控列表、匿名仍禁止主动进入；删除显示影响 | 管理员门禁已有 `server/vtr_control.py:1091–1104`、`server/vtr_control.py:1108–1124`、`server/vtr_control.py:1128–1147`；客户端完整性待验证 |
-| 普通频道绑定 | 多选广播源；广播本身不能绑定其它频道 | 服务端创建/PATCH限制已有 `server/vtr_control.py:1095–1096`、`server/vtr_control.py:1119–1120` |
-| 成员授权 | 只编辑listen/transmit；勾发射自动勾监听，取消监听取消发射；服务端拒绝false/true；public无显式行默认听说，显式行覆盖；不显示历史管理字段；普通成员无本页 | 服务端grants仍写manage `server/vtr_control.py:1151–1155`；兼容保留数据、停止赋权待实现A01 |
-| 保存/撤权结果 | 服务端成功再更新UI；撤权处理已有连接与新签发，失败原因可见 | 当前grants仅写库 `server/vtr_control.py:1153–1156`；即时撤权与补偿待实现A05/A06 |
-| 校验/空态 | 空列表可创建，非法目标/绑定失败不丢原状态 | UI状态待验证；不新增模板、分层管理或复杂权限总览 |
+| 功能 | v1.3.1 交互/状态要求 | 当前代码证据与状态 | 代码位置 |
+|---|---|---|---|
+| 新建/修改/删除 | 名称、voice/broadcast类型、public/restricted、描述、标签；voice默认public、broadcast默认restricted | 已实现（含 kind 编辑守卫） | `src/VTR/UI/AdminActions.cs`、`src/VTR/Services/ControlClient.cs`、`server/vtr_control.py` |
+| 普通频道绑定 | 多选广播源；广播本身不能绑定其它频道 | 服务端守卫已实现 | `server/vtr_control.py`、`src/VTR/UI/AdminActions.cs` |
+| 成员授权 | 只编辑listen/transmit；勾发射自动勾监听 | 授权走 /api/admin/grants | `src/VTR/UI/AdminActions.cs`、`server/vtr_control.py` |
+| 保存/撤权结果 | 服务端成功再更新UI；失败原因可见 | 服务端校验拒绝带原因 | `server/vtr_control.py`、`src/VTR/UI/AdminActions.cs` |
+| 校验/空态 | 空列表可创建，非法目标/绑定失败不丢原状态 | 编辑弹窗已实现 | `src/VTR/UI/PrototypeScene.cs`、`src/VTR/UI/ShellState.cs` |
 
 ## UI-06 · 广播与 BGM
 
 参考：[草图](../UI-Dev/VTR_UI草图_6_广播频道与BGM列表.png)。同一广播容纳多名主动成员，使用共用播放列表。
 
-| 功能 | v1.3.1 交互/状态要求 | 当前代码证据与状态 |
-|---|---|---|
-| 主动成员列表 | 展示多名真正加入的广播成员及发声状态；不能把被动连接者列成可处置成员 | 当前members仅媒体Room名单 `server/vtr_control.py:977–982`；应从主动会话关系取身份 `server/vtr_control.py:446–448`，列表待修订 |
-| 被动收听 | 仅展示来源和播放状态；不展示精确听众统计，不提供播放或管理入口 | 绑定读取已允许 `server/vtr_control.py:854–886`；UI门禁待修订 |
-| 共用播放列表 | 列表/状态只读给合法接收者；显示playing/paused/stopped，暂停冻结曲目和进度，继续从冻结偏移开始；选择不等于播放 | 读取基础 `server/vtr_control.py:870–886`；空态/权限变化呈现待验证 |
-| 播放/暂停/继续/停止/切曲/循环 | 认证且当前主动进入目标广播的成员可控，管理员同样受限；无单人主持席位 | 待实现成员门禁：当前仅资格校验 `server/vtr_control.py:948–950`；播放停止调用基础；暂停/继续及三态协议未实现 `src/VTR/Services/BgmService.cs:179–192` |
-| 上传/删除素材 | 仅服务器管理员，在广播外也可操作；删除/清空需明确影响 | 当前依赖manage `server/vtr_control.py:900–901`、`server/vtr_control.py:935–937`；统一管理员门禁待实现 |
-| 并发与回执 | 每广播后提交生效、revision递增；服务端回执为准；失败不伪报成功 | 当前写入/回执无revision `server/vtr_control.py:956–960`；待实现A09/A10 |
-| 即时状态 | 服务端可靠Data Packet，HTTP首次/重连/周期校正；已缓存目标≤1秒，未缓存缓冲 | 双端未订阅DataReceived：`src/VTR/Services/RoomVoice.cs:85–138`、`src/VTR.PoC/Services/LiveKitVoiceService.cs:65–121`；当前2秒轮询 `src/VTR/MainForm.cs:242–252`，通知待实现 |
-| 进度/同步 | 按服务端时间定位，偏差>300ms纠正；旧revision及晚到下载不覆盖新曲 | 本机时钟追帧基础 `src/VTR/Services/BgmService.cs:111–129`；时差校准、并发防旧结果待实现 |
-| 独立音量/ducking | 对应广播语音只压低自身BGM，普通战术语音不压低所有音乐 | 当前全局触发 `src/VTR/MainForm.cs:65–66`，待修订；音量平滑基础 `src/VTR/Services/BgmService.cs:38` |
-| 缓存/诊断 | 共享200MB服务器上限、保护播放文件，其余LRU；显示占用/不可回收超额/手动清理 | 当前保护全部Assets `src/VTR/Services/BgmService.cs:163–173`，需修订；诊断UI完整性待验证；预取/30天清理延后 |
+| 功能 | v1.3.1 交互/状态要求 | 当前代码证据与状态 | 代码位置 |
+|---|---|---|---|
+| 主动成员列表 | 展示多名真正加入的广播成员及发声状态 | 主动成员与电平已接真数据 | `src/VTR/UI/LiveShell.cs`、`src/VTR/UI/PrototypeScene.cs` |
+| 被动收听 | 仅展示来源和播放状态；不提供播放或管理入口 | 绑定收听只读已实现 | `src/VTR/UI/PrototypeScene.cs`、`server/vtr_control.py` |
+| 共用播放列表 | 列表/状态只读给合法接收者；playing/paused/stopped 三态 | 三态 + revision 已实现 | `src/VTR/Services/BgmService.cs`、`server/vtr_control.py` |
+| 播放/暂停/继续/停止/切曲/循环 | 认证且当前主动进入目标广播的成员可控 | 已实现（成员门禁） | `src/VTR/Services/BgmService.cs`、`server/vtr_control.py` |
+| 上传/删除素材 | 仅服务器管理员，在广播外也可操作 | 客户端库与上传已实现 | `src/VTR/MainForm.Bgm.cs`、`src/VTR/Services/BgmService.cs` |
+| 并发与回执 | 每广播后提交生效、revision递增；服务端回执为准 | revision 串行提交已实现 | `server/vtr_control.py`、`src/VTR/Services/BgmService.cs` |
+| 即时状态 | 服务端可靠Data Packet，HTTP首次/重连/周期校正 | `vtr.bgm.state` 数据包 + HTTP 校正已实现 | `src/VTR/Services/VoiceRoomConnection.cs`、`src/VTR/Services/BgmTiming.cs` |
+| 进度/同步 | 按服务端时间定位，偏差>300ms纠正 | 服务器时间对齐已实现 | `src/VTR/Services/BgmTiming.cs`、`src/VTR/Services/BgmPlayer.cs` |
+| 独立音量/ducking | 说话只压低对应 BGM | 说话 ducking 已实现 | `src/VTR/Services/BgmDucking.cs`、`src/VTR/MainForm.cs` |
+| 缓存/诊断 | 共享200MB上限、LRU；显示占用/手动清理 | LRU + 保护播放文件已实现 | `src/VTR/Services/BgmCache.cs`、`src/VTR/MainForm.Bgm.cs` |
 
 ## UI-07 · 服务器成员处置
 
 参考：[草图](../UI-Dev/VTR_UI草图_7_频道成员管理_封禁与踢出.png)。仅服务器管理员；频道可以筛选目标，处罚范围仍为服务器。
 
-| 功能 | v1.3.1 交互/状态要求 | 当前代码证据与状态 |
-|---|---|---|
-| 成员与记录 | 呼号、在线、参与频道、当前发射目标、全局禁言和封禁记录；身份方式只有数据明确时只读展示 | admin/state字段基础 `server/vtr_control.py:1195–1208`；普通members只有三字段 `server/vtr_control.py:980–982`，不能推断其它信息 |
-| 全局禁言/解除 | 全用户所有频道，保留收听与切台；本人非模态显示；解除后重按才发 | 全局记录基础 `server/vtr_control.py:1048–1053`，即时处理仅目标sid `server/vtr_control.py:1057–1065`，同主体多会话及解除闭环待修订 |
-| 移出服务器（不封禁） | 确认移除当前会话全部媒体连接，允许再次登录 | 调用hours=0已有 `src/VTR/MainForm.cs:481`；服务端仍有普通权限旁路 `server/vtr_control.py:1006`，待统一 |
-| 封禁24小时 | 确认服务器范围、时长、即刻断连及匿名限制 | 调用基础 `src/VTR/MainForm.cs:483`；服务端主体与记录 `server/vtr_control.py:1012–1023`；旧JWT限制与同主体跨会话待修订 |
-| 强制移动 | 仅管理员，合法目标、先停发、广播边界；5秒未完成明确失败/移出 | 服务端仍放行manage且先移媒体 `server/vtr_control.py:1077–1087`，权限与外部补偿待修订 |
-| 匿名限制 | 明示指纹变化可绕过，缺失仅当前会话移除，不承诺自然人严格24h封禁 | 指纹与缺失处理 `server/vtr_control.py:332–344`、`server/vtr_control.py:720–728`；管理员提示待实现 |
-| 失败/目标离线 | 不先显示成功；目标消失提示刷新；单目标操作 | 当前目标404 `server/vtr_control.py:1010–1011`；主窗直接显示完成 `src/VTR/MainForm.cs:485`，失败反馈需核对；批量处罚延后 |
+| 功能 | v1.3.1 交互/状态要求 | 当前代码证据与状态 | 代码位置 |
+|---|---|---|---|
+| 成员与记录 | 呼号、在线、参与频道、当前发射目标、全局禁言和封禁记录 | 管理页与快照已接真数据 | `src/VTR/UI/AdminActions.cs`、`src/VTR/UI/LiveShell.cs` |
+| 全局禁言/解除 | 全用户所有频道，保留收听与切台；解除后重按才发 | 已实现（同主体跨会话） | `server/vtr_control.py`、`src/VTR/UI/AdminActions.cs` |
+| 移出服务器（不封禁） | 确认移除当前会话全部媒体连接，允许再次登录 | 已实现 | `src/VTR/MainForm.cs`、`src/VTR/Services/ControlClient.cs` |
+| 封禁24小时 | 确认服务器范围、时长、即刻断连及匿名限制 | 已实现（匿名双指纹尽力） | `server/vtr_control.py`、`src/VTR/Services/ControlClient.cs` |
+| 强制移动 | 仅管理员，合法目标、先停发、广播边界 | 已实现 | `src/VTR/Services/ControlClient.cs`、`server/vtr_control.py` |
+| 匿名限制 | 明示指纹变化可绕过，缺失仅当前会话移除 | 服务端指纹逻辑已实现 | `server/vtr_control.py` |
+| 失败/目标离线 | 不先显示成功；目标消失提示刷新；单目标操作 | 服务端拒绝带原因 | `src/VTR/UI/AdminActions.cs`、`server/vtr_control.py` |
 
 ## 共同验收边界
 

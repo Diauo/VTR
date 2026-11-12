@@ -51,6 +51,7 @@ internal sealed partial class MainForm : Form
         state.ErrorText = ""; state.Playback = "—";
         state.SelectedRole = state.RoleMember = state.Member = "";
         state.Modals.Add("login");
+        if (config.Callsign.Length == 0) state.Modals.Add("callsign");
         control = new SessionController(client, app, ApplyRecipeAsync);
         adminActions = new AdminActions(state, app, control, ShowToast);
         control.Changed += SyncState;
@@ -92,7 +93,7 @@ internal sealed partial class MainForm : Form
         audio.FrameReady += pcm => { if (ptt.IsOn) voice.PushMicFrame(pcm); };
         audio.MicLevel += level => Volatile.Write(ref micPeak, level);
         AutoScaleMode = AutoScaleMode.None; DoubleBuffered = true; KeyPreview = true;
-        ClientSize = new Size(S(1120), S(760));
+        ClientSize = new Size(S(config.WindowWidth), S(config.WindowHeight));
         UpdateMinimum(); BackColor = Scene.Background; ForeColor = Scene.Text;
         frame.Tick += (_, _) =>
         {
@@ -227,6 +228,9 @@ internal sealed partial class MainForm : Form
         { lastVrRetry = DateTime.UtcNow; vr.RequestRetry(); }
     }
     static string DistanceText(float? meters) => meters is float value ? value.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + "m" : "—";
+    static string? CallsignError(string callsign) => callsign.Length is < 2 or > 16
+        ? "呼号长度需为 2–16 个字符"
+        : callsign.Any(char.IsControl) ? "呼号不能包含控制字符" : null;
     // 临时频道借用：按住时把发射目标切到该频道，松开/离开范围切回原目标。
     // 借用不改变成员关系（只 select 已加入频道），也不走强制释键路径。
     void OnTemporaryChanged(string? channel)
@@ -377,11 +381,19 @@ internal sealed partial class MainForm : Form
                     if (hit.Action != "temporary-menu") SaveMappingPreferences();
                     break;
                 case "click" when hit.Value == "refresh": await this.control.RefreshNowAsync(); break;
+                case "save-callsign":
+                    string name = state.Fields["callsign"].Trim();
+                    string? problem = CallsignError(name);
+                    if (problem != null) { state.ErrorText = problem; break; }
+                    config.Callsign = name; config.Save();
+                    state.ErrorText = ""; state.CloseModal();
+                    break;
                 case "ptt": buttonHeld = true; UpdatePtt(); break;
                 case "emergency":
                     state.Emergency = !state.Emergency;
                     if (state.Emergency) ptt.ForceOff("manual"); else ptt.ClearEmergency();
                     UpdatePtt(); break;
+                case "close" when state.Modal == "callsign": state.ErrorText = ""; state.Activate(hit); break;
                 case "page": case "modal": case "close": case "radio": case "dropdown": case "choose": case "toggle": case "hand":
                 case "member": case "admin-channel": case "temporary-scroll":
                     if (hit.Action == "close" && app.Session == null && state.Modal == "login") break;
@@ -401,6 +413,9 @@ internal sealed partial class MainForm : Form
         e.Cancel = true;
         if (shuttingDown) return;
         shuttingDown = true; frame.Stop(); ptt.ForceOff("程序退出");
+        config.WindowWidth = Math.Max(960, (int)Math.Round(ClientSize.Width / ScaleFactor));
+        config.WindowHeight = Math.Max(700, (int)Math.Round(ClientSize.Height / ScaleFactor));
+        try { config.Save(); } catch (Exception ex) { Log.Error("保存窗口尺寸失败：" + ex.GetType().Name); }
         try { vr.Dispose(); audio.Dispose(); StopBgms(); await control.DisposeAsync(); await voice.DisposeAsync(); }
         catch (Exception ex) { Log.Error("关闭失败：" + ex.GetType().Name); }
         cleanedUp = true; Close();

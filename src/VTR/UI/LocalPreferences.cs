@@ -12,7 +12,7 @@ public sealed class LocalPreferences(AppConfig config, ShellState state)
 
     public void Load()
     {
-        state.Fields["address"] = config.ServerApi; state.Fields["callsign"] = config.Callsign;
+        state.Fields["address"] = config.ServerApi; state.Fields["callsign"] = config.Callsign.Length > 0 ? config.Callsign : "指挥官";
         state.Choices["auth"] = new[] { "匿名", "令牌", "账号" }[Math.Clamp(config.AuthMode, 0, 2)];
         if (config.AuthMode == 1) state.Fields["token"] = config.AuthSecret;
         if (config.AuthMode == 2)
@@ -24,6 +24,7 @@ public sealed class LocalPreferences(AppConfig config, ShellState state)
         state.Switches["remember"] = config.RememberLogin; state.Switches["auto"] = config.AutoLogin;
         state.Sliders["cache"] = config.CacheLimitMb; state.Sliders["enter"] = (float)config.OnM;
         state.Sliders["exit"] = (float)config.OffM; state.Sliders["debounce"] = config.DebounceMs;
+        state.Sliders["volume"] = config.BgmVolume; state.Switches["bgm-local"] = config.BgmLocal;
         state.Choices["announce"] = Announcements[Math.Clamp(config.Feedback, 0, 4)];
         state.TemporaryChannels.Clear(); state.TemporaryChannels.AddRange(config.TemporaryChannels.Distinct());
         foreach (var key in state.Switches.Keys.Where(k => k.StartsWith("map:") || k.StartsWith("temp:")).ToArray()) state.Switches.Remove(key);
@@ -64,6 +65,8 @@ public sealed class LocalPreferences(AppConfig config, ShellState state)
         config.CacheLimitMb = Math.Max(1, (int)state.Sliders["cache"]);
         config.DuckingEnabled = state.Switches.GetValueOrDefault("duck");
         config.RememberLogin = state.Switches["remember"]; config.AutoLogin = state.Switches["auto"];
+        config.BgmVolume = Math.Clamp((int)state.Sliders["volume"], 0, 100);
+        config.BgmLocal = state.Switches.GetValueOrDefault("bgm-local");
         SaveLogin(); config.Save(path);
     }
     public void SaveLogin()

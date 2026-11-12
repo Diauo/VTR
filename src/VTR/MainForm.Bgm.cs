@@ -196,6 +196,9 @@ internal sealed partial class MainForm
                 await RunBgmAsync(hit.Value == "previous-track" ? "previous" : "next"); return true;
             case "toggle" when hit.Value == "bgm-local":
                 state.Switches["bgm-local"] = !state.Switches.GetValueOrDefault("bgm-local", true);
+                config.BgmLocal = state.Switches.GetValueOrDefault("bgm-local");
+                try { config.Save(); }
+                catch (Exception ex) { ShowToast("设置未能保存：" + ex.GetType().Name); Log.Error("保存配置失败：" + ex.Message); }
                 ReconcileBgmServices(); await RefreshBgmsAsync(); return true;
             case "toggle" when hit.Value == "loop":
                 if (!state.CanControlBgm) { ShowToast("需先进入广播频道"); return true; }

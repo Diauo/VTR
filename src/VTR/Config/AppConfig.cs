@@ -42,6 +42,11 @@ public sealed class AppConfig
     public bool AutoLogin { get; set; }
     public Dictionary<string, string> ShortNames { get; set; } = new();
 
+    public int BgmVolume { get; set; } = 65;
+    public bool BgmLocal { get; set; } = true;
+    public int WindowWidth { get; set; } = 1120;
+    public int WindowHeight { get; set; } = 760;
+
     public double OnM { get; set; } = 0.20;
     public double OffM { get; set; } = 0.28;
     public int DebounceMs { get; set; } = 80;
@@ -86,7 +91,6 @@ public sealed class AppConfig
                     case "api": cfg.ServerApi = v; break;
                     case "callsign": cfg.Callsign = v; break;
                     case "auth_mode": if (int.TryParse(v, out var am)) cfg.AuthMode = am; break;
-                    case "auth_secret": cfg.AuthSecret = v; break;
                     case "ptt_key": cfg.PttKey = v; break;
                     case "mouse_ptt_button": if (int.TryParse(v, out var mouse)) cfg.MousePttButton = Math.Clamp(mouse, 0, 2); break;
                     case "duck_gain": if (float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out var duck) && float.IsFinite(duck)) cfg.DuckGain = Math.Clamp(duck, 0, 1); break;
@@ -97,6 +101,10 @@ public sealed class AppConfig
                     case "debounce_ms": if (int.TryParse(v, out var db)) cfg.DebounceMs = db; break;
                     case "input": if (int.TryParse(v, out var inp)) cfg.Input = inp; break;
                     case "output": if (int.TryParse(v, out var outp)) cfg.Output = outp; break;
+                    case "bgm_volume": if (int.TryParse(v, out var bv)) cfg.BgmVolume = Math.Clamp(bv, 0, 100); break;
+                    case "bgm_local": cfg.BgmLocal = v == "1"; break;
+                    case "window_w": if (int.TryParse(v, out var ww)) cfg.WindowWidth = Math.Max(960, ww); break;
+                    case "window_h": if (int.TryParse(v, out var wh)) cfg.WindowHeight = Math.Max(700, wh); break;
                 }
             }
         }
@@ -135,6 +143,10 @@ public sealed class AppConfig
         sb.AppendLine("debounce_ms=" + DebounceMs);
         sb.AppendLine("input=" + Input);
         sb.AppendLine("output=" + Output);
+        sb.AppendLine("bgm_volume=" + BgmVolume);
+        sb.AppendLine("bgm_local=" + (BgmLocal ? "1" : "0"));
+        sb.AppendLine("window_w=" + WindowWidth);
+        sb.AppendLine("window_h=" + WindowHeight);
         string target = path ?? FilePath;
         string temporary = target + ".tmp";
         File.WriteAllText(temporary, sb.ToString(), Encoding.UTF8);
