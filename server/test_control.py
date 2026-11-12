@@ -76,7 +76,10 @@ st, adm = call("/api/session/join", {"mode": "account", "username": os.environ.g
 check("管理员登录", st == 200 and adm.get("sid"), (st, adm))
 ah = {"x-vtr-admin": adm.get("sid", "")}
 
-st, ch = call("/api/admin/channels", {"name": "小队A", "kind": "voice", "access": "restricted"}, headers=ah)
+st, role = call("/api/roles", {"name": f"小队角色{RUN}"}, headers=ah)
+check("建角色", st == 200, (st, role))
+rid = role["id"]
+st, ch = call("/api/admin/channels", {"name": "小队A", "kind": "voice", "access": "restricted", "role_ids": [rid]}, headers=ah)
 check("建受限频道", st == 200 and ch.get("id"), (st, ch))
 st, bc = call("/api/admin/channels", {"name": "玩家指挥部", "kind": "broadcast", "access": "public"}, headers=ah)
 check("建广播频道", st == 200 and bc.get("id"), (st, bc))
@@ -96,7 +99,7 @@ check("匿名不能进受限频道", st in (403, 404), (st, r2))
 # 7. 建用户 + 授权 + token 登录
 st, u = call("/api/admin/users", {"name": f"班长乙{RUN}", "token": f"tok-banchang-{RUN}"}, headers=ah)
 check("建用户(固定Token)", st == 200 and u.get("id"), (st, u))
-st, _ = call(f"/api/admin/grants?cid={ch['id']}", {"user_id": u["id"], "listen": True, "transmit": True}, headers=ah)
+st, _ = call(f"/api/roles/{rid}/members", {"user_ids": [u["id"]]}, headers=ah)
 check("授权受限频道", st == 200, st)
 
 st, j2 = call("/api/session/join", {"mode": "token", "token": f"tok-banchang-{RUN}", "callsign": "班长·乙"})

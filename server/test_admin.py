@@ -10,7 +10,7 @@ import urllib.error
 import urllib.request
 
 BASE = os.environ.get('VTR_BASE', 'http://127.0.0.1:49061')
-DB = '/var/lib/vtr/vtr-test.db'
+DB = os.environ.get('VTR_TEST_DB', '/var/lib/vtr/vtr-test.db')
 assert BASE == 'http://127.0.0.1:49061', 'Use only the isolated test instance'
 
 
@@ -57,6 +57,8 @@ def main():
         ('GET', '/api/admin/state', None),
         ('POST', '/api/admin/channels', dict(name='denied')),
         ('PATCH', '/api/admin/channels/' + cid, dict(name='denied')),
+        ('POST', '/api/admin/channels/' + cid, dict(name='denied')),
+        ('POST', '/api/admin/grant', {}),
         ('DELETE', '/api/admin/channels/' + cid, None),
         ('POST', '/api/admin/users', dict(name='denied')),
         ('POST', '/api/admin/grants?cid=' + cid, dict(user_id=user['id'], listen=True)),

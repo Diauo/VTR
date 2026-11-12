@@ -12,13 +12,13 @@
 - 旧接口 /api/session/select-channel 语义 = 加入并设为主频道（收发）。
 
 v1.2.1 边界（指挥官 2026-11-07 最终拍板）：
-- 匿名只能进 public voice 频道，进入后可正常发言；不能进任何广播频道（403），因此也不能控制广播 BGM；
+- 频道准入由角色决定，无角色限制的频道允许所有用户（含匿名）；广播频道只收听；
 - 绑定广播的接收由「所在频道绑定了它」推导，不再校验广播频道的 listen（D02）；
 - 匿名封禁按组合设备指纹（MAC + 主板/系统盘序列号）判定，两者都匹配才算同一设备（D24）；
 - 播放控制见设计 §6：必须是当前主动广播成员。
 - **禁言按用户全局记**（subject = user_id 或 dev:<设备指纹>，不再带 channel_id）：
   被禁言者仍可加入/退出/切换频道，但签发的 token 一律 canPublish=false；
-- **广播频道是独占频道**：进入任一广播频道时清空该会话其它所有频道，只在该广播频道收发；
+- **广播频道是独占频道**：进入任一广播频道时清空该会话其它所有频道，只在该广播频道收听；
   独占期间 `join-channel`（右击加入收听）其它频道返回 403；`select-channel`（双击）则自动退出广播并切换。
 """
 from __future__ import annotations
@@ -188,6 +188,14 @@ CREATE TABLE IF NOT EXISTS channel_perms(
   user_id TEXT NOT NULL, channel_id TEXT NOT NULL,
   can_listen INTEGER DEFAULT 0, can_transmit INTEGER DEFAULT 0, can_manage INTEGER DEFAULT 0,
   PRIMARY KEY(user_id, channel_id));
+-- Legacy per-user grants are retained solely for rollback; RBAC never reads them.
+CREATE TABLE IF NOT EXISTS roles(
+  id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, description TEXT DEFAULT '',
+  is_admin INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS role_members(
+  role_id TEXT NOT NULL, user_id TEXT NOT NULL, PRIMARY KEY(role_id,user_id));
+CREATE TABLE IF NOT EXISTS channel_roles(
+  channel_id TEXT NOT NULL, role_id TEXT NOT NULL, PRIMARY KEY(channel_id,role_id));
 CREATE TABLE IF NOT EXISTS sys_perms(
   user_id TEXT NOT NULL, perm TEXT NOT NULL, PRIMARY KEY(user_id, perm));
 CREATE TABLE IF NOT EXISTS bans(
@@ -221,9 +229,8 @@ CREATE TABLE IF NOT EXISTS playback(
 """
 
 
-def migrate(c: sqlite3.Connection) -> None:
+def migrate(c: sqlite3.Connection, bootstrap_roles: bool = True) -> None:
     """把单频道时代的库升级到多频道模型（幂等）。"""
-    c.execute("UPDATE channel_perms SET can_transmit=0 WHERE can_listen=0 AND can_transmit<>0")
     playback_cols = {r["name"] for r in c.execute("PRAGMA table_info(playback)")}
     for col, definition in (("status", "TEXT NOT NULL DEFAULT 'stopped'"),
                             ("revision", "INTEGER NOT NULL DEFAULT 0"), ("duration_ms", "INTEGER")):
@@ -239,6 +246,16 @@ def migrate(c: sqlite3.Connection) -> None:
         c.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
     if "user_id" not in {r["name"] for r in c.execute("PRAGMA table_info(admin_sessions)")}:
         c.execute("ALTER TABLE admin_sessions ADD COLUMN user_id TEXT")
+    # Legacy flags seed memberships once; role membership is authoritative thereafter.
+    # init-admin defers the empty-database seed so it can create its named role.
+    if not c.execute("SELECT 1 FROM roles").fetchone() and (
+            bootstrap_roles or c.execute("SELECT 1 FROM users WHERE is_admin=1").fetchone()):
+        setting = c.execute("SELECT v FROM settings WHERE k='admin_role_name'").fetchone()
+        rid = str(uuid.uuid4())
+        c.execute("INSERT INTO roles(id,name,is_admin,created_at) VALUES(?,?,1,?)",
+                  (rid, setting["v"] if setting else "管理员", time.time()))
+        c.execute("INSERT OR IGNORE INTO role_members(role_id,user_id) "
+                  "SELECT ?,id FROM users WHERE is_admin=1", (rid,))
     for key in ("allow_anon", "allow_token", "allow_account"):
         c.execute("INSERT OR IGNORE INTO settings VALUES(?, '1')", (key,))
     c.execute("INSERT OR IGNORE INTO settings VALUES('admin_transition_started', ?)", (str(time.time()),))
@@ -294,11 +311,11 @@ def backup_db() -> None:
             source.backup(dest)
 
 
-def init_db() -> None:
+def init_db(bootstrap_roles: bool = True) -> None:
     backup_db()
     with tx() as c:
         c.executescript(SCHEMA)
-        migrate(c)
+        migrate(c, bootstrap_roles=bootstrap_roles)
         if not c.execute("SELECT 1 FROM settings WHERE k='defaults_ready'").fetchone():
             now = time.time()
             c.execute("INSERT INTO settings(k,v) VALUES('defaults_ready','1')")
@@ -408,24 +425,41 @@ def check_password(pw: str, stored: str) -> bool:
         return False
 
 
-def permissions_for(c: sqlite3.Connection, user_id: str | None, channel: sqlite3.Row) -> dict:
-    """某用户在某频道的权限。
+def user_roles(c: sqlite3.Connection, uid: str | None) -> set[str]:
+    return {r["id"] for r in c.execute(
+        "SELECT r.id FROM roles r JOIN role_members m ON m.role_id=r.id "
+        "JOIN users u ON u.id=m.user_id WHERE u.id=?", (uid,))}
 
-    匿名（user_id is None）：只能进 public voice 频道，进入后可正常听/说；
-    广播频道对匿名完全关闭（接收走绑定推导，不靠这里的 listen）。
-    """
-    if user_id is None:
-        if channel["access"] == "public" and channel["kind"] == "voice":
-            return {"listen": True, "transmit": True, "manage": False}
-        return {"listen": False, "transmit": False, "manage": False}
-    row = c.execute("SELECT * FROM channel_perms WHERE user_id=? AND channel_id=?",
-                    (user_id, channel["id"])).fetchone()
-    if row:
-        return {"listen": bool(row["can_listen"]), "transmit": bool(row["can_listen"] and row["can_transmit"]),
-                "manage": bool(row["can_manage"])}
-    if channel["access"] == "public":
-        return {"listen": True, "transmit": True, "manage": False}
-    return {"listen": False, "transmit": False, "manage": False}
+
+def roles_for(c: sqlite3.Connection, uid: str | None) -> list[dict]:
+    return [{"id": r["id"], "name": r["name"], "is_admin": bool(r["is_admin"])}
+            for r in c.execute("SELECT r.* FROM roles r JOIN role_members m ON m.role_id=r.id "
+                               "JOIN users u ON u.id=m.user_id WHERE u.id=? ORDER BY r.name,r.id", (uid,))]
+
+
+def is_admin_user(c: sqlite3.Connection, uid: str | None) -> bool:
+    return c.execute("SELECT 1 FROM roles r JOIN role_members m ON m.role_id=r.id "
+                     "JOIN users u ON u.id=m.user_id WHERE u.id=? AND r.is_admin=1", (uid,)).fetchone() is not None
+
+
+def channel_role_ids(c: sqlite3.Connection, cid: str) -> list[str]:
+    return [r["role_id"] for r in c.execute(
+        "SELECT role_id FROM channel_roles WHERE channel_id=? ORDER BY role_id", (cid,))]
+
+
+def can_enter_channel(c: sqlite3.Connection, s: sqlite3.Row, ch: sqlite3.Row) -> bool:
+    allowed = set(channel_role_ids(c, ch["id"]))
+    return not allowed or bool(user_roles(c, s["user_id"]) & allowed)
+
+
+def can_transmit(c: sqlite3.Connection, s: sqlite3.Row, ch: sqlite3.Row) -> bool:
+    return ch["kind"] == "voice" and can_enter_channel(c, s, ch)
+
+
+def permissions_for(c: sqlite3.Connection, user_id: str | None, channel: sqlite3.Row) -> dict:
+    s = {"user_id": user_id}
+    return {"listen": can_enter_channel(c, s, channel),
+            "transmit": can_transmit(c, s, channel), "manage": is_admin_user(c, user_id)}
 
 
 def has_sys(c: sqlite3.Connection, user_id: str | None, perm: str) -> bool:
@@ -449,13 +483,12 @@ def visible_channels(c: sqlite3.Connection, user_id: str | None) -> list[dict]:
     out = []
     for ch in c.execute("SELECT * FROM channels ORDER BY kind DESC, priority DESC, name").fetchall():
         p = permissions_for(c, user_id, ch)
-        if not p["listen"]:
-            continue
         out.append({"id": ch["id"], "name": ch["name"], "kind": ch["kind"],
                     "access": ch["access"], "priority": ch["priority"],
                     "tags": json.loads(ch["tags"] or "[]"), "description": ch["description"],
                     "softLimit": ch["soft_limit"], "online": counts.get(ch["id"], 0),
-                    "permissions": p})
+                    "permissions": p, "roleIds": channel_role_ids(c, ch["id"]),
+                    "canEnter": p["listen"], "canTransmit": p["transmit"]})
     return out
 
 
@@ -649,18 +682,16 @@ def recipe_version(c, s):
 
 
 def enter_broadcast_exclusive(c: sqlite3.Connection, s: sqlite3.Row, ch: sqlite3.Row) -> None:
-    """进入广播频道 = 独占：清空其它所有频道，只保留该广播并设为主频道。"""
+    """进入广播频道 = 独占收听：清空其它所有频道和发射目标。"""
     clear_other_channels(c, s, ch["id"])
     add_member(c, s["sid"], ch["id"])
-    set_tx(c, s["sid"], ch["id"])
+    set_tx(c, s["sid"], None)  # broadcasts never grant publishing authority
 
 
 def require_listenable(c: sqlite3.Connection, s: sqlite3.Row, cid: str) -> sqlite3.Row:
     ch = c.execute("SELECT * FROM channels WHERE id=?", (cid,)).fetchone()
     if not ch:
         raise HTTPException(404, "频道不存在")
-    if s["user_id"] is None and ch["kind"] == "broadcast":
-        raise HTTPException(403, "匿名用户不能进入广播频道")
     p = permissions_for(c, s["user_id"], ch)
     if not p["listen"]:
         raise HTTPException(403, "无权进入该频道")
@@ -696,7 +727,7 @@ def build_recipe(c: sqlite3.Connection, s: sqlite3.Row) -> dict:
         talk = {"channelId": bc["id"], "name": bc["name"], "kind": bc["kind"],
                 "talkAllowed": allowed, "muted": muted,
                 "token": checked_media_token(c, s["sid"], bc["id"], allowed)}
-        return {"version": recipe_version(c, s), "txChannelId": bc["id"],
+        return {"version": recipe_version(c, s), "txChannelId": None,
                 "talk": talk, "listen": [], "bindings": [], "channels": [bc["id"]],
                 "exclusive": True, "muted": muted}
 
@@ -749,7 +780,8 @@ def session_state(c: sqlite3.Connection, s: sqlite3.Row) -> dict:
                     "priority": ch["priority"], "joinedAt": ch["joined_at"],
                     "role": "tx" if ch["id"] == tx_id else "listen",
                     "muted": muted,
-                    "talkAllowed": bool(p["transmit"]) and not muted})
+                    "talkAllowed": bool(p["transmit"]) and not muted,
+                    "canEnter": p["listen"], "canTransmit": p["transmit"]})
     return {"version": version, "sid": s["sid"], "txChannelId": tx_id, "muted": muted,
             "exclusive": exclusive, "channels": out}
 
@@ -793,13 +825,24 @@ class ChannelIn(BaseModel):
     soft_limit: int = 40
     max_transmitters: int = 8
     bindings: list[str] = []
+    role_ids: list[str] = []
 
 
-class GrantIn(BaseModel):
-    user_id: str
-    listen: bool = False
-    transmit: bool = False
-    manage: bool = False
+class RoleIn(BaseModel):
+    name: str
+    description: str = ""
+    is_admin: bool = False
+
+
+class RoleUpdateIn(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    is_admin: bool | None = None
+    channels: list[str] | None = None
+
+
+class RoleMembersIn(BaseModel):
+    user_ids: list[str]
 
 
 class KickIn(BaseModel):
@@ -916,7 +959,9 @@ def join(body: JoinIn, request: Request):
         chans = visible_channels(c, user_id)
         row = c.execute("SELECT * FROM sessions WHERE sid=?", (sid,)).fetchone()
         result = {"sid": sid, "identity": identity, "callsign": callsign,
-                "user": None if not user_id else {"id": user_id, "name": name, "isAdmin": bool(user["is_admin"])},
+                "user": None if not user_id else {"id": user_id, "name": name,
+                                                  "isAdmin": is_admin_user(c, user_id),
+                                                  "roles": roles_for(c, user_id)},
                 "authModes": info["authModes"], "serverName": info["name"],
                 "deviceBound": bool(device_fp),
                 "banScope": "user" if user_id else "device" if device_fp else "session",
@@ -956,7 +1001,7 @@ def select_channel(body: SelectIn):
     """双击频道 / VR 切台：加入该频道并设为主频道（收发）。
 
     普通频道之间：其它已加入频道保留，降为只收；replace=True 时先退出其它频道。
-    广播频道：独占 —— 清空其它所有频道，只在该广播频道收发。
+    广播频道：独占 —— 清空其它所有频道，只在该广播频道收听。
     当前在广播频道时：双击任何频道都自动退出广播并切换，不返回 403；
     退出广播后不自动恢复之前的普通频道。
     """
@@ -982,7 +1027,7 @@ def select_channel(body: SelectIn):
 def join_channel(body: ChannelRefIn):
     """右击频道 → 加入收听，不改变主频道。
 
-    广播频道例外：进入广播即独占，会清空其它频道并把主频道设为该广播。
+    广播频道例外：进入广播即独占，会清空其它频道，发射频道为空。
     广播独占期间加入其它频道返回 403。
     """
     with tx() as c:
@@ -1029,6 +1074,12 @@ def my_channels(sid: str):
         return session_state(c, get_session(c, sid))
 
 
+@app.get("/api/session/roles")
+def my_roles(sid: str):
+    with tx() as c:
+        return roles_for(c, get_session(c, sid)["user_id"])
+
+
 # ---------------------------------------------------------------- BGM（广播频道的播放列表）
 AUDIO_DIR = os.environ.get("VTR_AUDIO_DIR", "/var/lib/vtr/audio")
 
@@ -1036,14 +1087,6 @@ AUDIO_DIR = os.environ.get("VTR_AUDIO_DIR", "/var/lib/vtr/audio")
 def _audio_dir() -> str:
     os.makedirs(AUDIO_DIR, exist_ok=True)
     return AUDIO_DIR
-
-
-def can_enter_channel(c: sqlite3.Connection, s: sqlite3.Row, ch: sqlite3.Row) -> bool:
-    """是否有资格以成员身份进入该频道（匿名对广播频道恒 false）。"""
-    if s["user_id"] is None and ch["kind"] == "broadcast":
-        return False
-    p = permissions_for(c, s["user_id"], ch)
-    return bool(p["listen"] or p["manage"])
 
 
 def receives_binding(c: sqlite3.Connection, s: sqlite3.Row, cid: str) -> bool:
@@ -1187,7 +1230,7 @@ def playback_channel(c, cid, sid, control=False):
     if not ch or ch["kind"] != "broadcast":
         raise HTTPException(400, "只有广播频道能播放")
     if control:
-        if s["user_id"] is None or not is_member(c, sid, cid):
+        if not is_member(c, sid, cid) or not can_enter_channel(c, s, ch):
             raise HTTPException(403, "必须主动加入广播频道才能控制播放")
     elif not can_receive_broadcast(c, s, ch):
         raise HTTPException(403, "无权收听该频道")
@@ -1321,7 +1364,7 @@ def is_admin(request: Request, sid: str | None = None) -> bool:
             return False
         cred = c.execute("SELECT secret FROM credentials WHERE user_id=? AND kind=?",
                          (session["user_id"], "token" if mode == "token" else "password")).fetchone()
-        return bool(user and user["is_admin"] and cred and cred["secret"] == session["credential_secret"])
+        return bool(user and is_admin_user(c, user["id"]) and cred and cred["secret"] == session["credential_secret"])
 
 
 def require_admin(request: Request, sid: str | None = None) -> None:
@@ -1331,6 +1374,157 @@ def require_admin(request: Request, sid: str | None = None) -> None:
         origin = request.headers.get("origin")
         if not origin or origin.rstrip("/") != str(request.base_url).rstrip("/"):
             raise HTTPException(403, "无效的管理请求 Origin")
+
+
+def checked_ids(c, table: str, ids) -> list[str]:
+    if not isinstance(ids, list) or any(not isinstance(i, str) for i in ids):
+        raise HTTPException(400, "ID 必须是字符串数组")
+    ids = sorted(set(ids))
+    for item in ids:
+        if not c.execute(f"SELECT 1 FROM {table} WHERE id=?", (item,)).fetchone():
+            raise HTTPException(404, f"{table} ID 不存在: {item}")
+    return ids
+
+
+def set_channel_roles(c, cid: str, ids) -> None:
+    ids = checked_ids(c, "roles", ids)
+    c.execute("DELETE FROM channel_roles WHERE channel_id=?", (cid,))
+    c.executemany("INSERT INTO channel_roles VALUES(?,?)", [(cid, rid) for rid in ids])
+
+
+def prune_channel_members(c) -> None:
+    """Revocation removes direct membership and its derived media subscriptions."""
+    for s in c.execute("SELECT * FROM sessions").fetchall():
+        for ch in session_channels(c, s["sid"]):
+            if not can_enter_channel(c, s, ch):
+                c.execute("DELETE FROM session_channels WHERE sid=? AND channel_id=?", (s["sid"], ch["id"]))
+                if s["tx_channel_id"] == ch["id"]:
+                    set_tx(c, s["sid"], None)
+
+
+@contextmanager
+def role_access_change(c):
+    sessions = c.execute("SELECT * FROM sessions").fetchall()
+    before = {s["sid"]: media_rooms(c, s["sid"]) for s in sessions}
+    yield
+    prune_channel_members(c)
+    removed = {}
+    try:
+        for s in sessions:
+            remove_rooms(before[s["sid"]] - media_rooms(c, s["sid"]), s["identity"],
+                         removed.setdefault(s["sid"], []))
+    except Exception as exc:
+        c.rollback()
+        raise HTTPException(409, {"error": str(exc), "reconnectRooms": removed,
+                                  "mediaRestored": not any(removed.values())}) from exc
+
+
+def role_data(c, rid: str) -> dict:
+    row = c.execute("SELECT * FROM roles WHERE id=?", (rid,)).fetchone()
+    if not row:
+        raise HTTPException(404, "角色不存在")
+    return {"id": rid, "name": row["name"], "description": row["description"],
+            "is_admin": bool(row["is_admin"]),
+            "members": [r["user_id"] for r in c.execute(
+                "SELECT user_id FROM role_members WHERE role_id=? ORDER BY user_id", (rid,))],
+            "channels": [r["channel_id"] for r in c.execute(
+                "SELECT channel_id FROM channel_roles WHERE role_id=? ORDER BY channel_id", (rid,))]}
+
+
+def role_name(raw: str) -> str:
+    name = raw.strip()
+    if not name:
+        raise HTTPException(400, "角色名不能为空")
+    return name
+
+
+def protect_last_admin_role(c, role: dict) -> None:
+    if role["is_admin"] and not c.execute(
+            "SELECT 1 FROM roles WHERE is_admin=1 AND id<>?", (role["id"],)).fetchone():
+        raise HTTPException(409, "这是最后一个管理角色，删除或取消管理权限后将无人能管理系统")
+
+
+@app.get("/api/roles")
+def list_roles(request: Request):
+    require_admin(request)
+    with tx() as c:
+        return [role_data(c, r["id"]) for r in c.execute("SELECT id FROM roles ORDER BY name,id").fetchall()]
+
+
+@app.post("/api/roles")
+def create_role(body: RoleIn, request: Request):
+    require_admin(request)
+    with tx() as c:
+        rid = new_id()
+        try:
+            c.execute("INSERT INTO roles VALUES(?,?,?,?,?)",
+                      (rid, role_name(body.name), body.description, int(body.is_admin), now()))
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(409, "角色名已存在") from exc
+        return role_data(c, rid)
+
+
+@app.post("/api/roles/{rid}")
+def update_role(rid: str, body: RoleUpdateIn, request: Request):
+    require_admin(request)
+    with tx() as c:
+        c.execute("BEGIN IMMEDIATE")
+        role = role_data(c, rid)
+        if body.is_admin is False:
+            protect_last_admin_role(c, role)
+        with role_access_change(c):
+            fields = body.model_dump(exclude_unset=True)
+            if any(value is None for value in fields.values()):
+                raise HTTPException(400, "角色字段不能为 null")
+            if "channels" in fields:
+                channels = checked_ids(c, "channels", fields.pop("channels"))
+                c.execute("DELETE FROM channel_roles WHERE role_id=?", (rid,))
+                c.executemany("INSERT INTO channel_roles VALUES(?,?)", [(cid, rid) for cid in channels])
+            if "name" in fields:
+                fields["name"] = role_name(fields["name"])
+            if fields:
+                try:
+                    c.execute("UPDATE roles SET " + ", ".join(f"{key}=?" for key in fields) + " WHERE id=?",
+                              (*fields.values(), rid))
+                except sqlite3.IntegrityError as exc:
+                    raise HTTPException(409, "角色名已存在") from exc
+        return role_data(c, rid)
+
+
+@app.delete("/api/roles/{rid}")
+def delete_role(rid: str, request: Request):
+    require_admin(request)
+    with tx() as c:
+        c.execute("BEGIN IMMEDIATE")
+        protect_last_admin_role(c, role_data(c, rid))
+        with role_access_change(c):
+            c.execute("DELETE FROM role_members WHERE role_id=?", (rid,))
+            c.execute("DELETE FROM channel_roles WHERE role_id=?", (rid,))
+            c.execute("DELETE FROM roles WHERE id=?", (rid,))
+        return {"ok": True}
+
+
+@app.post("/api/roles/{rid}/members")
+def add_role_members(rid: str, body: RoleMembersIn, request: Request):
+    require_admin(request)
+    with tx() as c:
+        c.execute("BEGIN IMMEDIATE")
+        role_data(c, rid)
+        users = checked_ids(c, "users", body.user_ids)
+        c.executemany("INSERT OR IGNORE INTO role_members VALUES(?,?)", [(rid, uid) for uid in users])
+        return role_data(c, rid)
+
+
+@app.delete("/api/roles/{rid}/members")
+def remove_role_members(rid: str, body: RoleMembersIn, request: Request):
+    require_admin(request)
+    with tx() as c:
+        c.execute("BEGIN IMMEDIATE")
+        role_data(c, rid)
+        users = checked_ids(c, "users", body.user_ids)
+        with role_access_change(c):
+            c.executemany("DELETE FROM role_members WHERE role_id=? AND user_id=?", [(rid, uid) for uid in users])
+        return role_data(c, rid)
 
 
 @app.post("/api/admin/kick")
@@ -1401,13 +1595,14 @@ def admin_move(body: MoveIn, request: Request):
         dest = c.execute("SELECT * FROM channels WHERE id=?", (body.to_channel,)).fetchone()
         if not target or not dest:
             raise HTTPException(404, "目标或频道不存在")
+        require_listenable(c, target, dest["id"])
         # LiveKit 不能直接搬人：先从所有房间移除，客户端收到 disconnected 后重新选频道
         for ch in c.execute("SELECT id FROM channels").fetchall():
             lk_remove(ch["id"], target["identity"])
         # 移动 = 独占：清空旧成员关系，只保留目标频道并设为发射频道
         c.execute("DELETE FROM session_channels WHERE sid=?", (target["sid"],))
         add_member(c, target["sid"], dest["id"])
-        set_tx(c, target["sid"], dest["id"])
+        set_tx(c, target["sid"], dest["id"] if can_transmit(c, target, dest) else None)
         return {"ok": True, "to": dest["id"], "note": "客户端需重新 select-channel 以加入目标频道"}
 
 
@@ -1425,17 +1620,17 @@ def admin_create_channel(body: ChannelIn, request: Request):
                   (cid, body.name, body.description, json.dumps(body.tags), body.kind, body.access,
                    body.priority, body.soft_limit, body.max_transmitters,
                    json.dumps(body.bindings), now(), now()))
-        return {"id": cid}
+        set_channel_roles(c, cid, body.role_ids)
+        return {"id": cid, "roleIds": channel_role_ids(c, cid)}
 
 
+@app.post("/api/admin/channels/{cid}")
 @app.patch("/api/admin/channels/{cid}")
 def admin_patch_channel(cid: str, body: dict, request: Request):
     require_admin(request)
     allowed = {"name", "description", "tags", "access", "priority", "soft_limit",
-               "max_transmitters", "bindings"}
+               "max_transmitters", "bindings", "role_ids"}
     patch = {k: v for k, v in body.items() if k in allowed}
-    if not patch:
-        return {"ok": True, "changed": 0}
     with tx() as c:
         ch = c.execute("SELECT * FROM channels WHERE id=?", (cid,)).fetchone()
         if not ch:
@@ -1444,9 +1639,14 @@ def admin_patch_channel(cid: str, body: dict, request: Request):
             raise HTTPException(400, "广播频道不允许绑定")
         sessions = c.execute("SELECT * FROM sessions").fetchall()
         before = {s["sid"]: media_rooms(c, s["sid"]) for s in sessions}
-        sets = ", ".join(f"{k}=?" for k in patch) + ", updated_at=?"
-        vals = [json.dumps(v) if isinstance(v, (list, dict)) else v for v in patch.values()]
-        c.execute(f"UPDATE channels SET {sets} WHERE id=?", (*vals, now(), cid))
+        if "role_ids" in patch:
+            set_channel_roles(c, cid, patch["role_ids"])
+        fields = {k: v for k, v in patch.items() if k != "role_ids"}
+        if fields:
+            sets = ", ".join(f"{k}=?" for k in fields) + ", updated_at=?"
+            vals = [json.dumps(v) if isinstance(v, (list, dict)) else v for v in fields.values()]
+            c.execute(f"UPDATE channels SET {sets} WHERE id=?", (*vals, now(), cid))
+        prune_channel_members(c)
         removed = {}
         try:
             for session in sessions:
@@ -1458,7 +1658,7 @@ def admin_patch_channel(cid: str, body: dict, request: Request):
                          for session in sessions}
             raise HTTPException(409, {"error": str(exc), "snapshots": snapshots,
                                       "reconnectRooms": removed, "mediaRestored": not any(removed.values())}) from exc
-        return {"ok": True, "changed": len(patch)}
+        return {"ok": True, "changed": len(patch), "roleIds": channel_role_ids(c, cid)}
 
 
 @app.delete("/api/admin/channels/{cid}")
@@ -1474,7 +1674,7 @@ def admin_delete_channel(cid: str, request: Request):
                           c.execute("SELECT bindings FROM channels WHERE id=?", (row["id"],)).fetchone()["bindings"])
                           if b != cid]), row["id"]))
         c.execute("DELETE FROM channels WHERE id=?", (cid,))
-        c.execute("DELETE FROM channel_perms WHERE channel_id=?", (cid,))
+        c.execute("DELETE FROM channel_roles WHERE channel_id=?", (cid,))
         c.execute("DELETE FROM session_channels WHERE channel_id=?", (cid,))
         c.execute("DELETE FROM session_mutes WHERE channel_id=?", (cid,))
         # 用户级禁言不随频道删除；person_mutes 没有 channel_id 维度
@@ -1484,17 +1684,11 @@ def admin_delete_channel(cid: str, request: Request):
     return {"ok": True}
 
 
+@app.post("/api/admin/grant")
 @app.post("/api/admin/grants")
-def admin_grant(body: GrantIn, request: Request, cid: str):
+def admin_grant(request: Request):
     require_admin(request)
-    with tx() as c:
-        if body.transmit and not body.listen:
-            old = c.execute("SELECT * FROM channel_perms WHERE user_id=? AND channel_id=?",
-                            (body.user_id, cid)).fetchone()
-            raise HTTPException(400, {"error": "transmit requires listen", "record": dict(old) if old else None})
-        c.execute("INSERT OR REPLACE INTO channel_perms(user_id,channel_id,can_listen,can_transmit,can_manage) "
-                  "VALUES(?,?,?,?,?)", (body.user_id, cid, int(body.listen), int(body.transmit), int(body.manage)))
-        return {"ok": True}
+    raise HTTPException(410, "逐用户频道授权已停用，请使用 /api/roles 和频道 role_ids")
 
 
 @app.post("/api/admin/users")
@@ -1533,7 +1727,8 @@ def admin_state(request: Request):
     require_admin(request)
     with tx() as c:
         users = [dict(r) for r in c.execute("SELECT id,name,status FROM users").fetchall()]
-        chans = [dict(r) for r in c.execute("SELECT * FROM channels").fetchall()]
+        chans = [dict(r, roleIds=channel_role_ids(c, r["id"]))
+                 for r in c.execute("SELECT * FROM channels").fetchall()]
         online = []
         for r in c.execute("SELECT sid,user_id,callsign,identity,channel_id,tx_channel_id,"
                            "device_fp,created,last_seen FROM sessions").fetchall():
@@ -1640,13 +1835,17 @@ def main():
     init = sub.add_parser("init-admin")
     init.add_argument("username")
     init.add_argument("--token", action="store_true")
+    init.add_argument("--role-name", default="管理员")
     init.add_argument("--password-env")
     args = parser.parse_args()
-    init_db()
+    init_db(bootstrap_roles=False)
     with tx() as c:
         c.execute("BEGIN IMMEDIATE")
-        if c.execute("SELECT 1 FROM users WHERE is_admin=1").fetchone():
-            parser.exit(1, "An administrator already exists.\n")
+        if c.execute("SELECT 1 FROM roles").fetchone():
+            parser.exit(1, "A role already exists; administrator initialization is unavailable.\n")
+        role_name = args.role_name.strip()
+        if not role_name:
+            parser.exit(1, "A non-empty role name is required.\n")
         user = c.execute("SELECT * FROM users WHERE name=?", (args.username,)).fetchone()
         uid = user["id"] if user else new_id()
         password = ""
@@ -1664,6 +1863,9 @@ def main():
             token = secrets.token_urlsafe(32)
             c.execute("INSERT OR REPLACE INTO credentials VALUES(?,?,?,?)", (uid, "token", hashlib.sha256(token.encode()).hexdigest(), now()))
             print("Token: " + token)
+        rid = new_id()
+        c.execute("INSERT INTO roles(id,name,is_admin,created_at) VALUES(?,?,1,?)", (rid, role_name, now()))
+        c.execute("INSERT INTO role_members VALUES(?,?)", (rid, uid))
         c.execute("INSERT OR REPLACE INTO settings VALUES('admin_initialized','1')")
     print("Administrator initialized; sign in with the normal account.")
 

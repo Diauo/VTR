@@ -84,12 +84,18 @@ st, u = call("/api/admin/users", {"name": f"多频测试{RUN}", "token": f"tok-m
 check("建用户", st == 200 and u.get("id"), (st, u))
 uid = u.get("id")
 
+st, role = call("/api/roles", {"name": f"频道角色{RUN}"}, headers=ah)
+check("建角色", st == 200, (st, role))
+rid = role["id"]
+st, _ = call(f"/api/roles/{rid}/members", {"user_ids": [uid]}, headers=ah)
+check("授予角色", st == 200, st)
 made = []
 
 
 def new_channel(name, kind, access="restricted", bindings=None):
     st, r = call("/api/admin/channels",
-                 {"name": name, "kind": kind, "access": access, "bindings": bindings or []},
+                 {"name": name, "kind": kind, "access": access, "bindings": bindings or [],
+                  "role_ids": [rid] if access == "restricted" else []},
                  headers=ah)
     if st == 200:
         made.append(r["id"])
@@ -101,12 +107,6 @@ v2 = new_channel(f"指挥{RUN}", "voice")
 b1 = new_channel(f"全体广播{RUN}", "broadcast", "public")
 b2 = new_channel(f"后勤广播{RUN}", "broadcast", "restricted")
 check("建 2 通话 + 2 广播频道", all([v1, v2, b1, b2]), (v1, v2, b1, b2))
-
-for cid, kw in ((v1, {"listen": True, "transmit": True}),
-                (v2, {"listen": True, "transmit": True}),
-                (b2, {"listen": True, "transmit": False})):
-    st, _ = call(f"/api/admin/grants?cid={cid}", {"user_id": uid, **kw}, headers=ah)
-    check(f"授权 {cid[:8]}", st == 200, st)
 
 # 绿队绑 b1，指挥绑 b2
 st, _ = call("/api/admin/channels/" + v1, {"bindings": [b1]}, method="PATCH", headers=ah)
@@ -156,7 +156,7 @@ try:
     # ------------------------------------------------------------ 广播独占
     st, r3 = call("/api/session/join-channel", {"sid": sid, "channel_id": b1})
     check("加入广播频道即独占：只剩该广播",
-          st == 200 and r3["channels"] == [b1] and r3["txChannelId"] == b1
+          st == 200 and r3["channels"] == [b1] and r3["txChannelId"] is None
           and r3["exclusive"] is True, r3)
     check("广播独占配方没有其它频道与绑定",
           r3["listen"] == [] and r3["bindings"] == []
@@ -167,9 +167,9 @@ try:
     check("广播中双击普通频道：自动退出广播并切主频道",
           st == 200 and ex2["channels"] == [v2] and ex2["txChannelId"] == v2
           and ex2["exclusive"] is False, (st, ex2))
-    check("广播频道可发言",
-          r3["talk"]["talkAllowed"] is True
-          and claims(r3["talk"]["token"])["video"]["canPublish"] is True, r3.get("talk"))
+    check("广播频道只收听",
+          r3["talk"]["talkAllowed"] is False
+          and claims(r3["talk"]["token"])["video"]["canPublish"] is False, r3.get("talk"))
 
     # ------------------------------------------------------------ 退出频道
     st, rj = call("/api/session/join-channel", {"sid": sid, "channel_id": v1})
@@ -248,10 +248,11 @@ try:
           st == 200 and row is not None and row["channels"] == [v1]
           and row["tx_channel_id"] == v1, row)
 
-    # 广播频道可以当发射频道（主持人/导演），但不能同时出现在 bindings 里
+    # 广播独占接收，不能同时出现在 bindings 里
     st, rb = call("/api/session/select-channel", {"sid": sid, "channel_id": b1})
-    check("广播可作发射频道且不重复下发",
-          st == 200 and rb["talk"]["channelId"] == b1 and b1 not in ids(rb, "bindings"),
+    check("广播只收听且不重复下发",
+          st == 200 and rb["talk"]["channelId"] == b1 and not rb["talk"]["talkAllowed"]
+          and b1 not in ids(rb, "bindings"),
           (rb.get("talk"), ids(rb, "bindings")))
     call("/api/session/leave-channel", {"sid": sid, "channel_id": b1})
     call("/api/session/select-channel", {"sid": sid, "channel_id": v1, "replace": True})
@@ -282,8 +283,6 @@ try:
 
     # 删除频道：成员关系与发射频道都要清
     tmp = new_channel(f"临时{RUN}", "voice")
-    call(f"/api/admin/grants?cid={tmp}", {"user_id": uid, "listen": True, "transmit": True},
-         headers=ah)
     call("/api/session/join-channel", {"sid": sid, "channel_id": tmp})
     call("/api/session/select-channel", {"sid": sid, "channel_id": tmp})
     st, _ = call(f"/api/admin/channels/{tmp}", method="DELETE", headers=ah)
@@ -298,6 +297,7 @@ finally:
         call(f"/api/admin/channels/{cid}", method="DELETE", headers=ah)
     call("/api/session/leave", {"sid": sid})
 
+call(f"/api/roles/{rid}", method="DELETE", headers=ah)
 print()
 print("FAILED:", fails if fails else "none")
 raise SystemExit(1 if fails else 0)

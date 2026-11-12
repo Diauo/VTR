@@ -94,35 +94,30 @@ class RelationsTests(unittest.TestCase):
         self.assertFalse(error.exception.detail['mediaRestored'])
         self.assertEqual(self.snapshot(), before)
 
-    def test_grant_invalid_and_select_without_transmit(self):
+    def test_grant_deprecated_and_role_restricted_select(self):
         before = self.snapshot()
         with patch.object(api, 'require_admin'):
             with self.assertRaises(HTTPException) as error:
-                api.admin_grant(api.GrantIn(user_id='user', listen=False, transmit=True), self.request, 'second')
-        self.assertEqual(error.exception.status_code, 400)
-        self.assertIsNone(error.exception.detail['record'])
+                api.admin_grant(self.request)
+        self.assertEqual(error.exception.status_code, 410)
         with api.tx() as c:
-            self.assertIsNone(c.execute("SELECT * FROM channel_perms WHERE channel_id='second'").fetchone())
-            c.execute("INSERT INTO channel_perms VALUES('user','second',1,0,0)")
+            c.execute("INSERT INTO channel_roles SELECT 'second',id FROM roles LIMIT 1")
         with self.assertRaises(HTTPException) as error:
             self.select(self.users[0], 'second')
         self.assertEqual(error.exception.status_code, 403)
         self.assertEqual(before, self.snapshot())
 
-    def test_migrate_illegal_permissions(self):
+    def test_migrate_preserves_legacy_permissions_without_authority(self):
         with api.tx() as c:
             c.execute("INSERT INTO channel_perms VALUES('user','second',0,1,1)")
-        with self.assertRaises(HTTPException):
-            api.join_channel(api.ChannelRefIn(sid=self.users[0]['sid'], channel_id='second'))
-        with api.tx() as c:
             api.migrate(c)
             row = c.execute("SELECT * FROM channel_perms WHERE channel_id='second'").fetchone()
-            self.assertEqual((row['can_listen'], row['can_transmit']), (0, 0))
+            self.assertEqual((row['can_listen'], row['can_transmit']), (0, 1))
+        self.assertTrue(self.select(self.users[0], 'second')['talk']['talkAllowed'])
 
     def test_broadcast_to_voice_does_not_restore(self):
         with api.tx() as c:
             bid = json.loads(c.execute('SELECT bindings FROM channels WHERE id=?', (self.cid,)).fetchone()['bindings'])[0]
-            c.execute('INSERT INTO channel_perms VALUES(?,?,?,?,?)', ('user', bid, 1, 1, 0))
         self.select(self.users[0], 'second')
         self.assertTrue(self.select(self.users[0], bid)['exclusive'])
         out = self.select(self.users[0])

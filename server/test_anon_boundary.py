@@ -2,7 +2,7 @@
 """v1.2 匿名边界 / 绑定广播接收 / 双指纹封禁 / BGM 控制权 / 软上限 端到端测试。
 
 覆盖指挥官 2026-11-07 拍板（含同日修正）：
-- 匿名只能进 public voice，进入后可发言；不能进任何广播频道（403）
+- 匿名可进入无限制频道（含只收广播），不能进有角色限制的频道
 - 绑定广播的接收不再校验广播频道的 listen（D02 回归：受限广播 + 公共频道）
 - 匿名封禁按 MAC + 主板/系统盘序列号组合指纹，两者都匹配才拒绝
 - BGM 播放控制要求主动加入广播频道
@@ -89,13 +89,17 @@ st, adm = call("/api/session/join", {"mode": "account", "username": os.environ.g
 check("管理员登录", st == 200 and adm.get("sid"), (st, adm))
 ah = {"x-vtr-admin": adm.get("sid", "")}
 
+st, role = call("/api/roles", {"name": f"广播角色{RUN}"}, headers=ah)
+check("建角色", st == 200, (st, role))
+rid = role["id"]
 made = []
 
 
 def new_channel(name, kind, access="public", bindings=None, soft_limit=40):
     st, r = call("/api/admin/channels",
                  {"name": name, "kind": kind, "access": access,
-                  "bindings": bindings or [], "soft_limit": soft_limit},
+                  "bindings": bindings or [], "soft_limit": soft_limit,
+                  "role_ids": [rid] if access == "restricted" else []},
                  headers=ah)
     if st == 200:
         made.append(r["id"])
@@ -124,9 +128,10 @@ try:
     check("匿名带双指纹", ja.get("deviceBound") is True, ja.get("deviceBound"))
     anon_sid = ja["sid"]
     anon_ident = ja["identity"]
-    names = {c["id"] for c in ja["channels"]}
-    check("匿名频道列表只有 public voice",
-          vpub in names and b_public not in names and b_restricted not in names,
+    channels = {c["id"]: c for c in ja["channels"]}
+    check("匿名频道列表显示角色准入",
+          channels[vpub]["canEnter"] and channels[b_public]["canEnter"]
+          and not channels[b_restricted]["canEnter"],
           [c["name"] for c in ja["channels"]])
 
     st, rc = call("/api/session/select-channel", {"sid": anon_sid, "channel_id": vpub})
@@ -143,13 +148,15 @@ try:
           lk_validate(rc["bindings"][0]["token"]) == 200, "")
 
     st, _ = call("/api/session/join-channel", {"sid": anon_sid, "channel_id": b_public})
-    check("匿名不能加入公共广播频道（403）", st == 403, st)
+    check("匿名可加入无限制广播频道", st == 200, st)
+    call("/api/session/leave-channel", {"sid": anon_sid, "channel_id": b_public})
     st, _ = call("/api/session/join-channel", {"sid": anon_sid, "channel_id": b_restricted})
     check("匿名不能加入受限广播频道（403）", st == 403, st)
-    st, _ = call("/api/session/select-channel", {"sid": anon_sid, "channel_id": b_public})
-    check("匿名不能把广播频道设为发射（403）", st == 403, st)
+    st, rc_bc = call("/api/session/select-channel", {"sid": anon_sid, "channel_id": b_public})
+    check("匿名广播只收听", st == 200 and not rc_bc["talk"]["talkAllowed"], rc_bc)
     st, _ = call(f"/api/channels/{b_public}/playback?sid={anon_sid}", {"assetId": None})
-    check("匿名不能控制广播 BGM（403）", st == 403, st)
+    check("无限制广播的匿名成员可控制 BGM", st == 200, st)
+    call("/api/session/leave-channel", {"sid": anon_sid, "channel_id": b_public})
 
     # ------------------------------------------------------------ 软上限与在线人数
     st, j1 = join_anon("计数甲", f"02:00:00:00:{RUN[:2]}:11", f"MB-{RUN}-C1")
@@ -167,10 +174,7 @@ try:
     u_none = new_user(f"无关{RUN}", f"tok-none-{RUN}")
     check("建三个 BGM 测试用户", all([u_listen, u_manage, u_none]),
           (u_listen, u_manage, u_none))
-    call(f"/api/admin/grants?cid={b_restricted}",
-         {"user_id": u_listen, "listen": True, "transmit": False}, headers=ah)
-    call(f"/api/admin/grants?cid={b_restricted}",
-         {"user_id": u_manage, "listen": False, "transmit": False, "manage": True}, headers=ah)
+    call(f"/api/roles/{rid}/members", {"user_ids": [u_listen, u_manage]}, headers=ah)
     st, ju = join_token("只听", f"tok-listen-{RUN}", "只听")
     st2, jm = join_token("只控", f"tok-manage-{RUN}", "只控")
     st3, jn = join_token("无关", f"tok-none-{RUN}", "无关")
@@ -250,6 +254,7 @@ finally:
     for cid in made:
         call(f"/api/admin/channels/{cid}", method="DELETE", headers=ah)
 
+call(f"/api/roles/{rid}", method="DELETE", headers=ah)
 print()
 print("FAILED:", fails if fails else "none")
 raise SystemExit(1 if fails else 0)

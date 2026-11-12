@@ -4,7 +4,7 @@
 覆盖指挥官 2026-11-07 最终拍板：
 - 双击普通频道 = 加入并设为主频道（收发），其它已加入频道降为只收
 - 右击普通频道 = 加入收听，不改变主频道；已加入项可退出收听
-- 双击广播频道 = 独占：清空其它所有频道，只在广播频道收发
+- 双击广播频道 = 独占：清空其它所有频道，只在广播频道收听
 - 广播独占期间加入/切换到其它频道 = 403，必须先退出广播
 - 退出广播后不自动回到原频道，必须重新加入
 - 禁言是用户级全局状态：被禁言者仍可自由切频道/听，但 token 一律 canPublish=false
@@ -103,12 +103,18 @@ st, u = call("/api/admin/users", {"name": f"独占测试{RUN}", "token": f"tok-e
 check("建用户", st == 200 and u.get("id"), (st, u))
 uid = u.get("id")
 
+st, role = call("/api/roles", {"name": f"频道角色{RUN}"}, headers=ah)
+check("建角色", st == 200, (st, role))
+rid = role["id"]
+st, _ = call(f"/api/roles/{rid}/members", {"user_ids": [uid]}, headers=ah)
+check("授予角色", st == 200, st)
 made = []
 
 
 def new_channel(name, kind, access="restricted", bindings=None):
     st, r = call("/api/admin/channels",
-                 {"name": name, "kind": kind, "access": access, "bindings": bindings or []},
+                 {"name": name, "kind": kind, "access": access, "bindings": bindings or [],
+                  "role_ids": [rid] if access == "restricted" else []},
                  headers=ah)
     if st == 200:
         made.append(r["id"])
@@ -124,14 +130,6 @@ b1 = new_channel(f"导演广播{RUN}", "broadcast", "public")
 b2 = new_channel(f"后勤广播{RUN}", "broadcast", "restricted")
 check("建 5 通话 + 2 广播频道", all([v1, v2, v3, vpub, vpub2, b1, b2]),
       (v1, v2, v3, vpub, vpub2, b1, b2))
-
-for cid, kw in ((v1, {"listen": True, "transmit": True}),
-                (v2, {"listen": True, "transmit": True}),
-                (v3, {"listen": True, "transmit": True}),
-                (b1, {"listen": True, "transmit": True}),
-                (b2, {"listen": True, "transmit": False})):
-    st, _ = call(f"/api/admin/grants?cid={cid}", {"user_id": uid, **kw}, headers=ah)
-    check(f"授权 {cid[:8]}", st == 200, st)
 
 call(f"/api/admin/channels/{v1}", {"bindings": [b1]}, method="PATCH", headers=ah)
 call(f"/api/admin/channels/{v2}", {"bindings": [b2]}, method="PATCH", headers=ah)
@@ -173,8 +171,8 @@ try:
     st, rb = call("/api/session/select-channel", {"sid": sid, "channel_id": b1})
     check("双击广播频道：独占，清空其它所有频道",
           st == 200 and rb["exclusive"] is True and rb["channels"] == [b1]
-          and rb["txChannelId"] == b1 and rb["talk"]["channelId"] == b1
-          and rb["talk"]["talkAllowed"] is True and rb["listen"] == [], rb)
+          and rb["txChannelId"] is None and rb["talk"]["channelId"] == b1
+          and rb["talk"]["talkAllowed"] is False and rb["listen"] == [], rb)
 
     st, eb = call("/api/session/join-channel", {"sid": sid, "channel_id": v1})
     check("广播独占期间右键加入普通频道：403 且说明先退出广播",
@@ -204,7 +202,7 @@ try:
     st, rj = call("/api/session/join-channel", {"sid": sid, "channel_id": b1})
     check("右击加入广播同样进入独占",
           st == 200 and rj["exclusive"] is True and rj["channels"] == [b1]
-          and rj["txChannelId"] == b1, rj)
+          and rj["txChannelId"] is None, rj)
     call("/api/session/leave-channel", {"sid": sid, "channel_id": b1})
 
     # ------------------------------------------------------------ 用户级禁言
@@ -308,6 +306,7 @@ finally:
     for cid in made:
         call(f"/api/admin/channels/{cid}", method="DELETE", headers=ah)
 
+call(f"/api/roles/{rid}", method="DELETE", headers=ah)
 print()
 print("FAILED:", fails if fails else "none")
 raise SystemExit(1 if fails else 0)

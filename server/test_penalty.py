@@ -40,6 +40,8 @@ class PenaltyTests(unittest.TestCase):
                           (uid, uid, api.now(), int(uid == 'admin')))
                 c.execute('INSERT INTO credentials VALUES(?,?,?,?)',
                           (uid, 'password', api.hash_password('password'), api.now()))
+            rid = c.execute("SELECT id FROM roles WHERE is_admin=1").fetchone()['id']
+            c.execute("INSERT INTO role_members VALUES(?, 'admin')", (rid,))
             self.cid = c.execute("SELECT id FROM channels WHERE kind='voice'").fetchone()['id']
             c.execute('INSERT INTO channels SELECT ?,name,description,tags,kind,access,priority,soft_limit,max_transmitters,bindings,created_at,updated_at FROM channels WHERE id=?', ('second', self.cid))
         self.admin = self.login('admin')
@@ -137,9 +139,7 @@ class PenaltyTests(unittest.TestCase):
             c.execute('UPDATE channels SET bindings=\'[]\' WHERE id=?', (self.cid,))
             with self.assertRaises(HTTPException):
                 api.checked_media_token(c, s['sid'], bid, source=self.cid)
-            c.execute('INSERT INTO channel_perms VALUES(?,?,?,?,?)', ('user', self.cid, 1, 0, 0))
-            self.assertFalse(claims(api.build_recipe(c, stale)['talk']['token'])['canPublish'])
-            c.execute('UPDATE channel_perms SET can_listen=0 WHERE user_id=?', ('user',))
+            c.execute("INSERT INTO channel_roles SELECT ?,id FROM roles LIMIT 1", (self.cid,))
             with self.assertRaises(HTTPException):
                 api.build_recipe(c, stale)
             c.execute('DELETE FROM session_channels WHERE sid=?', (s['sid'],))

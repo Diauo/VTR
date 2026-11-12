@@ -62,12 +62,15 @@ st, u = call("/api/admin/users", {"name": f"电台兵{RUN}", "token": f"tok-bgm-
 check("建用户", st == 200, (st, u))
 uid = u.get("id") if isinstance(u, dict) else None
 
-st, bc = call("/api/admin/channels", {"name": f"BGM测试{RUN}", "kind": "broadcast", "access": "restricted"}, headers=ah)
+st, role = call("/api/roles", {"name": f"BGM角色{RUN}"}, headers=ah)
+check("建角色", st == 200, (st, role))
+rid = role["id"]
+st, bc = call("/api/admin/channels", {"name": f"BGM测试{RUN}", "kind": "broadcast", "access": "restricted", "role_ids": [rid]}, headers=ah)
 check("建广播频道", st == 200, (st, bc))
 bcid = bc.get("id") if isinstance(bc, dict) else None
 
-st, _ = call(f"/api/admin/grants?cid={bcid}", {"user_id": uid, "listen": True, "transmit": True, "manage": True}, headers=ah)
-check("授权（listen+manage）", st == 200, st)
+st, _ = call(f"/api/roles/{rid}/members", {"user_ids": [uid]}, headers=ah)
+check("授予广播角色", st == 200, st)
 
 st, j = call("/api/session/join", {"mode": "token", "token": f"tok-bgm-{RUN}", "callsign": "电台兵"})
 check("电台兵登录", st == 200, (st, j))
@@ -115,6 +118,7 @@ check("无权者下载被拒", st == 403, st)
 
 # 清理
 call(f"/api/admin/channels/{bcid}", method="DELETE", headers=ah)
+call(f"/api/roles/{rid}", method="DELETE", headers=ah)
 print()
 print("FAILED:", fails if fails else "none")
 sys.exit(1 if fails else 0)
