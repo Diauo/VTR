@@ -408,21 +408,44 @@ public static class PrototypeScene
         c.Label("快捷键", x, y + 388, w, 28);
         string[] keys = ["PTT", "紧急静音", "上一台", "下一台"], values = ["空格", "F12", "[", "]"];
         for (int i = 0; i < 4; i++) { c.Label(keys[i], x, y + 426 + i * 28, w / 2, 28, 12); c.Label(values[i], x + w / 2, y + 426 + i * 28, w / 2, 28, 12); }
-        c.Button("保存", x, y + 560, 84, "click", "save-settings"); c.Button("取消", x + 92, y + 560, 84, "click", "cancel-settings"); c.Button("退出登录", x + w - 112, y + 560, 112, "logout");
+        c.Button("保存", x, y + 560, 84, "click", "save-settings"); c.Button("取消", x + 92, y + 560, 84, "click", "cancel-settings"); c.Button("账号", x + w - 224, y + 560, 100, "modal", "account"); c.Button("退出登录", x + w - 112, y + 560, 112, "logout");
     }
     static void Modal(Scene c, ShellState s)
     {
         // Only the top modal receives input; the mask blocks every background control.
         c.Hits.Clear(); c.Box(0, 0, c.Width, c.Height - 28, s.Live?.Reconnecting == true ? System.Drawing.Color.FromArgb(180, 225, 225, 225) : System.Drawing.Color.FromArgb(225, 225, 225));
-        float w = Math.Min(560, c.Width - 64), h = s.Modal == "edit" ? 600 : s.Modal == "login" ? 520 : s.Modal == "upload" ? 340 : s.Modal == "callsign" ? 300 : 260;
+        float w = Math.Min(560, c.Width - 64), h = s.Modal == "edit" ? 600 : s.Modal == "login" ? 520 : s.Modal == "account" ? 470 : s.Modal == "upload" ? 340 : s.Modal == "callsign" ? 300 : 260;
         float x = (c.Width - w) / 2, y = (c.Height - 28 - h) / 2;
         c.Box(x, y, w, h, Scene.Background, Scene.Border);
-        string title = s.Modal switch { "login" => "登录", "callsign" => "设置呼号", "edit" => "频道编辑", "confirm" => "处罚确认", "roles-delete" => "删除角色", "channel-delete" => "删除频道", "upload" => "BGM 上传", "error" => "错误详情", _ => "连接已断开" };
+        string title = s.Modal switch { "login" => "登录", "account" => "账号", "callsign" => "设置呼号", "edit" => "频道编辑", "confirm" => "处罚确认", "roles-delete" => "删除角色", "channel-delete" => "删除频道", "upload" => "BGM 上传", "error" => "错误详情", _ => "连接已断开" };
         c.Label(title, x + 20, y + 16, w - 120, 32, 20);
         if (s.Modal != "roles-delete") c.Button("关闭", x + w - 80, y + 16, 60, "close", enabled: s.Live?.Reconnecting != true); c.Line(x + 20, y + 60, x + w - 20, y + 60);
         float xx = x + 20, ww = w - 40;
         switch (s.Live?.Reconnecting == true ? "disconnect" : s.Modal)
         {
+            case "account":
+                if (s.Live?.Session?.User?.Kind != "permanent")
+                {
+                    c.Label("当前是临时账号：连续 30 天不登录会被自动注销，角色与记录一并清除。", xx, y + 76, ww, 44, 12, Scene.Muted);
+                    c.Field("用户名", "username", xx, y + 130, ww);
+                    c.Field("密码（至少 6 位）", "password", xx, y + 200, ww, true);
+                    c.Field("确认密码", "password2", xx, y + 270, ww, true);
+                    c.Label("转正后保留当前账号 ID 与全部角色，之后可用账号密码登录。", xx, y + 340, ww, 28, 12, Scene.Muted);
+                    c.Label(s.ErrorText, xx, y + 372, ww, 24, 12, Scene.Danger);
+                    c.Button("转正", xx + ww - 184, y + h - 54, 84, "promote");
+                    c.Button("取消", xx + ww - 92, y + h - 54, 92, "close");
+                }
+                else
+                {
+                    c.Label("修改密码：旧密码立即失效，已登录的设备不受影响。", xx, y + 76, ww, 44, 12, Scene.Muted);
+                    c.Field("当前密码", "old_password", xx, y + 130, ww, true);
+                    c.Field("新密码（至少 6 位）", "new_password", xx, y + 200, ww, true);
+                    c.Field("确认新密码", "new_password2", xx, y + 270, ww, true);
+                    c.Label(s.ErrorText, xx, y + 340, ww, 24, 12, Scene.Danger);
+                    c.Button("保存", xx + ww - 184, y + h - 54, 84, "change-password");
+                    c.Button("取消", xx + ww - 92, y + h - 54, 92, "close");
+                }
+                break;
             case "callsign":
                 c.Field("呼号", "callsign", xx, y + 76, ww);
                 c.Label("中文、符号与空格允许，长度 2–16；重名由服务端自动区分。", xx, y + 146, ww, 28, 12, Scene.Muted);

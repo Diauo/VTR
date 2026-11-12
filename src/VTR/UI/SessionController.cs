@@ -272,6 +272,32 @@ public sealed class SessionController : IAsyncDisposable
         finally { state.Busy = false; Changed?.Invoke(); }
     }
 
+    /// <summary>账号级操作（转正 / 改密码）：任意已登录用户可用，成功后刷新会话资料。</summary>
+    public async Task<bool> AccountAsync(Func<ControlClient, Task> command)
+    {
+        if (!state.Connected || state.Busy || disposed || state.Session?.User == null) return false;
+        state.Busy = true; Changed?.Invoke();
+        try
+        {
+            await gate.WaitAsync(lifetime.Token);
+            try
+            {
+                if (!state.Connected) return false;
+                await command(client);
+                await RefreshAsync(true, lifetime.Token);
+                return true;
+            }
+            finally { gate.Release(); }
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { return false; }
+        catch (Exception ex)
+        {
+            Toast?.Invoke(ex is ControlClient.ApiException ? ex.Message : ErrorMessage(ex));
+            return false;
+        }
+        finally { state.Busy = false; Changed?.Invoke(); }
+    }
+
     public async Task LogoutAsync()
     {
         lifetime.Cancel(); await polling;

@@ -62,6 +62,39 @@ class IdentityTests(unittest.TestCase):
                          self.request)
         self.assertEqual(again["user"]["id"], claim["userId"])
 
+    def test_promote_by_session_and_change_password(self):
+        claim = self.claim(mac="02:00:00:00:AA:EF", hwid="IDS-4", callsign="窗口用户")
+        joined = api.join(api.JoinIn(mode="token", token=claim["token"], callsign="窗口用户"),
+                          self.request)
+        out = api.promote_account(api.PromoteIn(sid=joined["sid"], username="窗口正式",
+                                                password="secret123"), self.request)
+        self.assertEqual(out["userId"], claim["userId"])
+        self.assertEqual(out["kind"], "permanent")
+        # 临时账号不能改密码
+        temp = self.claim(mac="02:00:00:00:AA:F0", hwid="IDS-5", callsign="临时改密")
+        tj = api.join(api.JoinIn(mode="token", token=temp["token"], callsign="临时改密"), self.request)
+        with self.assertRaises(HTTPException) as err:
+            api.change_password(api.PasswordIn(sid=tj["sid"], old_password="x", new_password="secret123"),
+                                self.request)
+        self.assertEqual(err.exception.status_code, 409)
+        # 当前密码不对 → 403
+        with self.assertRaises(HTTPException) as err:
+            api.change_password(api.PasswordIn(sid=joined["sid"], old_password="wrong",
+                                               new_password="secret456"), self.request)
+        self.assertEqual(err.exception.status_code, 403)
+        # 新密码太短 → 400
+        with self.assertRaises(HTTPException) as err:
+            api.change_password(api.PasswordIn(sid=joined["sid"], old_password="secret123",
+                                               new_password="123"), self.request)
+        self.assertEqual(err.exception.status_code, 400)
+        api.change_password(api.PasswordIn(sid=joined["sid"], old_password="secret123",
+                                           new_password="secret456"), self.request)
+        with self.assertRaises(HTTPException):
+            api.join(api.JoinIn(mode="account", username="窗口正式", password="secret123"), self.request)
+        again = api.join(api.JoinIn(mode="account", username="窗口正式", password="secret456"),
+                         self.request)
+        self.assertEqual(again["user"]["id"], claim["userId"])
+
     def test_temp_user_cannot_be_admin(self):
         claim = self.claim()
         rid = self.role_admin = None

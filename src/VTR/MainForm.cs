@@ -387,6 +387,24 @@ internal sealed partial class MainForm : Form
                     if (hit.Action != "temporary-menu") SaveMappingPreferences();
                     break;
                 case "click" when hit.Value == "refresh": await this.control.RefreshNowAsync(); break;
+                case "promote":
+                    string uname = state.Fields["username"].Trim();
+                    string pw1 = state.Fields["password"], pw2 = state.Fields["password2"];
+                    if (uname.Length is < 2 or > 16) { state.ErrorText = "用户名长度 2–16"; break; }
+                    if (pw1.Length < 6) { state.ErrorText = "密码至少 6 位"; break; }
+                    if (pw1 != pw2) { state.ErrorText = "两次输入的密码不一致"; break; }
+                    if (!await this.control.AccountAsync(c => c.PromoteAsync(uname, pw1)))
+                    { state.ErrorText = "转正未完成，请查看提示"; break; }
+                    state.ErrorText = ""; state.Fields["password"] = ""; state.Fields["password2"] = "";
+                    state.CloseModal(); ShowToast("已转正：账号 ID 与角色保留，之后可用账号密码登录"); break;
+                case "change-password":
+                    string oldPw = state.Fields["old_password"], newPw = state.Fields["new_password"], newPw2 = state.Fields["new_password2"];
+                    if (newPw.Length < 6) { state.ErrorText = "新密码至少 6 位"; break; }
+                    if (newPw != newPw2) { state.ErrorText = "两次输入的新密码不一致"; break; }
+                    if (!await this.control.AccountAsync(c => c.ChangePasswordAsync(oldPw, newPw)))
+                    { state.ErrorText = "修改未完成，请查看提示"; break; }
+                    state.ErrorText = ""; state.Fields["old_password"] = ""; state.Fields["new_password"] = ""; state.Fields["new_password2"] = "";
+                    state.CloseModal(); ShowToast("密码已更新"); break;
                 case "save-callsign":
                     string name = state.Fields["callsign"].Trim();
                     string? problem = CallsignError(name);
@@ -399,7 +417,7 @@ internal sealed partial class MainForm : Form
                     state.Emergency = !state.Emergency;
                     if (state.Emergency) ptt.ForceOff("manual"); else ptt.ClearEmergency();
                     UpdatePtt(); break;
-                case "close" when state.Modal == "callsign": state.ErrorText = ""; state.Activate(hit); break;
+                case "close" when state.Modal is "callsign" or "account": state.ErrorText = ""; state.Activate(hit); break;
                 case "page": case "modal": case "close": case "radio": case "dropdown": case "choose": case "toggle": case "hand":
                 case "member": case "admin-channel": case "temporary-scroll":
                     if (hit.Action == "close" && app.Session == null && state.Modal == "login") break;

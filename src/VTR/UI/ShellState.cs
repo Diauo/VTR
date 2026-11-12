@@ -41,7 +41,7 @@ public class ShellState
     public bool IsBroadcast => Live == null ? Selected == "全体广播" : CurrentChannel?.Kind == "broadcast";
     public bool CanEnter => Live == null || CurrentChannel?.CanEnter == true;
     public bool CanSelect => CanEnter && (Live == null || IsBroadcast || CurrentChannel?.CanTransmit == true);
-    public static readonly string[] Screens = ["login", "lobby", "broadcast", "vr", "admin", "roles", "roles-delete", "settings", "confirm", "upload", "error", "disconnect"];
+    public static readonly string[] Screens = ["login", "lobby", "broadcast", "vr", "admin", "roles", "roles-delete", "settings", "account", "confirm", "upload", "error", "disconnect"];
     public string Page = "lobby", Selected = "", Target = "", AdminChannel = "";
     public bool Admin, Talking, Emergency, BroadcastBusy;
     public static readonly string[] RoleNames = ["战争铁匠", "凡人辅助军", "后勤辎重队", "前线督导"];

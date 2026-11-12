@@ -155,6 +155,22 @@ public sealed class ControlClient : IDisposable
         if (!response.IsSuccessStatusCode)
             throw new ApiException(ExtractError(await response.Content.ReadAsStringAsync()) ?? $"HTTP {(int)response.StatusCode}", (int)response.StatusCode);
     }
+    /// <summary>临时账号转正：保留 user_id 与全部角色，可继续用本会话。</summary>
+    public async Task<bool> PromoteAsync(string username, string password, CancellationToken ct = default)
+    {
+        if (Sid is null) throw new ApiException("尚未加入服务器");
+        await PostAsync<JsonElement>("/api/account/promote", new { sid = Sid, username, password }, ct);
+        return true;
+    }
+
+    /// <summary>正式账号改密码（校验当前密码）。</summary>
+    public async Task<bool> ChangePasswordAsync(string oldPassword, string newPassword, CancellationToken ct = default)
+    {
+        if (Sid is null) throw new ApiException("尚未加入服务器");
+        await PostAsync<JsonElement>("/api/account/password", new { sid = Sid, old_password = oldPassword, new_password = newPassword }, ct);
+        return true;
+    }
+
     public Task<RoleInfo[]> SessionRolesAsync(CancellationToken ct = default)
         => GetAsync<RoleInfo[]>("/api/session/roles?sid=" + Uri.EscapeDataString(Sid ?? ""), ct);
 

@@ -32,7 +32,11 @@ public sealed record RoleInfo
     public string[] Channels { get; init; } = [];
 }
 
-public sealed record SessionUser(string Id, string Name, bool IsAdmin, RoleInfo[] Roles);
+public sealed record SessionUser(string Id, string Name, bool IsAdmin, RoleInfo[] Roles)
+{
+    /// <summary>temp = 指纹领取的临时账号（30 天滚动）；permanent = 已转正。</summary>
+    public string Kind { get; init; } = "permanent";
+}
 
 public sealed record AdminUser(string Id, string Name, string Status);
 public sealed record AdminSession(string Identity, string Callsign)

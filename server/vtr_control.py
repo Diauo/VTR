@@ -1121,9 +1121,16 @@ class DeviceClaimIn(BaseModel):
 
 
 class PromoteIn(BaseModel):
-    token: str
+    token: str | None = None      # 指纹领取的临时 token
+    sid: str | None = None        # 或已连接会话（客户端注册窗口用这条）
     username: str
     password: str
+
+
+class PasswordIn(BaseModel):
+    sid: str
+    old_password: str = ""
+    new_password: str
 
 
 @app.post("/api/device/claim")
@@ -1147,13 +1154,23 @@ def device_claim(body: DeviceClaimIn, request: Request):
 def promote_account(body: PromoteIn, request: Request):
     """临时用户转正：保留 user_id 与全部角色，token 变永久。"""
     with tx() as c:
-        hit = c.execute("SELECT * FROM credentials WHERE kind='token' AND secret=?",
-                        (hash_token(body.token),)).fetchone()
-        if not hit:
-            raise HTTPException(403, "Token 无效")
-        if hit["expires_at"] is not None and hit["expires_at"] <= now():
-            raise HTTPException(403, "Token 已过期，请用设备指纹重新接入")
-        user = c.execute("SELECT * FROM users WHERE id=? AND status='active'", (hit["user_id"],)).fetchone()
+        user_id = None
+        if body.token:
+            hit = c.execute("SELECT * FROM credentials WHERE kind='token' AND secret=?",
+                            (hash_token(body.token),)).fetchone()
+            if not hit:
+                raise HTTPException(403, "Token 无效")
+            if hit["expires_at"] is not None and hit["expires_at"] <= now():
+                raise HTTPException(403, "Token 已过期，请用设备指纹重新接入")
+            user_id = hit["user_id"]
+        elif body.sid:
+            session = get_session(c, body.sid)
+            user_id = session["user_id"]
+            if not user_id:
+                raise HTTPException(403, "当前会话没有账号身份")
+        else:
+            raise HTTPException(400, "缺少 token 或 sid")
+        user = c.execute("SELECT * FROM users WHERE id=? AND status='active'", (user_id,)).fetchone()
         if not user:
             raise HTTPException(403, "用户不存在或已禁用")
         if user["kind"] == "permanent":
@@ -1166,6 +1183,30 @@ def promote_account(body: PromoteIn, request: Request):
                   "VALUES(?,'password',?,?,NULL)", (user["id"], hash_password(body.password), now()))
         c.execute("UPDATE credentials SET expires_at=NULL WHERE user_id=? AND kind='token'", (user["id"],))
         return {"userId": user["id"], "name": username, "kind": "permanent"}
+
+
+@app.post("/api/account/password")
+def change_password(body: PasswordIn, request: Request):
+    """正式账号改密码：校验当前密码，成功后旧密码立即失效（在线会话保留）。"""
+    with tx() as c:
+        session = get_session(c, body.sid)
+        user_id = session["user_id"]
+        if not user_id:
+            raise HTTPException(403, "当前会话没有账号身份")
+        user = c.execute("SELECT * FROM users WHERE id=? AND status='active'", (user_id,)).fetchone()
+        if not user:
+            raise HTTPException(403, "用户不存在或已禁用")
+        if user["kind"] != "permanent":
+            raise HTTPException(409, "临时账号没有密码，请先转正")
+        row = c.execute("SELECT secret FROM credentials WHERE user_id=? AND kind='password'",
+                        (user_id,)).fetchone()
+        if not row or not check_password(body.old_password or "", row["secret"]):
+            raise HTTPException(403, "当前密码不正确")
+        if len(body.new_password or "") < 6:
+            raise HTTPException(400, "新密码至少 6 位")
+        c.execute("UPDATE credentials SET secret=?, created_at=? WHERE user_id=? AND kind='password'",
+                  (hash_password(body.new_password), now(), user_id))
+        return {"ok": True}
 
 
 @app.get("/api/presence")
