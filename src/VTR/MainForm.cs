@@ -187,7 +187,8 @@ internal sealed partial class MainForm : Form
         ptt.DebounceMs = (int)state.Sliders["debounce"];
         ptt.SetSource(PttSource.KEYBOARD, keyboardHeld);
         ptt.SetSource(PttSource.MOUSE, buttonHeld || sideMouseHeld);
-        ptt.SetSafetyBlock("session", app.Connected && !app.Reconnecting ? null : app.Reconnecting ? "控制连接断开，重连中" : "离线");
+        // 只是没连上不等于安全事件：重连才拦，未连接就让状态停在待机（顶栏另有离线提示）。
+        ptt.SetSafetyBlock("session", app.Reconnecting ? "控制连接断开，重连中" : null);
         var talk = currentRecipe?.Talk;
         // 没有发射目标时本来就不该发射，此时缺发射房间不是安全事件；只有「想发而发不了」才拦。
         bool wantsTalk = app.Connected && talk != null;
