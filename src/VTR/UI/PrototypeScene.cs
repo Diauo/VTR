@@ -266,8 +266,8 @@ public static class PrototypeScene
     {
         Heading(c, s.Target.Length > 0 ? "发射目标：" + s.ChannelName(s.Target) : "无发射目标", x, y, w);
         bool switching = s.Live == null ? s.Target != "全体广播" : !s.BroadcastBusy;
-        c.Button("上一频道", x, y + 48, 76, "switch-channel", "prev", enabled: switching);
-        c.Button("下一频道", x + 82, y + 48, 76, "switch-channel", "next", enabled: switching);
+        c.Button("上一台", x, y + 48, 76, "switch-channel", "prev", enabled: switching);
+        c.Button("下一台", x + 82, y + 48, 76, "switch-channel", "next", enabled: switching);
         c.Button("手动 PTT（按住）", x + 164, y + 48, w - 262, "ptt", enabled: !s.Emergency && s.Target.Length > 0, hold: true);
         c.Button("紧急静音", x + w - 92, y + 48, 92, "emergency", danger: true);
         float yy = y + 82;
