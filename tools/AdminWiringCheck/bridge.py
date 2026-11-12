@@ -12,7 +12,8 @@ fixture.setUp()
 try:
     with api.tx() as c:
         c.execute("INSERT INTO users(id,name,created_at) VALUES('user2','user2',?)", (api.now(),))
-        c.execute("INSERT INTO credentials VALUES('user2','password',?,?)", (api.hash_password('password'), api.now()))
+        c.execute("INSERT INTO credentials(user_id,kind,secret,created_at,expires_at) "
+          "VALUES('user2','password',?,?,NULL)", (api.hash_password('password'), api.now()))
         # Media is mocked; online identities still come from the real admin snapshot.
         c.execute("UPDATE sessions SET callsign='同名成员' WHERE user_id='user'")
     api.join(api.JoinIn(mode='account', username='user2', password='password', callsign='同名成员'), fixture.request)

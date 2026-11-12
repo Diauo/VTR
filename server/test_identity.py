@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""临时用户 / 转正 / presence 的端到端测试（隔离数据库，mock LiveKit）。"""
+import unittest
+from unittest.mock import patch
+
+import vtr_control as api
+from fastapi import HTTPException
+from test_penalty import PenaltyTests
+
+
+class IdentityTests(unittest.TestCase):
+    setUp = PenaltyTests.setUp
+    login = PenaltyTests.login
+    select = PenaltyTests.select
+    unauthorized = PenaltyTests.unauthorized
+
+    def claim(self, mac="02:00:00:00:AA:BB", hwid="IDS-1", callsign="访客"):
+        return api.device_claim(api.DeviceClaimIn(callsign=callsign, device=mac, hwid=hwid), self.request)
+
+    def test_claim_creates_temp_user_and_rolls_token(self):
+        first = self.claim()
+        self.assertEqual(first["kind"], "temp")
+        self.assertTrue(first["token"].startswith("vtr-"))
+        self.assertGreater(first["tokenExpiresAt"], api.now())
+        with api.tx() as c:
+            row = c.execute("SELECT kind FROM users WHERE id=?", (first["userId"],)).fetchone()
+            self.assertEqual(row["kind"], "temp")
+        # 同一指纹再次接入：同一个用户、新 token、续期
+        second = self.claim(callsign="改名了")
+        self.assertEqual(second["userId"], first["userId"])
+        self.assertNotEqual(second["token"], first["token"])
+        # 旧 token 已被替换
+        with self.assertRaises(HTTPException):
+            api.join(api.JoinIn(mode="token", token=first["token"]), self.request)
+
+    def test_temp_user_joins_and_promotes_keeping_roles(self):
+        claim = self.claim()
+        with api.tx() as c:
+            rid = api.new_id()
+            c.execute("INSERT INTO roles(id,name,is_admin,created_at) VALUES(?,?,0,?)",
+                      (rid, "客座", api.now()))
+            c.execute("INSERT INTO role_members VALUES(?,?)", (rid, claim["userId"]))
+        joined = api.join(api.JoinIn(mode="token", token=claim["token"], callsign="访客"),
+                          self.request)
+        self.assertEqual(joined["user"]["kind"], "temp")
+        self.assertEqual([r["id"] for r in joined["user"]["roles"]], [rid])
+        out = api.promote_account(api.PromoteIn(token=claim["token"], username="正式甲",
+                                                password="secret123"), self.request)
+        self.assertEqual(out["kind"], "permanent")
+        self.assertEqual(out["userId"], claim["userId"])
+        with api.tx() as c:
+            self.assertEqual(c.execute("SELECT kind FROM users WHERE id=?",
+                                       (claim["userId"],)).fetchone()["kind"], "permanent")
+            self.assertTrue(c.execute("SELECT 1 FROM role_members WHERE role_id=? AND user_id=?",
+                                      (rid, claim["userId"])).fetchone())
+            self.assertIsNone(c.execute("SELECT expires_at FROM credentials WHERE user_id=? "
+                                        "AND kind='token'", (claim["userId"],)).fetchone()["expires_at"])
+            self.assertIsNotNone(c.execute("SELECT 1 FROM credentials WHERE user_id=? "
+                                           "AND kind='password'", (claim["userId"],)).fetchone())
+        # 转正后可用账号密码登录，且仍是同一个 user_id
+        again = api.join(api.JoinIn(mode="account", username="正式甲", password="secret123"),
+                         self.request)
+        self.assertEqual(again["user"]["id"], claim["userId"])
+
+    def test_temp_user_cannot_be_admin(self):
+        claim = self.claim()
+        rid = self.role_admin = None
+        with api.tx() as c:
+            rid = c.execute("SELECT id FROM roles WHERE is_admin=1").fetchone()["id"]
+        with api.tx() as c:
+            with self.assertRaises(HTTPException):
+                api.set_user_admin(c, claim["userId"], True)
+        body = api.RoleMembersIn(user_ids=[claim["userId"]])
+        with self.assertRaises(HTTPException):
+            api.add_role_members(rid, body, self.request)
+
+    def test_presence_is_software_layer(self):
+        claim = self.claim(mac="02:00:00:00:AA:CC", hwid="IDS-2", callsign="在场者")
+        joined = api.join(api.JoinIn(mode="token", token=claim["token"], callsign="在场者"),
+                          self.request)
+        sid = joined["sid"]
+        api.select_channel(api.SelectIn(sid=sid, channel_id=self.cid))
+        pres = api.presence(self.admin["sid"])["users"]
+        me = next(u for u in pres if u["userId"] == claim["userId"])
+        self.assertTrue(me["online"])
+        self.assertEqual(me["state"], "transmitting")
+        self.assertEqual(me["channels"], [self.cid])
+        self.assertEqual(me["kind"], "temp")
+        # 离线用户在名单里但标记 offline
+        api.leave(api.LeaveIn(sid=sid))
+        pres = api.presence(self.admin["sid"])["users"]
+        self.assertFalse(next(u for u in pres if u["userId"] == claim["userId"])["online"])
+
+    def test_broadcast_requires_role_and_anonymous_denied(self):
+        with api.tx() as c:
+            bid = c.execute("SELECT id FROM channels WHERE kind='broadcast'").fetchone()["id"]
+            admin_role = c.execute("SELECT id FROM roles WHERE is_admin=1").fetchone()["id"]
+        # 广播必须有准入角色：清空会被自动回填
+        with api.tx() as c:
+            api.set_channel_roles(c, bid, [])
+            self.assertEqual(api.channel_role_ids(c, bid), [admin_role])
+        # 匿名不能进广播
+        anon = self.claim(mac="02:00:00:00:AA:DD", hwid="IDS-3", callsign="路人")
+        anon_join = api.join(api.JoinIn(mode="token", token=anon["token"], callsign="路人"),
+                             self.request)
+        with self.assertRaises(HTTPException):
+            api.join_channel(api.ChannelRefIn(sid=anon_join["sid"], channel_id=bid))
+        # 有角色的临时用户可以进（客座场景）
+        with api.tx() as c:
+            rid = api.new_id()
+            c.execute("INSERT INTO roles(id,name,is_admin,created_at) VALUES(?,?,0,?)",
+                      (rid, "客座", api.now()))
+            c.execute("INSERT INTO role_members VALUES(?,?)", (rid, anon["userId"]))
+            c.execute("INSERT INTO channel_roles VALUES(?,?)", (bid, rid))
+        out = api.join_channel(api.ChannelRefIn(sid=anon_join["sid"], channel_id=bid))
+        self.assertTrue(out["exclusive"])
+        self.assertEqual(out["txChannelId"], bid)
+        self.assertTrue(out["talk"]["talkAllowed"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -54,9 +54,14 @@ internal static class CredentialStore
     }
     public static void Save(string server, int mode, string secret, bool remember)
     {
-        string file = FileName(server, mode);
-        if (!remember || mode == 0 || secret.Length == 0) { if (File.Exists(file)) File.Delete(file); return; }
-        var bytes = Transform(Encoding.UTF8.GetBytes(secret), true);
-        Directory.CreateDirectory(Path.GetDirectoryName(file)!); File.WriteAllBytes(file, bytes);
+        // 存不下来不算致命：下次按设备指纹重新领取即可。平台不支持 DPAPI 时静默跳过。
+        try
+        {
+            string file = FileName(server, mode);
+            if (!remember || mode == 0 || secret.Length == 0) { if (File.Exists(file)) File.Delete(file); return; }
+            var bytes = Transform(Encoding.UTF8.GetBytes(secret), true);
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!); File.WriteAllBytes(file, bytes);
+        }
+        catch { }
     }
 }

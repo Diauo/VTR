@@ -21,17 +21,16 @@ public static class LiveShell
         foreach (var session in app.Administration?.Online ?? [])
             if (session.UserId is { } uid) state.MemberLabels[uid] = session.Callsign;
         var roster = app.Members.Where(m => m.Online).ToList();
-        // The media roster omits connected users who have not yet joined a channel.
-        foreach (var session in app.Administration?.Online ?? [])
-            if (!roster.Any(m => m.Identity == session.Identity))
-                roster.Add(new(session.Identity, session.Callsign, "", "—"));
+        // 名单已由 /api/presence 提供（含未加入频道的人），不再从媒体房补人。
         if (app.Session is { } self && !roster.Any(m => m.Identity == self.Identity))
-            roster.Add(new(self.Identity, self.Callsign, app.TxChannelId ?? "", state.ChannelName(app.TxChannelId ?? "")));
+            roster.Add(new(self.Identity, self.Callsign, app.TxChannelId ?? "", state.ChannelName(app.TxChannelId ?? ""))
+                { UserId = app.Session.User?.Id ?? "" });
         foreach (var group in roster.GroupBy(m => m.Identity))
         {
             var member = group.First();
             var session = app.Administration?.Online.FirstOrDefault(s => s.Identity == member.Identity);
-            string? uid = session?.UserId ?? (member.Identity == app.Session?.Identity ? app.Session.User?.Id : null);
+            string? uid = !string.IsNullOrEmpty(member.UserId) ? member.UserId
+                : session?.UserId ?? (member.Identity == app.Session?.Identity ? app.Session.User?.Id : null);
             if (uid != null) state.MemberUserIds[member.Identity] = uid;
             state.MemberLabels[member.Identity] = session?.Callsign ?? member.Name;
             float level = group.Max(m => speakingLevel?.Invoke(m) ?? 0);

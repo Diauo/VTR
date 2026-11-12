@@ -226,12 +226,13 @@ class RolesTests(unittest.TestCase):
     def test_channel_catalog_and_session_memberships_are_separate(self):
         rid = self.role()
         restricted = {self.channel([rid]), self.channel([rid], kind='broadcast')}
-        anon = api.join(api.JoinIn(mode='anon'), self.request)
+        anon = api.join(api.JoinIn(mode='anon', device='02:00:00:00:FA:01', hwid='TEST-ROLES-01'), self.request)
         with api.tx() as c:
             expected = {ch['id'] for ch in c.execute('SELECT id FROM channels')}
         for session in (self.admin, self.users[0], anon):
             is_admin = session == self.admin
             login = self.login('admin' if is_admin else 'user') if session['user'] else anon
+            my_roles = {r['id'] for r in self.call('GET', f'/api/session/roles?sid={session["sid"]}')}
             state = self.call('GET', f'/api/channels?sid={session["sid"]}')
             lists = [login['channels'], state['channels']]
             for channels in lists:
@@ -239,9 +240,10 @@ class RolesTests(unittest.TestCase):
                     self.assertEqual({ch['id'] for ch in channels}, expected)
                     self.assertEqual(len(channels), len(expected))
                     for ch in channels:
-                        anon_blocked = isinstance(session, dict) and session.get('user') is None and ch['kind'] == 'broadcast'
-                        allowed = (is_admin or ch['id'] not in restricted) and not anon_blocked
-                        self.assertIs(ch['canEnter'], allowed)
+                        # 广播必须有准入角色；普通频道无角色限制时人人可进
+                        role_ids = set(ch.get('roleIds') or [])
+                        allowed = is_admin or (ch['kind'] == 'voice' and not role_ids) or bool(my_roles & role_ids)
+                        self.assertIs(ch['canEnter'], allowed, (ch['name'], ch['kind'], role_ids))
                         self.assertIs(ch['canTransmit'], allowed)
             state = self.call('GET', f'/api/session/channels?sid={session["sid"]}')
             self.assertFalse(state['exclusive'])
@@ -254,7 +256,7 @@ class RolesTests(unittest.TestCase):
     def test_denied_select_and_join_have_fixed_reason_and_preserve_membership(self):
         rid = self.role()
         channels = [self.channel([rid]), self.channel([rid], kind='broadcast')]
-        anon = api.join(api.JoinIn(mode='anon'), self.request)
+        anon = api.join(api.JoinIn(mode='anon', device='02:00:00:00:FA:02', hwid='TEST-ROLES-02'), self.request)
         self.select(anon)
         for session in (self.users[0], anon):
             with api.tx() as c:
@@ -323,7 +325,7 @@ class RolesTests(unittest.TestCase):
         self.assertFalse(self.login('user')['user']['isAdmin'])
 
     def test_anonymous_cannot_enter_any_broadcast(self):
-        anon = api.join(api.JoinIn(mode='anon'), self.request)
+        anon = api.join(api.JoinIn(mode='anon', device='02:00:00:00:FA:03', hwid='TEST-ROLES-03'), self.request)
         rid = self.role()
         self.join_channel(self.channel([rid]), session=anon, status=403)
         self.join_channel(self.channel(), session=anon)
@@ -370,8 +372,11 @@ class RolesTests(unittest.TestCase):
 
     def test_channel_editor_updates_kind_and_preserves_live_room(self):
         cid = self.channel(description='before', soft_limit=5)
+        rid = self.role('Editor')
+        self.grant(rid)
         self.call('PATCH', f'/api/admin/channels/{cid}',
-                  {'name': 'Edited', 'kind': 'broadcast', 'description': 'after', 'soft_limit': 12})
+                  {'name': 'Edited', 'kind': 'broadcast', 'role_ids': [rid],
+                   'description': 'after', 'soft_limit': 12})
         row = next(ch for ch in self.call('GET', f'/api/channels?sid={self.admin["sid"]}')['channels'] if ch['id'] == cid)
         self.assertEqual((row['name'], row['kind'], row['description'], row['softLimit']),
                          ('Edited', 'broadcast', 'after', 12))
@@ -384,7 +389,7 @@ class RolesTests(unittest.TestCase):
 
     def test_role_endpoints_require_admin(self):
         rid = self.role()
-        for session in (self.users[0], api.join(api.JoinIn(mode='anon'), self.request)):
+        for session in (self.users[0], api.join(api.JoinIn(mode='anon', device='02:00:00:00:FA:04', hwid='TEST-ROLES-04'), self.request)):
             for method, path, body in (
                     ('GET', '/api/roles', None), ('POST', '/api/roles', {'name': 'Denied'}),
                     ('POST', f'/api/roles/{rid}', {'name': 'Denied'}),

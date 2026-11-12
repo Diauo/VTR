@@ -47,8 +47,10 @@ def main():
     name = 'batch1-' + str(time.time_ns())
     _, user = call('/api/admin/users', dict(name=name, password='batch1-password', token=name), sid=a)
     _, ordinary = call('/api/session/join', dict(mode='account', username=name, password='batch1-password'))
-    _, anon = call('/api/session/join', dict(mode='anon', callsign=name))
-    check(ordinary['user']['isAdmin'] is False and anon['user'] is None, 'T03 ordinary and anonymous identities')
+    _, anon = call('/api/session/join', dict(mode='anon', callsign=name, device=f'02:00:00:00:{name[-2:]}:AA', hwid='TEST-ADMIN-'+name))
+    check(ordinary['user']['isAdmin'] is False and anon['user'] is not None
+          and anon['user']['kind'] == 'temp' and anon['user']['isAdmin'] is False,
+          'T03 ordinary and anonymous identities')
     _, channel = call('/api/admin/channels', dict(name=name, kind='broadcast'), sid=a)
     cid = channel['id']
     sql('INSERT OR REPLACE INTO sys_perms VALUES(?,?)', (user['id'], 'member.kick'))

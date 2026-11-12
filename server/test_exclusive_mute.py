@@ -114,7 +114,7 @@ made = []
 def new_channel(name, kind, access="restricted", bindings=None):
     st, r = call("/api/admin/channels",
                  {"name": name, "kind": kind, "access": access, "bindings": bindings or [],
-                  "role_ids": [rid] if access == "restricted" else []},
+                  "role_ids": [rid] if (access == "restricted" or kind == "broadcast") else []},
                  headers=ah)
     if st == 200:
         made.append(r["id"])
@@ -266,7 +266,8 @@ try:
 
     st, am = call("/api/admin/mute",
                   {"sid": sid, "target": aident, "channel_id": vpub, "muted": True}, headers=ah)
-    check("匿名禁言主体是设备指纹", st == 200 and str(am.get("subject", "")).startswith("dev:"), am)
+    check("匿名禁言主体是临时用户", st == 200 and am.get("scope") == "user"
+          and not str(am.get("subject", "")).startswith("dev:"), am)
     st, ar = call("/api/session/select-channel", {"sid": asid, "channel_id": vpub2})
     check("匿名被禁言后仍可切频道，但不可发布",
           st == 200 and ar["txChannelId"] == vpub2 and ar["muted"] is True

@@ -11,6 +11,12 @@ import test_roles
 
 class RelationsTests(unittest.TestCase):
     setUp = test_penalty.PenaltyTests.setUp
+
+    def _grant_member_on_broadcasts(self):
+        with api.tx() as c:
+            c.execute("INSERT OR IGNORE INTO role_members VALUES(?, 'user')", (self.member_role,))
+            for row in c.execute("SELECT id FROM channels WHERE kind='broadcast'").fetchall():
+                c.execute("INSERT OR IGNORE INTO channel_roles VALUES(?,?)", (row['id'], self.member_role))
     login = test_penalty.PenaltyTests.login
     select = test_penalty.PenaltyTests.select
 
@@ -44,7 +50,7 @@ class RelationsTests(unittest.TestCase):
         self.assertEqual(code, 401)
 
     def test_recipe_refresh_empty_session(self):
-        guest = api.join(api.JoinIn(mode='anon', callsign='listener'), self.request)
+        guest = api.join(api.JoinIn(mode='anon', callsign='listener', device='02:00:00:00:EE:01', hwid='TEST-REL-01'), self.request)
         recipe = api.my_recipe(guest['sid'])
         self.assertIsNone(recipe['talk'])
         self.assertEqual(recipe['listen'] + recipe['bindings'] + recipe['channels'], [])
@@ -133,7 +139,10 @@ class RelationsTests(unittest.TestCase):
                 api.admin_grant(self.request)
         self.assertEqual(error.exception.status_code, 410)
         with api.tx() as c:
-            c.execute("INSERT INTO channel_roles SELECT 'second',id FROM roles LIMIT 1")
+            norole = c.execute("INSERT INTO roles(id,name,is_admin,created_at) VALUES(?,?,0,?)",
+                               (api.new_id(), 'NoAccess', api.now())).lastrowid
+            rid = c.execute("SELECT id FROM roles WHERE name='NoAccess'").fetchone()['id']
+            c.execute("INSERT INTO channel_roles VALUES('second',?)", (rid,))
         with self.assertRaises(HTTPException) as error:
             self.select(self.users[0], 'second')
         self.assertEqual(error.exception.status_code, 403)
@@ -148,6 +157,7 @@ class RelationsTests(unittest.TestCase):
         self.assertTrue(self.select(self.users[0], 'second')['talk']['talkAllowed'])
 
     def test_broadcast_to_voice_does_not_restore(self):
+        self._grant_member_on_broadcasts()
         with api.tx() as c:
             bid = json.loads(c.execute('SELECT bindings FROM channels WHERE id=?', (self.cid,)).fetchone()['bindings'])[0]
         self.select(self.users[0], 'second')

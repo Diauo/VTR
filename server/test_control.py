@@ -36,7 +36,7 @@ st, hz = call("/healthz")
 check("healthz", st == 200 and hz.get("ok"), hz)
 
 # 1. 匿名接入
-st, j = call("/api/session/join", {"mode": "anon", "callsign": "测试员·甲"})
+st, j = call("/api/session/join", {"mode": "anon", "callsign": "测试员·甲", "device": "02:00:00:00:CC:01", "hwid": "TEST-CTRL-01"})
 check("匿名 join", st == 200 and j.get("sid"), (st, j))
 sid = j.get("sid")
 check("中文呼号保留", j.get("callsign") == "测试员·甲", j.get("callsign"))

@@ -109,7 +109,7 @@ st, blob = call(f"/api/audio/{aid}?sid={sid}")
 check("下载音频", st == 200 and isinstance(blob, bytes) and len(blob) == len(data), (st, len(blob) if isinstance(blob, bytes) else blob))
 
 # 匿名用户（无权限）应被拒
-st, j2 = call("/api/session/join", {"mode": "anon", "callsign": "路人"})
+st, j2 = call("/api/session/join", {"mode": "anon", "callsign": "路人", "device": f"02:00:00:00:{RUN[:2]}:BB", "hwid": f"TEST-BGM-{RUN}"})
 sid2 = j2.get("sid") if isinstance(j2, dict) else None
 st, _ = call(f"/api/channels/{bcid}/audio?sid={sid2}")
 check("无权者拿不到列表", st == 403, st)

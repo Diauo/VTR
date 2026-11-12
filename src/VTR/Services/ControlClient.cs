@@ -33,6 +33,8 @@ public sealed record JoinResult(
     List<ChannelInfo> Channels, string ServerWs, int CacheLimitMb)
 {
     public SessionUser? User { get; init; }
+    public string? DeviceToken { get; init; }        // 临时身份令牌（30 天滚动），转正后变永久
+    public double? TokenExpiresAt { get; init; }
 }
 
 /// <summary>VTR 控制服务客户端。所有鉴权/频道/媒体凭证都由服务端决定，本地不做权限判断。</summary>
@@ -85,7 +87,8 @@ public sealed class ControlClient : IDisposable
     }
 
     private sealed record JoinDto(string Sid, string Identity, string Callsign,
-        List<ChannelDto> Channels, ServerDto Server, SessionUser? User);
+        List<ChannelDto> Channels, ServerDto Server, SessionUser? User,
+        string? Token, double? TokenExpiresAt);
     public sealed record AuthModes(bool Anon, bool Token, bool Account);
     public sealed record ServerInfo(bool Ok, string Name, AuthModes AuthModes, int AudioCacheLimitMB, string Version);
     public async Task<ServerInfo> ServerInfoAsync(CancellationToken ct = default)
@@ -156,13 +159,22 @@ public sealed class ControlClient : IDisposable
         => GetAsync<RoleInfo[]>("/api/session/roles?sid=" + Uri.EscapeDataString(Sid ?? ""), ct);
 
     public async Task<JoinResult> JoinAnonAsync(string callsign, CancellationToken ct = default)
-        => await JoinAsync(new { mode = "anon", callsign }, ct);
+    {
+        var (mac, hwid) = VTR.Config.DeviceIdentity.Describe();
+        return await JoinAsync(new { mode = "anon", callsign, device = mac, hwid }, ct);
+    }
 
     public async Task<JoinResult> JoinTokenAsync(string token, string callsign, CancellationToken ct = default)
-        => await JoinAsync(new { mode = "token", token, callsign }, ct);
+    {
+        var (mac, hwid) = VTR.Config.DeviceIdentity.Describe();
+        return await JoinAsync(new { mode = "token", token, callsign, device = mac, hwid }, ct);
+    }
 
     public async Task<JoinResult> JoinAccountAsync(string username, string password, string callsign, CancellationToken ct = default)
-        => await JoinAsync(new { mode = "account", username, password, callsign }, ct);
+    {
+        var (mac, hwid) = VTR.Config.DeviceIdentity.Describe();
+        return await JoinAsync(new { mode = "account", username, password, callsign, device = mac, hwid }, ct);
+    }
 
     private async Task<JoinResult> JoinAsync(object payload, CancellationToken ct)
     {
@@ -174,7 +186,8 @@ public sealed class ControlClient : IDisposable
         Channels = Map(d.Channels);
         ServerWs = d.Server.Ws;
         CacheLimitMb = d.Server.AudioCacheLimitMb;
-        return new JoinResult(d.Sid, d.Identity, d.Callsign, Channels, ServerWs, CacheLimitMb) { User = d.User };
+        return new JoinResult(d.Sid, d.Identity, d.Callsign, Channels, ServerWs, CacheLimitMb)
+        { User = d.User, DeviceToken = d.Token, TokenExpiresAt = d.TokenExpiresAt };
     }
 
     public Task<Recipe> SelectChannelAsync(string channelId, CancellationToken ct = default)
@@ -243,22 +256,43 @@ public sealed class ControlClient : IDisposable
         public bool Muted { get; init; }
         public bool Online { get; init; } = true;
         public string[] RoleIds { get; init; } = [];
+        public string UserId { get; init; } = "";
+    }
+
+    /// <summary>软件层在线名单：一个账号一行，不读 LiveKit 参与者。</summary>
+    public sealed record PresenceUser(string UserId, string Name, string Kind, bool Online, int Sessions,
+        List<string> Channels, string? TxChannelId, List<string> Identities, string State, RoleInfo[] Roles);
+
+    public async Task<List<PresenceUser>> PresenceAsync(CancellationToken ct = default)
+    {
+        if (Sid is null) return new();
+        var body = await GetAsync<PresenceDto>("/api/presence?sid=" + Uri.EscapeDataString(Sid), ct);
+        return body.Users.Select(u => new PresenceUser(u.UserId, u.Name, u.Kind, u.Online, u.Sessions,
+            u.Channels ?? new(), u.TxChannelId, u.Identities ?? new(), u.State, u.Roles ?? [])).ToList();
     }
 
     public async Task<List<Member>> MembersAsync(CancellationToken ct = default)
     {
-        if (Sid is null) return new();
-        var body = await PostAsync<MembersDto>("/api/session/members", new { sid = Sid }, ct);
+        var users = await PresenceAsync(ct);
         var list = new List<Member>();
-        var seen = new HashSet<string>();   // 同一个人可能同时在通话房与广播房，只留一次
-        foreach (var (cid, room) in body.Rooms)
-            foreach (var m in room.Members)
+        foreach (var u in users.Where(x => x.Online && x.Identities.Count > 0))
+        {
+            var cid = u.Channels.FirstOrDefault() ?? "";
+            var name = Channels.FirstOrDefault(c => c.Id == cid)?.Name ?? "";
+            list.Add(new Member(u.Identities[0], u.Name, cid, name)
             {
-                if (!seen.Add(m.Identity)) continue;
-                list.Add(new Member(m.Identity, m.Name ?? m.Identity, cid, room.Name) { Muted = m.Muted, Online = m.Online ?? true, RoleIds = m.RoleIds ?? [] });
-            }
+                Muted = u.State == "muted",
+                Online = true,
+                UserId = u.UserId,
+                RoleIds = u.Roles.Select(r => r.Id).ToArray()
+            });
+        }
         return list;
     }
+
+    private sealed record PresenceDto(List<PresenceDtoUser> Users);
+    private sealed record PresenceDtoUser(string UserId, string Name, string Kind, bool Online, int Sessions,
+        List<string>? Channels, string? TxChannelId, List<string>? Identities, string State, RoleInfo[]? Roles);
 
     private sealed record MembersDto(Dictionary<string, RoomDto> Rooms);
     private sealed record RoomDto(string Name, List<MemberDto> Members);

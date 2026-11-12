@@ -7,6 +7,8 @@
     <Compile Include="../../src/VTR/UI/AppState.cs" Link="AppState.cs" />
     <Compile Include="../../src/VTR/Services/ControlModels.cs" Link="ControlModels.cs" />
     <Compile Include="../../src/VTR/Services/ControlClient.cs" Link="ControlClient.cs" />
+    <Compile Include="../../src/VTR/Config/CredentialStore.cs" Link="CredentialStore.cs" />
+    <Compile Include="../../src/VTR/Config/DeviceIdentity.cs" Link="DeviceIdentity.cs" />
     <Compile Include="../../src/VTR/UI/PrototypeScene.cs" Link="PrototypeScene.cs" />
     <Compile Include="../../src/VTR/UI/RenderRequest.cs" Link="RenderRequest.cs" />
   </ItemGroup>

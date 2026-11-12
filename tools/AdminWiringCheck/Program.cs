@@ -19,7 +19,9 @@ var actions = new AdminActions(shell, app, session, text => toast = text);
 async Task Click(string action, string value = "") => Check(await actions.ActivateAsync(new Hit { Action = action, Value = value }), "Unwired action: " + action);
 Check(await session.ConnectAsync(client.BaseUrl, "账号", "管理员", "", "admin", "password"), "Admin login failed: " + app.Error + " requests=" + string.Join(",", bridge.Requests.Select(r => r.Path)));
 Check(app.Administration != null && app.Roles.Any(r => r.IsAdmin), "Full role/directory snapshot missing");
-Check(shell.Members.Count(m => shell.MemberLabel(m.Name) == "同名成员") == 3, "Duplicate callsigns lost distinct identities");
+// 同一账号多开合并成一行；不同账号即使同名也各占一行
+Check(shell.Members.Count(m => shell.MemberLabel(m.Name) == "同名成员") == 2,
+      "Presence roster should merge multi-open sessions per account");
 string originalAdmin = app.Roles.Single(r => r.IsAdmin).Id;
 string channelId = app.Channels.First(c => c.Kind == "voice").Id;
 await Click("new-role");
@@ -33,11 +35,12 @@ Check(!shell.NewRoleDraft && app.Roles.Single(r => r.Id == rid).Channels.Contain
 shell.Fields["role-name"] = "重命名"; shell.Fields["role-description"] = "保存描述";
 await Click("save-role"); await session.RefreshNowAsync(); await Click("role", rid);
 Check(shell.Fields["role-name"] == "重命名" && shell.Fields["role-description"] == "保存描述" && shell.Switches["role-channel:" + channelId], "Role update did not persist");
-// Same callsign, distinct accounts, and a duplicate session for the first account.
+// 同名但不同账号：名单按账号一行（同一账号的多开已合并）
 var identities = shell.Members.Where(m => shell.MemberLabel(m.Name) == "同名成员").Select(m => m.Name).ToArray();
-shell.SelectMember(identities[0]); shell.SelectMember(identities[1], control: true); shell.SelectMember(identities[2], control: true);
+Check(identities.Length == 2, "Presence roster should keep distinct accounts, not sessions");
+shell.SelectMember(identities[0]); shell.SelectMember(identities[1], control: true);
 shell.ContextMenu(new Hit { Action = "member", Value = identities[1] }, new(10, 10));
-Check(shell.SelectedMembers.Count == 3 && shell.MenuItems.Any(m => m.Action == "grant-menu"), "Context menu destroyed batch selection");
+Check(shell.SelectedMembers.Count == 2 && shell.MenuItems.Any(m => m.Action == "grant-menu"), "Context menu destroyed batch selection");
 await Click("grant-menu"); Check(shell.MenuItems.Count == app.Roles.Count, "Grant menu omitted roles");
 int before = bridge.Requests.Count;
 await Click("grant-role", rid);
@@ -69,9 +72,10 @@ Check(app.Channels.Single(c => c.Id == cid).CanEnter, "Admin bypass missing");
 await session.RefreshNowAsync();
 string anonymous = shell.Members.Single(m => shell.MemberLabel(m.Name) == "匿名").Name;
 shell.SelectMember(anonymous); before = bridge.Requests.Count; await Click("grant-role", rid);
-Check(bridge.Requests.Count == before && toast.Contains("匿名成员"), "Anonymous grant sent a media identity as user ID");
-shell.SelectMember(identities[0]); shell.SelectMember(identities[2], shift: true);
-Check(shell.SelectedMembers.Count >= 3, "Live Shift selection failed after refresh");
+// 临时用户也可以被授予普通角色（客串），转正后才允许管理角色
+Check(bridge.Requests.Count > before, "Temporary user grant should reach the server with its account id");
+shell.SelectMember(identities[0]); shell.SelectMember(identities[1], shift: true);
+Check(shell.SelectedMembers.Count >= 2, "Live Shift selection failed after refresh");
 using var granted = new ControlClient(new Transport(bridge)) { BaseUrl = client.BaseUrl };
 await granted.JoinAccountAsync("user", "password", "已获角色");
 Check((await granted.ChannelsAsync()).Single(c => c.Id == cid).CanEnter, "Granted account cannot enter after reconnect");
@@ -79,8 +83,10 @@ await Click("edit-channel");
 Check(shell.Fields["channel-name"] == "指挥" && shell.Fields["description"] == "限定角色" && shell.Fields["capacity"] == "17" && shell.EditRoles.SetEquals(new[] { rid }), "Editor didn't hydrate actual channel");
 await Click("edit-role", rid); shell.Choices["kind"] = "broadcast";
 await Click("save-channel");
-Check(app.Channels.Single(c => c.Id == cid).Kind == "broadcast" && app.Channels.Single(c => c.Id == cid).RoleIds.Length == 0, "Edit type/public save didn't persist");
-Check((await guest.ChannelsAsync()).Single(c => c.Id == cid).CanEnter, "Empty roles didn't make channel public");
+var saved = app.Channels.Single(c => c.Id == cid);
+Check(saved.Kind == "broadcast" && saved.RoleIds.Length >= 1,
+      $"Broadcast must keep an admission role (kind={saved.Kind} roles=[{string.Join(",", saved.RoleIds)}] toast={toast})");
+Check((await guest.ChannelsAsync()).Single(c => c.Id == cid).CanEnter == false, "Broadcast without the role must stay closed");
 await Click("click", "delete-channel");
 Check(shell.Modal == "channel-delete" && app.Channels.Any(c => c.Id == cid), "Delete didn't wait for confirmation");
 shell.CloseModal(); Check(app.Channels.Any(c => c.Id == cid), "Cancel deleted channel");

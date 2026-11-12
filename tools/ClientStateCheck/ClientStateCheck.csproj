@@ -3,6 +3,9 @@
   <ItemGroup>
     <Compile Include="../../src/VTR/Services/ControlModels.cs" Link="ControlModels.cs" />
     <Compile Include="../../src/VTR/Services/ControlClient.cs" Link="ControlClient.cs" />
+    <Compile Include="../../src/VTR/Config/AppConfig.cs" Link="AppConfig.cs" />
+    <Compile Include="../../src/VTR/Config/CredentialStore.cs" Link="CredentialStore.cs" />
+    <Compile Include="../../src/VTR/Config/DeviceIdentity.cs" Link="DeviceIdentity.cs" />
     <Compile Include="../../src/VTR/Services/InputMapping.cs" Link="InputMapping.cs" />
     <Compile Include="../../src/VTR/Services/VrSnapshot.cs" Link="VrSnapshot.cs" />
     <Compile Include="../../src/VTR/Services/PttController.cs" Link="PttController.cs" />

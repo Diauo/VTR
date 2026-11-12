@@ -2,7 +2,7 @@
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><NoWarn>CA1416</NoWarn></PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/VTR/Services/Bgm*.cs" />
-    <Compile Include="../../src/VTR/Services/ControlClient.cs;../../src/VTR/Services/ControlModels.cs" />
+    <Compile Include="../../src/VTR/Services/ControlClient.cs;../../src/VTR/Services/ControlModels.cs;../../src/VTR/Config/DeviceIdentity.cs" />
     <Compile Include="../../src/VTR/UI/Scene.cs;../../src/VTR/UI/ShellState.cs;../../src/VTR/UI/AppState.cs;../../src/VTR/UI/PrototypeScene.cs" />
     <PackageReference Include="NAudio" Version="2.2.1" />
   </ItemGroup>

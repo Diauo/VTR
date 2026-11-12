@@ -176,10 +176,14 @@ def tx():
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(
   id TEXT PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active',
-  created_at REAL NOT NULL, is_admin INTEGER NOT NULL DEFAULT 0);
+  created_at REAL NOT NULL, is_admin INTEGER NOT NULL DEFAULT 0,
+  kind TEXT NOT NULL DEFAULT 'permanent');      -- temp = 指纹临时用户，permanent = 已转正
 CREATE TABLE IF NOT EXISTS credentials(
   user_id TEXT NOT NULL, kind TEXT NOT NULL, secret TEXT NOT NULL,
-  created_at REAL NOT NULL, PRIMARY KEY(user_id, kind));
+  created_at REAL NOT NULL, expires_at REAL, PRIMARY KEY(user_id, kind));
+CREATE TABLE IF NOT EXISTS user_devices(
+  user_id TEXT NOT NULL, fp_hash TEXT NOT NULL, first_seen REAL NOT NULL, last_seen REAL NOT NULL,
+  PRIMARY KEY(fp_hash));
 CREATE TABLE IF NOT EXISTS channels(
   id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT DEFAULT '',
   tags TEXT DEFAULT '[]', kind TEXT DEFAULT 'voice', access TEXT DEFAULT 'public',
@@ -244,8 +248,24 @@ def migrate(c: sqlite3.Connection, bootstrap_roles: bool = True) -> None:
     for col in ("auth_mode", "credential_secret"):
         if col not in session_cols:
             c.execute(f"ALTER TABLE sessions ADD COLUMN {col} TEXT")
-    if "is_admin" not in {r["name"] for r in c.execute("PRAGMA table_info(users)")}:
+    user_cols = {r["name"] for r in c.execute("PRAGMA table_info(users)")}
+    if "is_admin" not in user_cols:
         c.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
+    if "kind" not in user_cols:
+        c.execute("ALTER TABLE users ADD COLUMN kind TEXT NOT NULL DEFAULT 'permanent'")
+    cred_cols = {r["name"] for r in c.execute("PRAGMA table_info(credentials)")}
+    if "expires_at" not in cred_cols:
+        c.execute("ALTER TABLE credentials ADD COLUMN expires_at REAL")
+    c.execute("CREATE TABLE IF NOT EXISTS user_devices("
+              "user_id TEXT NOT NULL, fp_hash TEXT NOT NULL, first_seen REAL NOT NULL,"
+              " last_seen REAL NOT NULL, PRIMARY KEY(fp_hash))")
+    # 广播频道必须有角色；历史遗留的空广播自动挂到管理角色上。
+    admin_role = c.execute("SELECT id FROM roles WHERE is_admin=1 ORDER BY created_at LIMIT 1").fetchone()
+    if admin_role:
+        for bc in c.execute("SELECT id FROM channels WHERE kind='broadcast'").fetchall():
+            if not c.execute("SELECT 1 FROM channel_roles WHERE channel_id=?", (bc["id"],)).fetchone():
+                c.execute("INSERT OR IGNORE INTO channel_roles(channel_id,role_id) VALUES(?,?)",
+                          (bc["id"], admin_role["id"]))
     if "user_id" not in {r["name"] for r in c.execute("PRAGMA table_info(admin_sessions)")}:
         c.execute("ALTER TABLE admin_sessions ADD COLUMN user_id TEXT")
     # Legacy flags seed memberships once; role membership is authoritative thereafter.
@@ -346,6 +366,42 @@ def new_id() -> str:
     return str(uuid.uuid4())
 
 
+TEMP_TOKEN_TTL = int(os.environ.get("VTR_TEMP_TOKEN_TTL", str(30 * 24 * 3600)))   # 临时 token 30 天滚动
+TEMP_USER_IDLE = int(os.environ.get("VTR_TEMP_USER_IDLE", str(30 * 24 * 3600)))   # 30 天不见即注销
+
+
+def hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def issue_user_token(c: sqlite3.Connection, uid: str, expires_at: float | None) -> str:
+    token = "vtr-" + secrets.token_urlsafe(24)
+    c.execute("INSERT OR REPLACE INTO credentials(user_id,kind,secret,created_at,expires_at) "
+              "VALUES(?,'token',?,?,?)", (uid, hash_token(token), now(), expires_at))
+    return token
+
+
+def claim_device_user(c: sqlite3.Connection, fp: str, callsign: str):
+    """同一指纹只对应一个用户；不存在就新建临时用户并签发 30 天滚动 token。"""
+    dev = c.execute("SELECT * FROM user_devices WHERE fp_hash=?", (fp,)).fetchone()
+    if dev:
+        user = c.execute("SELECT * FROM users WHERE id=? AND status='active'", (dev["user_id"],)).fetchone()
+        if user:
+            c.execute("UPDATE user_devices SET last_seen=? WHERE fp_hash=?", (now(), fp))
+            if user["kind"] == "permanent":
+                return user, None, None
+            token = issue_user_token(c, user["id"], now() + TEMP_TOKEN_TTL)
+            return user, token, now() + TEMP_TOKEN_TTL
+        c.execute("DELETE FROM user_devices WHERE fp_hash=?", (fp,))
+    uid = new_id()
+    c.execute("INSERT INTO users(id,name,status,created_at,is_admin,kind) "
+              "VALUES(?,?,'active',?,0,'temp')", (uid, norm_callsign(callsign), now()))
+    c.execute("INSERT INTO user_devices(user_id,fp_hash,first_seen,last_seen) VALUES(?,?,?,?)",
+              (uid, fp, now(), now()))
+    token = issue_user_token(c, uid, now() + TEMP_TOKEN_TTL)
+    return c.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone(), token, now() + TEMP_TOKEN_TTL
+
+
 def norm_callsign(raw: str | None) -> str:
     s = (raw or "").strip()
     s = "".join(ch for ch in s if ch.isprintable() and ch not in "\r\n\t")
@@ -396,9 +452,14 @@ def device_fingerprint(raw_mac: str | None, raw_hwid: str | None,
     """
     mac = norm_mac(raw_mac)
     hwid = norm_hwid(raw_hwid)
-    if not mac or not hwid:
-        return None
-    return hashlib.sha256(f"vtr-device:{mac}|{hwid}".encode()).hexdigest()[:40]
+    if mac and hwid:
+        return hashlib.sha256(f"vtr-device:{mac}|{hwid}".encode()).hexdigest()[:40]
+    # 缺一项时退化为弱指纹：仍能建立临时身份，但 deviceBound=false 表示封禁强度较低
+    if mac:
+        return hashlib.sha256(f"vtr-device-mac:{mac}".encode()).hexdigest()[:40]
+    if hwid:
+        return hashlib.sha256(f"vtr-device-hwid:{hwid}".encode()).hexdigest()[:40]
+    return None
 
 
 def mute_subject(s: sqlite3.Row) -> str:
@@ -458,6 +519,10 @@ def set_user_admin(c: sqlite3.Connection, uid: str, enabled: bool) -> None:
     """Keep legacy flag writes and authoritative admin role membership in sync."""
     if not enabled and root_user_id(c) == uid:
         raise HTTPException(409, "固定管理员不能被取消管理员身份")
+    if enabled:
+        row = c.execute("SELECT kind FROM users WHERE id=?", (uid,)).fetchone()
+        if row and row["kind"] == "temp":
+            raise HTTPException(400, "临时用户不能成为管理员，请先转正")
     c.execute("UPDATE users SET is_admin=? WHERE id=?", (int(enabled), uid))
     if not enabled:
         c.execute("DELETE FROM role_members WHERE user_id=? AND role_id IN "
@@ -480,13 +545,14 @@ def channel_role_ids(c: sqlite3.Connection, cid: str) -> list[str]:
 
 
 def can_enter_channel(c: sqlite3.Connection, s: sqlite3.Row, ch: sqlite3.Row) -> bool:
-    # 匿名只能待普通频道、靠绑定收听广播；广播的进入权等于播放列表操作权，不给匿名开口子。
-    if ch["kind"] == "broadcast" and s["user_id"] is None:
-        return False
     if is_admin_user(c, s["user_id"]):
-        return True
+        return True          # 管理员直通，含广播
+    roles = user_roles(c, s["user_id"]) if s["user_id"] else set()
     allowed = set(channel_role_ids(c, ch["id"]))
-    return not allowed or bool(user_roles(c, s["user_id"]) & allowed)
+    if ch["kind"] == "broadcast":
+        # 广播必须配准入角色，且进入者自己也得有身份：进广播 = 能操作它的播放列表。
+        return bool(roles) and bool(roles & allowed)
+    return not allowed or bool(roles & allowed)
 
 
 def can_transmit(c: sqlite3.Connection, s: sqlite3.Row, ch: sqlite3.Row) -> bool:
@@ -562,7 +628,8 @@ def get_session(c: sqlite3.Connection, sid: str) -> sqlite3.Row:
         rows = c.execute("SELECT * FROM sessions WHERE auth_mode IS ?", (mode,)).fetchall()
         invalidate_sessions(c, rows)
         raise HTTPException(401, "认证方式已关闭")
-    if s["user_id"]:
+    if s["user_id"] and mode != "anon":
+        # 匿名会话的凭据就是会话本身；其余模式必须与当前凭据一致（改密/撤销即失效）
         user = c.execute("SELECT * FROM users WHERE id=? AND status='active'", (s["user_id"],)).fetchone()
         cred = c.execute("SELECT secret FROM credentials WHERE user_id=? AND kind=?",
                          (s["user_id"], "token" if mode == "token" else "password")).fetchone()
@@ -948,11 +1015,20 @@ def join(body: JoinIn, request: Request):
         info = server_info_data(c)
         if not info["authModes"][body.mode]:
             raise HTTPException(403, f"本服务器未开放 {body.mode} 登录")
+        client_ip = request.client.host if request.client else None
+        device_fp = device_fingerprint(body.device, body.hwid, client_ip)
+        issued_token, token_expires = None, None
         if body.mode == "anon":
             anon_on = c.execute("SELECT v FROM settings WHERE k='allow_anon'").fetchone()
             if anon_on and anon_on["v"] == "0":
                 raise HTTPException(403, "本服务器未开放匿名接入")
+            if not device_fp:
+                raise HTTPException(400, "缺少设备指纹，无法建立临时身份")
             callsign = norm_callsign(body.callsign)
+            temp, issued_token, token_expires = claim_device_user(c, device_fp, callsign)
+            if temp["kind"] == "permanent":
+                raise HTTPException(403, "该设备已绑定正式账号，请用账号或 Token 登录")
+            user_id, name = temp["id"], temp["name"]
         elif body.mode == "token":
             if not body.token:
                 raise HTTPException(400, "缺少 Token")
@@ -964,10 +1040,17 @@ def join(body: JoinIn, request: Request):
                     break
             if not hit:
                 raise HTTPException(403, "Token 无效")
+            if hit["expires_at"] is not None and hit["expires_at"] <= now():
+                raise HTTPException(403, "Token 已过期，请用设备指纹重新接入")
             user = c.execute("SELECT * FROM users WHERE id=? AND status='active'",
                              (hit["user_id"],)).fetchone()
             if not user:
                 raise HTTPException(403, "用户已禁用")
+            if user["kind"] == "temp":
+                c.execute("UPDATE credentials SET expires_at=? WHERE user_id=? AND kind='token'",
+                          (now() + TEMP_TOKEN_TTL, user["id"]))
+            if device_fp:
+                c.execute("UPDATE user_devices SET last_seen=? WHERE fp_hash=?", (now(), device_fp))
             user_id, name = user["id"], user["name"]
             callsign = norm_callsign(body.callsign or name)
         else:
@@ -981,9 +1064,6 @@ def join(body: JoinIn, request: Request):
                 raise HTTPException(403, "用户名或密码错误")
             user_id, name = user["id"], user["name"]
             callsign = norm_callsign(body.callsign or name)
-
-        client_ip = request.client.host if request.client else None
-        device_fp = device_fingerprint(body.device, body.hwid, client_ip)
 
         # 封禁：认证用户按 user_id；匿名按 MAC+硬件序列号组合指纹（D24）
         if user_id:
@@ -1002,20 +1082,25 @@ def join(body: JoinIn, request: Request):
         c.execute("INSERT INTO sessions(sid,user_id,callsign,identity,created,last_seen,device_fp) "
                   "VALUES(?,?,?,?,?,?,?)", (sid, user_id, callsign, identity, now(), now(), device_fp))
         credential = None
-        if user_id:
-            credential = c.execute("SELECT secret FROM credentials WHERE user_id=? AND kind=?",
-                                   (user_id, "token" if body.mode == "token" else "password")).fetchone()["secret"]
+        if user_id and body.mode in ("token", "account"):
+            rowc = c.execute("SELECT secret FROM credentials WHERE user_id=? AND kind=?",
+                             (user_id, "token" if body.mode == "token" else "password")).fetchone()
+            credential = rowc["secret"] if rowc else None
         c.execute("UPDATE sessions SET auth_mode=?, credential_secret=? WHERE sid=?", (body.mode, credential, sid))
         chans = visible_channels(c, user_id)
         row = c.execute("SELECT * FROM sessions WHERE sid=?", (sid,)).fetchone()
         result = {"sid": sid, "identity": identity, "callsign": callsign,
                 "user": None if not user_id else {"id": user_id, "name": name,
                                                   "isAdmin": is_admin_user(c, user_id),
+                                                  "kind": c.execute("SELECT kind FROM users WHERE id=?", (user_id,)).fetchone()["kind"],
                                                   "roles": roles_for(c, user_id)},
+                "token": issued_token,
+                "tokenExpiresAt": token_expires,
                 "authModes": info["authModes"], "serverName": info["name"],
-                "deviceBound": bool(device_fp),
+                "deviceBound": bool(norm_mac(body.device) and norm_hwid(body.hwid)),
                 "banScope": "user" if user_id else "device" if device_fp else "session",
-                "deviceBindingWarning": None if user_id or device_fp else "设备指纹不完整，封禁仅限当前会话，无法阻止重新登录",
+                "deviceBindingWarning": None if bool(norm_mac(body.device) and norm_hwid(body.hwid))
+                else "设备指纹不完整，封禁强度有限",
                 "muted": is_muted(c, row),
                 "channels": chans,
                 "server": {"ws": LIVEKIT_WS,
@@ -1027,6 +1112,101 @@ def join(body: JoinIn, request: Request):
                                 samesite="strict", max_age=SESSION_TTL)
             return response
         return result
+
+
+class DeviceClaimIn(BaseModel):
+    callsign: str | None = None
+    device: str | None = None
+    hwid: str | None = None
+
+
+class PromoteIn(BaseModel):
+    token: str
+    username: str
+    password: str
+
+
+@app.post("/api/device/claim")
+def device_claim(body: DeviceClaimIn, request: Request):
+    """设备指纹换取临时身份；同一指纹重复调用只续期，不新建用户。"""
+    with tx() as c:
+        fp = device_fingerprint(body.device, body.hwid, request.client.host if request.client else None)
+        if not fp:
+            raise HTTPException(400, "缺少设备指纹")
+        ban = c.execute("SELECT * FROM bans WHERE subject=? AND until>?", ("dev:" + fp, now())).fetchone()
+        if ban:
+            raise HTTPException(403, f"你已被移出本次行动，{int((ban['until']-now())/3600+1)} 小时后可再次加入")
+        user, token, expires = claim_device_user(c, fp, body.callsign or "")
+        if token is None:
+            raise HTTPException(409, "该设备已绑定正式账号，请用账号或 Token 登录")
+        return {"userId": user["id"], "name": user["name"], "kind": "temp",
+                "token": token, "tokenExpiresAt": expires}
+
+
+@app.post("/api/account/promote")
+def promote_account(body: PromoteIn, request: Request):
+    """临时用户转正：保留 user_id 与全部角色，token 变永久。"""
+    with tx() as c:
+        hit = c.execute("SELECT * FROM credentials WHERE kind='token' AND secret=?",
+                        (hash_token(body.token),)).fetchone()
+        if not hit:
+            raise HTTPException(403, "Token 无效")
+        if hit["expires_at"] is not None and hit["expires_at"] <= now():
+            raise HTTPException(403, "Token 已过期，请用设备指纹重新接入")
+        user = c.execute("SELECT * FROM users WHERE id=? AND status='active'", (hit["user_id"],)).fetchone()
+        if not user:
+            raise HTTPException(403, "用户不存在或已禁用")
+        if user["kind"] == "permanent":
+            raise HTTPException(409, "该用户已是正式账号")
+        username = (body.username or "").strip()[:CALLSIGN_MAX]
+        if not username or len(body.password or "") < 6:
+            raise HTTPException(400, "用户名不能为空，密码至少 6 位")
+        c.execute("UPDATE users SET kind='permanent', name=? WHERE id=?", (username, user["id"]))
+        c.execute("INSERT OR REPLACE INTO credentials(user_id,kind,secret,created_at,expires_at) "
+                  "VALUES(?,'password',?,?,NULL)", (user["id"], hash_password(body.password), now()))
+        c.execute("UPDATE credentials SET expires_at=NULL WHERE user_id=? AND kind='token'", (user["id"],))
+        return {"userId": user["id"], "name": username, "kind": "permanent"}
+
+
+@app.get("/api/presence")
+def presence(sid: str):
+    """软件层在线名单：身份、角色、所在频道、状态。LiveKit 不参与。"""
+    with tx() as c:
+        get_session(c, sid)
+        cutoff = now() - SESSION_TTL
+        out: dict[str, dict] = {}
+        for u in c.execute("SELECT id,name,kind,status FROM users").fetchall():
+            out[u["id"]] = {"userId": u["id"], "name": u["name"], "kind": u["kind"],
+                            "online": False, "sessions": 0, "channels": [], "txChannelId": None,
+                            "identities": [], "state": "offline", "roles": roles_for(c, u["id"])}
+        rows = c.execute("SELECT * FROM sessions WHERE last_seen > ? ORDER BY last_seen DESC",
+                         (cutoff,)).fetchall()
+        for s in rows:
+            uid = s["user_id"]
+            if uid not in out:
+                continue
+            entry = out[uid]
+            if not entry["online"]:
+                entry["online"] = True
+                entry["name"] = s["callsign"] or entry["name"]
+            entry["sessions"] += 1
+            if s["identity"] not in entry["identities"]:
+                entry["identities"].append(s["identity"])
+            chans = [r["channel_id"] for r in c.execute(
+                "SELECT channel_id FROM session_channels WHERE sid=? ORDER BY joined_at", (s["sid"],))]
+            entry["channels"] = sorted(set(entry["channels"]) | set(chans))
+            if s["tx_channel_id"]:
+                entry["txChannelId"] = s["tx_channel_id"]
+            if is_muted(c, s):
+                entry["state"] = "muted"
+            elif entry["state"] in ("offline", "idle", "listening"):
+                entry["state"] = "transmitting" if s["tx_channel_id"] else ("listening" if chans else "idle")
+        for entry in out.values():
+            if entry["txChannelId"] and entry["state"] == "transmitting":
+                kind = c.execute("SELECT kind FROM channels WHERE id=?", (entry["txChannelId"],)).fetchone()
+                if kind and kind["kind"] == "broadcast":
+                    entry["state"] = "broadcasting"
+        return {"users": list(out.values())}
 
 
 @app.post("/api/session/leave")
@@ -1478,8 +1658,19 @@ def checked_ids(c, table: str, ids) -> list[str]:
     return ids
 
 
+def admin_role_id(c) -> str | None:
+    row = c.execute("SELECT id FROM roles WHERE is_admin=1 ORDER BY created_at LIMIT 1").fetchone()
+    return row["id"] if row else None
+
+
 def set_channel_roles(c, cid: str, ids) -> None:
     ids = checked_ids(c, "roles", ids)
+    # 广播频道的进入权等于播放列表操作权：必须至少有一个准入角色，缺省挂管理角色。
+    if c.execute("SELECT 1 FROM channels WHERE id=? AND kind='broadcast'", (cid,)).fetchone() and not ids:
+        fallback = admin_role_id(c)
+        if not fallback:
+            raise HTTPException(400, "广播频道必须指定准入角色，且当前没有管理角色可用")
+        ids = [fallback]
     c.execute("DELETE FROM channel_roles WHERE channel_id=?", (cid,))
     c.executemany("INSERT INTO channel_roles VALUES(?,?)", [(cid, rid) for rid in ids])
 
@@ -1601,8 +1792,13 @@ def add_role_members(rid: str, body: RoleMembersIn, request: Request):
     require_admin(request)
     with tx() as c:
         c.execute("BEGIN IMMEDIATE")
-        role_data(c, rid)
+        role = role_data(c, rid)
         users = checked_ids(c, "users", body.user_ids)
+        if role["is_admin"]:
+            for uid in users:
+                kind = c.execute("SELECT kind FROM users WHERE id=?", (uid,)).fetchone()
+                if kind and kind["kind"] == "temp":
+                    raise HTTPException(400, "临时用户不能被授予管理角色，请先转正")
         c.executemany("INSERT OR IGNORE INTO role_members VALUES(?,?)", [(rid, uid) for uid in users])
         return role_data(c, rid)
 
@@ -1756,6 +1952,12 @@ def admin_patch_channel(cid: str, body: dict, request: Request):
             sets = ", ".join(f"{k}=?" for k in fields) + ", updated_at=?"
             vals = [json.dumps(v) if isinstance(v, (list, dict)) else v for v in fields.values()]
             c.execute(f"UPDATE channels SET {sets} WHERE id=?", (*vals, now(), cid))
+        if kind == "broadcast" and not channel_role_ids(c, cid):
+            # 广播不允许“无角色=所有人”：改成广播却没配角色时挂到管理角色
+            fallback = admin_role_id(c)
+            if not fallback:
+                raise HTTPException(400, "广播频道必须指定准入角色，且当前没有管理角色可用")
+            c.execute("INSERT OR IGNORE INTO channel_roles VALUES(?,?)", (cid, fallback))
         prune_channel_members(c)
         removed = {}
         try:
@@ -1814,10 +2016,10 @@ def admin_create_user(body: UserCreateIn, request: Request):
                   (uid, name[:32], now()))
         set_user_admin(c, uid, body.is_admin)
         if body.password:
-            c.execute("INSERT INTO credentials(user_id,kind,secret,created_at) VALUES(?, 'password', ?, ?)",
+            c.execute("INSERT INTO credentials(user_id,kind,secret,created_at,expires_at) VALUES(?, 'password', ?, ?, NULL)",
                       (uid, hash_password(body.password), now()))
         if body.token:
-            c.execute("INSERT INTO credentials(user_id,kind,secret,created_at) VALUES(?, 'token', ?, ?)",
+            c.execute("INSERT INTO credentials(user_id,kind,secret,created_at,expires_at) VALUES(?, 'token', ?, ?, NULL)",
                       (uid, hashlib.sha256(body.token.encode()).hexdigest(), now()))
         return {"id": uid}
 
@@ -1850,7 +2052,15 @@ def admin_login(body: dict, request: Request):
 def admin_state(request: Request):
     require_admin(request)
     with tx() as c:
-        users = [dict(r) for r in c.execute("SELECT id,name,status FROM users").fetchall()]
+        users = []
+        for r in c.execute("SELECT id,name,status,kind,is_admin FROM users").fetchall():
+            d = dict(r)
+            d["devices"] = [x["fp_hash"] for x in c.execute(
+                "SELECT fp_hash FROM user_devices WHERE user_id=?", (r["id"],)).fetchall()]
+            d["lastSeen"] = c.execute("SELECT MAX(last_seen) FROM sessions WHERE user_id=?",
+                                      (r["id"],)).fetchone()[0]
+            d["roles"] = roles_for(c, r["id"])
+            users.append(d)
         chans = [dict(r, roleIds=channel_role_ids(c, r["id"]))
                  for r in c.execute("SELECT * FROM channels").fetchall()]
         online = []
@@ -1866,7 +2076,10 @@ def admin_state(request: Request):
         bans = [dict(r) for r in c.execute("SELECT * FROM bans").fetchall()]
         mutes = [dict(r) for r in c.execute(
             "SELECT subject,at,by FROM person_mutes ORDER BY at DESC").fetchall()]
-    return {"users": users, "channels": chans, "online": online, "bans": bans, "mutes": mutes}
+        roles = [dict(id=r["id"], name=r["name"], is_admin=r["is_admin"]) 
+                 for r in c.execute("SELECT id,name,is_admin FROM roles ORDER BY name").fetchall()]
+    return {"users": users, "channels": chans, "online": online, "bans": bans, "mutes": mutes,
+            "roles": roles}
 
 
 @app.get("/admin", response_class=HTMLResponse)
@@ -1898,7 +2111,10 @@ input,select{background:#1a1a1a;border:1px solid #3a3a3a;color:#eee;border-radiu
   </div>
   <div class="row muted">通话频道可绑定多个广播频道；广播频道不绑定任何东西。</div>
   <h2>频道</h2><div id="channels"></div>
-  <h2>用户</h2><div id="users"></div>
+  <h2>用户</h2>
+  <div class="row muted">按呼号或指纹前缀搜索，用来找回换了机器的临时用户。</div>
+  <div class="row"><input id="uq" placeholder="呼号 / 指纹前缀" oninput="renderUsers()" style="width:280px"></div>
+  <div id="users"></div>
   <h2>在线</h2><div id="online"></div>
 </div>
 <script>
@@ -1917,6 +2133,21 @@ async function bind(voiceId){
  const sel=[...document.querySelectorAll('.bind-'+voiceId+':checked')].map(x=>x.value);
  const r=await fetch('/api/admin/channels/'+voiceId,{method:'PATCH',headers:H(),body:JSON.stringify({bindings:sel})});
  if(!r.ok) alert(await r.text()); load()}
+let snapUsers=[], snapRoles=[];
+function renderUsers(){
+ const q=(document.getElementById('uq').value||'').trim().toLowerCase();
+ const roleName=Object.fromEntries(snapRoles.map(r=>[r.id,r.name]));
+ let h='<table><tr><th>呼号</th><th>类型</th><th>角色</th><th>设备指纹</th><th>最后心跳</th></tr>';
+ for(const x of snapUsers){
+  const fps=x.devices||[];
+  if(q && !String(x.name||'').toLowerCase().includes(q) && !fps.some(f=>f.startsWith(q))) continue;
+  const roles=(x.roles||[]).map(id=>roleName[id]||id).join(' / ')||'—';
+  const fp=fps.length?fps.map(f=>`<span title="${f}" style="font-family:ui-monospace,monospace">${f.slice(0,12)}…</span>`).join('<br>'):'—';
+  const seen=x.lastSeen?new Date(x.lastSeen*1000).toLocaleString():'—';
+  h+=`<tr><td>${x.name}</td><td>${x.kind==='temp'?'临时':'正式'}</td><td>${roles}</td><td>${fp}</td><td>${seen}</td></tr>`;
+ }
+ document.getElementById('users').innerHTML=h+'</table>';
+}
 async function load(){const r=await fetch('/api/admin/state',{headers:H()});
  if(!r.ok){document.getElementById('login').style.display='block';return}
  document.getElementById('login').style.display='none';document.getElementById('panel').style.display='block';
@@ -1930,8 +2161,7 @@ async function load(){const r=await fetch('/api/admin/state',{headers:H()});
        <td><button class="danger" onclick="delChannel('${c.id}','${c.name}')">删除</button></td></tr>`}
  h+='</table>'; document.getElementById('channels').innerHTML=h;
  let u='<table><tr><th>名称</th><th>状态</th></tr>';
- for(const x of s.users) u+=`<tr><td>${x.name}</td><td>${x.status}</td></tr>`;
- document.getElementById('users').innerHTML=u+'</table>';
+ snapUsers=s.users; snapRoles=s.roles||[]; renderUsers();
  let o='<table><tr><th>呼号</th><th>身份</th><th>发射频道</th><th>收听</th></tr>';
  const cname=Object.fromEntries(s.channels.map(c=>[c.id,c.name]));
  for(const x of s.online){
@@ -1940,6 +2170,25 @@ async function load(){const r=await fetch('/api/admin/state',{headers:H()});
  document.getElementById('online').innerHTML=o+'</table>'}
 load();
 </script></body></html>"""
+
+
+def reap_temp_users(c: sqlite3.Connection) -> int:
+    """临时用户 30 天没有心跳就注销：连同 token、设备绑定、角色关系一起清掉。"""
+    cutoff = now() - TEMP_USER_IDLE
+    removed = 0
+    for u in c.execute("SELECT id FROM users WHERE kind='temp'").fetchall():
+        last = c.execute("SELECT MAX(last_seen) FROM sessions WHERE user_id=?", (u["id"],)).fetchone()[0]
+        dev = c.execute("SELECT MAX(last_seen) FROM user_devices WHERE user_id=?", (u["id"],)).fetchone()[0]
+        seen = max([x for x in (last, dev) if x is not None], default=None)
+        if seen is not None and seen > cutoff:
+            continue
+        c.execute("DELETE FROM credentials WHERE user_id=?", (u["id"],))
+        c.execute("DELETE FROM user_devices WHERE user_id=?", (u["id"],))
+        c.execute("DELETE FROM role_members WHERE user_id=?", (u["id"],))
+        c.execute("DELETE FROM sessions WHERE user_id=?", (u["id"],))
+        c.execute("DELETE FROM users WHERE id=?", (u["id"],))
+        removed += 1
+    return removed
 
 
 def reap_once() -> int:
@@ -1970,6 +2219,7 @@ def reap_once() -> int:
                 lk_remove(cid, ident)
             except Exception:
                 pass
+        removed += reap_temp_users(c)
     return removed
 
 
@@ -2051,10 +2301,12 @@ def main():
                     parser.exit(1, "A non-empty password is required.\n")
             c.execute("INSERT INTO users(id,name,created_at) VALUES(?,?,?)", (uid, args.username, now()))
             if not args.token:
-                c.execute("INSERT INTO credentials VALUES(?,?,?,?)", (uid, "password", hash_password(password), now()))
+                c.execute("INSERT INTO credentials(user_id,kind,secret,created_at,expires_at) "
+                          "VALUES(?,?,?,?,NULL)", (uid, "password", hash_password(password), now()))
         if args.token:
             token = secrets.token_urlsafe(32)
-            c.execute("INSERT OR REPLACE INTO credentials VALUES(?,?,?,?)", (uid, "token", hashlib.sha256(token.encode()).hexdigest(), now()))
+            c.execute("INSERT OR REPLACE INTO credentials(user_id,kind,secret,created_at,expires_at) "
+                      "VALUES(?,?,?,?,NULL)", (uid, "token", hash_token(token), now()))
             print("Token: " + token)
         rid = new_id()
         c.execute("INSERT INTO roles(id,name,is_admin,created_at) VALUES(?,?,1,?)", (rid, role_name, now()))

@@ -48,6 +48,8 @@ public sealed class SessionController : IAsyncDisposable
             login = new(address.Trim().TrimEnd('/'), mode, callsign, token, username, password);
             client.BaseUrl = login.Address;
             state.Session = await JoinAsync(lifetime.Token);
+            if (state.Session.DeviceToken is string deviceToken && login.Mode != "令牌")
+                Config.CredentialStore.Save(login.Address, 1, deviceToken, true);
             await RefreshAsync(true, lifetime.Token);
             await ReconcileRecipeAsync(true, lifetime.Token);
             state.Connected = true; state.Status = "已连接";
@@ -69,8 +71,20 @@ public sealed class SessionController : IAsyncDisposable
     {
         "令牌" => client.JoinTokenAsync(login.Token, login.Callsign, ct),
         "账号" => client.JoinAccountAsync(login.Username, login.Password, login.Callsign, ct),
-        _ => client.JoinAnonAsync(login.Callsign, ct)
+        _ => JoinAnonAsync(ct)
     };
+
+    // 匿名模式优先用上次领到的临时 token（30 天滚动）；失效再按指纹重新领。
+    async Task<JoinResult> JoinAnonAsync(CancellationToken ct)
+    {
+        var saved = Config.CredentialStore.Load(login!.Address, 1);
+        if (!string.IsNullOrWhiteSpace(saved))
+        {
+            try { return await client.JoinTokenAsync(saved, login.Callsign, ct); }
+            catch (ControlClient.ApiException) { /* 过期 / 已转正 / 被撤销 → 回落到指纹 */ }
+        }
+        return await client.JoinAnonAsync(login.Callsign, ct);
+    }
 
     async Task RefreshAsync(bool members, CancellationToken ct)
     {

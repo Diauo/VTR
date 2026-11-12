@@ -78,12 +78,12 @@ foreach (var mode in new[] { "匿名", "令牌", "账号" })
     await controller.ChangeChannelAsync("join", "receive");
 
     // Exactly 500 ms channel / 1000 ms member cadence, with no overlapping requests.
-    int membersBefore = server.Requests.Count(r => r == "/api/session/members");
+    int membersBefore = server.Requests.Count(r => r == "/api/presence");
     Check(pending.Duration.TotalMilliseconds == 500, "Channel timer interval");
     pending.Complete(); pending = await clock.NextAsync();
-    Check(server.Requests.Count(r => r == "/api/session/members") == membersBefore, "Members polled faster than 1000 ms");
+    Check(server.Requests.Count(r => r == "/api/presence") == membersBefore, "Members polled faster than 1000 ms");
     pending.Complete(); pending = await clock.NextAsync();
-    Check(server.Requests.Count(r => r == "/api/session/members") == membersBefore + 1, "Members not polled at 1000 ms");
+    Check(server.Requests.Count(r => r == "/api/presence") == membersBefore + 1, "Members not polled at 1000 ms");
 
     int appliedBefore = recipes;
     for (int i = 0; i < 58; i++) { pending.Complete(); pending = await clock.NextAsync(); }
@@ -223,6 +223,10 @@ sealed class Server : HttpMessageHandler
         if (path == "/api/session/recipe") return Reply(RecipePayload());
         if (path == "/api/session/channels") return Reply(new { txChannelId = tx, channels = listening.Select(id => new { id, name = id, kind = "voice", role = "listen", muted = false, talkAllowed = true }) });
         if (path == "/api/session/members") return Reply(new { rooms = new Dictionary<string, object> { ["voice"] = new { name = "语音频道", members = new[] { new { identity = "remote", name = "真实成员", muted = false, online = true, roleIds = new[] { "r" } } } } } });
+        if (path == "/api/presence") return Reply(new { users = new object[] {
+            new { userId = "remote-user", name = "真实成员", kind = "temp", online = true, sessions = 1,
+                  channels = new[] { "voice" }, txChannelId = (string?)null, identities = new[] { "remote" },
+                  state = "listening", roles = new[] { new { id = "r", name = "成员", is_admin = false } } } } });
         if (path == "/api/session/leave") { listening.Clear(); tx = null; return Reply(new { ok = true }); }
         if (path is "/api/session/select-channel" or "/api/session/join-channel" or "/api/session/leave-channel")
         {

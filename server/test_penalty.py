@@ -38,10 +38,13 @@ class PenaltyTests(unittest.TestCase):
             for uid in ('admin', 'user'):
                 c.execute('INSERT INTO users(id,name,created_at,is_admin) VALUES(?,?,?,?)',
                           (uid, uid, api.now(), int(uid == 'admin')))
-                c.execute('INSERT INTO credentials VALUES(?,?,?,?)',
+                c.execute('INSERT INTO credentials(user_id,kind,secret,created_at,expires_at) VALUES(?,?,?,?,NULL)',
                           (uid, 'password', api.hash_password('password'), api.now()))
             rid = c.execute("SELECT id FROM roles WHERE is_admin=1").fetchone()['id']
             c.execute("INSERT INTO role_members VALUES(?, 'admin')", (rid,))
+            self.member_role = api.new_id()
+            c.execute("INSERT INTO roles(id,name,is_admin,created_at) VALUES(?,?,0,?)",
+                      (self.member_role, 'member', api.now()))
             self.cid = c.execute("SELECT id FROM channels WHERE kind='voice'").fetchone()['id']
             c.execute('INSERT INTO channels SELECT ?,name,description,tags,kind,access,priority,soft_limit,max_transmitters,bindings,created_at,updated_at FROM channels WHERE id=?', ('second', self.cid))
         self.admin = self.login('admin')
@@ -87,7 +90,7 @@ class PenaltyTests(unittest.TestCase):
             body = api.JoinIn(mode='anon', callsign='anon', device='02:12:34:56:78:90', hwid=hwid)
             s = api.join(body, self.request)
             self.assertEqual(s['deviceBound'], bool(hwid))
-            self.assertEqual(s['banScope'], 'device' if hwid else 'session')
+            self.assertEqual(s['banScope'], 'user')
             if not hwid:
                 self.assertTrue(s['deviceBindingWarning'])
             other = api.join(body, self.request)
@@ -98,8 +101,11 @@ class PenaltyTests(unittest.TestCase):
                 with self.assertRaises(HTTPException):
                     api.join(body, self.request)
             else:
-                self.select(other)
-                self.assertFalse(api.join(body, self.request)['deviceBound'])
+                # 只有 MAC 的弱指纹仍归到同一个临时用户，踢出同样作用到它
+                with self.assertRaises(HTTPException):
+                    self.select(other)
+                with self.assertRaises(HTTPException):
+                    api.join(body, self.request)
 
     def test_disabled_user_invalidates_all_permanently(self):
         with api.tx() as c:

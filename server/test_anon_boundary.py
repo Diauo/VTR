@@ -259,7 +259,7 @@ try:
                   {"sid": anon_sid, "target": jb["identity"], "reason": "测试", "hours": 2},
                   headers=ah)
     check("踢出匿名用户", st == 200 and kk.get("ok"), (st, kk))
-    check("匿名封禁主体是设备指纹", str(kk.get("subject", "")).startswith("dev:"), kk.get("subject"))
+    check("匿名封禁主体是临时用户", kk.get("subject") == jb["user"]["id"], kk.get("subject"))
 
     st, _ = join_anon("换个号", mac_b, hw_b)
     check("同 MAC + 同序列号：拒绝", st == 403, st)
@@ -278,7 +278,7 @@ try:
                   {"sid": j1["sid"], "target": jc["identity"], "channel_id": vpub2, "muted": True},
                   headers=ah)
     check("禁言匿名用户", st == 200 and mt.get("muted") is True, (st, mt))
-    check("匿名禁言主体是设备指纹", str(mt.get("subject", "")).startswith("dev:"), mt.get("subject"))
+    check("匿名禁言主体是临时用户", mt.get("subject") == jc["user"]["id"], mt.get("subject"))
     call("/api/session/leave", {"sid": jc["sid"]})
     st, jc2 = join_anon("重连", mac_c, f"MB-{RUN}-D")
     call("/api/session/join-channel", {"sid": jc2["sid"], "channel_id": vpub2})

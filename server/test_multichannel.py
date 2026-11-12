@@ -95,7 +95,7 @@ made = []
 def new_channel(name, kind, access="restricted", bindings=None):
     st, r = call("/api/admin/channels",
                  {"name": name, "kind": kind, "access": access, "bindings": bindings or [],
-                  "role_ids": [rid] if access == "restricted" else []},
+                  "role_ids": [rid] if (access == "restricted" or kind == "broadcast") else []},
                  headers=ah)
     if st == 200:
         made.append(r["id"])
@@ -193,7 +193,7 @@ try:
     check("重复退出幂等且不存在频道 404",
           st == 200 and r6.get("left") is False and st404 == 404, (st, r6.get("left"), st404))
 
-    st, ja = call("/api/session/join", {"mode": "anon", "callsign": "路人甲"})
+    st, ja = call("/api/session/join", {"mode": "anon", "callsign": "路人甲", "device": f"02:00:00:00:{RUN[:2]}:01", "hwid": f"TEST-MC-{RUN}-01"})
     st, _ = call("/api/session/join-channel", {"sid": ja["sid"], "channel_id": v1})
     check("匿名不能加入受限频道", st == 403, st)
     st, _ = call("/api/session/join-channel", {"sid": "bad-sid", "channel_id": v1})
@@ -261,7 +261,7 @@ try:
     call("/api/session/select-channel", {"sid": sid, "channel_id": v1, "replace": True})
 
     # leave 接受 {"sid":...} 并清掉成员关系
-    st, jl = call("/api/session/join", {"mode": "anon", "callsign": "临时会话"})
+    st, jl = call("/api/session/join", {"mode": "anon", "callsign": "临时会话", "device": f"02:00:00:00:{RUN[:2]}:02", "hwid": f"TEST-MC-{RUN}-02"})
     lsid = jl["sid"]
     pub_voice = next(c["id"] for c in jl["channels"]
                      if c["kind"] == "voice" and c.get("canEnter", True))
@@ -271,7 +271,7 @@ try:
     check("leave 清空成员关系", st == 200 and lv.get("ok") and rows == 0, (st, rows))
 
     # 踢出：成员关系必须全部清掉
-    st, jk = call("/api/session/join", {"mode": "anon", "callsign": "待踢"})
+    st, jk = call("/api/session/join", {"mode": "anon", "callsign": "待踢", "device": f"02:00:00:00:{RUN[:2]}:03", "hwid": f"TEST-MC-{RUN}-03"})
     ksid, kident = jk["sid"], jk["identity"]
     kpub = next(c["id"] for c in jk["channels"]
                 if c["kind"] == "voice" and c.get("canEnter", True))

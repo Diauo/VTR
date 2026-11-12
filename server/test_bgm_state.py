@@ -24,6 +24,8 @@ class BgmStateTests(unittest.TestCase):
         self.addCleanup(self.audio_patch.stop)
         with api.tx() as c:
             self.bid = c.execute("SELECT id FROM channels WHERE kind='broadcast'").fetchone()['id']
+            c.execute("INSERT OR IGNORE INTO channel_roles VALUES(?,?)", (self.bid, self.member_role))
+            c.execute("INSERT OR IGNORE INTO role_members VALUES(?, 'user')", (self.member_role,))
             c.execute("INSERT INTO audio VALUES('track',?,'tone.wav','tone',16044,?)", (self.bid, api.now()))
         with wave.open(os.path.join(self.tmp.name, 'tone'), 'wb') as audio:
             audio.setnchannels(1)
