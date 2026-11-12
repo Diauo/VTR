@@ -188,13 +188,18 @@ internal sealed partial class MainForm : Form
         ptt.SetSource(PttSource.KEYBOARD, keyboardHeld);
         ptt.SetSource(PttSource.MOUSE, buttonHeld || sideMouseHeld);
         ptt.SetSafetyBlock("session", app.Connected && !app.Reconnecting ? null : app.Reconnecting ? "控制连接断开，重连中" : "离线");
-        // 借用期间新旧发射房间正在交接，短暂没有可发布房间是预期内的，不算安全事件。
-        ptt.SetSafetyBlock("media", voice.PublisherReady || tempBorrowing ? null : "无可用发射房间");
         var talk = currentRecipe?.Talk;
+        // 没有发射目标时本来就不该发射，此时缺发射房间不是安全事件；只有「想发而发不了」才拦。
+        bool wantsTalk = app.Connected && talk != null;
+        // 借用期间新旧发射房间正在交接，短暂没有可发布房间是预期内的，不算安全事件。
+        ptt.SetSafetyBlock("media", !wantsTalk || voice.PublisherReady || tempBorrowing ? null : "无可用发射房间");
         bool denied = talk != null && (!talk.TalkAllowed || app.Channels.FirstOrDefault(c => c.Id == talk.ChannelId)?.CanTransmit != true);
         ptt.SetSafetyBlock("permission", app.SelfMuted ? "服务器已禁言" : denied ? "无发射权限" : null);
-        if (!audio.Capturing && !ptt.HasSafetyBlock("capture")) ptt.SetSafetyBlock("capture", "麦克风未就绪/设备丢失");
-        var raw = DateTime.UtcNow - vrSampleAt < TimeSpan.FromMilliseconds(250) ? vrSample : vrSample with
+        if (!wantsTalk) ptt.SetSafetyBlock("capture", null);
+        else if (!audio.Capturing && !ptt.HasSafetyBlock("capture")) ptt.SetSafetyBlock("capture", "麦克风未就绪/设备丢失");
+        // 只有「连上了但突然没数据」才算追踪中断；SteamVR 没起来时保留服务自己的稳定文案，避免来回跳。
+        bool stale = DateTime.UtcNow - vrSampleAt >= TimeSpan.FromMilliseconds(250);
+        var raw = (!stale || !vr.IsInitialized) ? vrSample : vrSample with
         { HmdValid = false, LeftDist = float.NaN, RightDist = float.NaN, Status = "追踪数据中断" };
         if (config.MappingEnabled)
         {

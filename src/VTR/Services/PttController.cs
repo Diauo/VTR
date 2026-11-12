@@ -104,7 +104,7 @@ public sealed class PttController
         _trackingValid = valid;
         if (State == PttState.SAFE_OFF && Enabled && !_emergency && _blocks.Count == 0 && (!_trackingRecoveryNeeded || (valid && (!_lostLeft || left) && (!_lostRight || right))) && !manualHeld &&
             !raw.LeftTrigger && !raw.RightTrigger && !raw.LeftGrip && !raw.RightGrip &&
-            raw.LeftTriggerAxis < .5f && raw.RightTriggerAxis < .5f && raw.MinDist > (float)OffThresholdM)
+            raw.LeftTriggerAxis < .5f && raw.RightTriggerAxis < .5f && (!raw.HmdValid || raw.MinDist > (float)OffThresholdM))
         { SetState(PttState.IDLE, "待机"); _trackingRecoveryNeeded = _lostLeft = _lostRight = false; }
     }
 
