@@ -23,6 +23,7 @@ v1.2.1 边界（指挥官 2026-11-07 最终拍板）：
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -52,7 +53,7 @@ API_KEY = os.environ.get("VTR_API_KEY", "")
 API_SECRET = os.environ.get("VTR_API_SECRET", "")
 DB_PATH = os.environ.get("VTR_DB", "/var/lib/vtr/vtr.db")
 TOKEN_TTL = int(os.environ.get("VTR_MEDIA_TTL", "1800"))          # 媒体凭证 30 分钟
-SESSION_TTL = int(os.environ.get("VTR_SESSION_TTL", "43200"))     # 会话 12 小时
+SESSION_TTL = int(os.environ.get("VTR_SESSION_TTL", "300"))     # 会话存活 = 心跳容错窗口（5 分钟），不是登录有效期
 ADMIN_PASSWORD = os.environ.get("VTR_ADMIN_PASSWORD", "")
 CALLSIGN_MAX = 16
 
@@ -1404,13 +1405,25 @@ def members(body: dict):
     sid = body.get("sid")
     with tx() as c:
         get_session(c, sid)
+        # 只有「控制服务还认得的会话」才算在线；LiveKit 里残留的幽灵不进成员列表。
+        alive = {r["identity"]: r for r in c.execute(
+            "SELECT identity,callsign,user_id FROM sessions WHERE last_seen > ?", (now() - SESSION_TTL,))}
+        seen_users: set[str] = set()   # 同一账号多开只显示一次，避免出现好几个「指挥官」
         out = {}
         for ch in c.execute("SELECT id,name,kind FROM channels").fetchall():
-            ps = lk_list(ch["id"])
-            if ps:
-                out[ch["id"]] = {"name": ch["name"], "members":
-                                 [{"identity": p.get("identity"), "name": p.get("name"),
-                                   "joinedAt": p.get("joinedAt")} for p in ps]}
+            seen, keep = set(), []
+            for p in lk_list(ch["id"]):
+                ident = p.get("identity")
+                if not ident or ident not in alive or ident in seen:
+                    continue
+                account = alive[ident]["user_id"] or ident
+                if account in seen_users:
+                    continue
+                seen.add(ident); seen_users.add(account)
+                keep.append({"identity": ident, "name": alive[ident]["callsign"] or p.get("name"),
+                             "joinedAt": p.get("joinedAt")})
+            if keep:
+                out[ch["id"]] = {"name": ch["name"], "members": keep}
         return {"rooms": out}
 
 
@@ -1922,6 +1935,54 @@ async function load(){const r=await fetch('/api/admin/state',{headers:H()});
  document.getElementById('online').innerHTML=o+'</table>'}
 load();
 </script></body></html>"""
+
+
+def reap_once() -> int:
+    """清掉过期会话并把它们的 LiveKit 残留一起踢掉；返回清理条数。"""
+    cutoff = now() - SESSION_TTL
+    removed = 0
+    with tx() as c:
+        alive = {r["identity"] for r in c.execute("SELECT identity FROM sessions WHERE last_seen > ?", (cutoff,))}
+        stale = c.execute("SELECT sid,identity FROM sessions WHERE last_seen <= ?", (cutoff,)).fetchall()
+        touched = set()
+        for s in stale:
+            for r in c.execute("SELECT channel_id FROM session_channels WHERE sid=?", (s["sid"],)).fetchall():
+                touched.add((r["channel_id"], s["identity"]))
+            c.execute("DELETE FROM session_channels WHERE sid=?", (s["sid"],))
+            c.execute("DELETE FROM sessions WHERE sid=?", (s["sid"],))
+            removed += 1
+        # 会话已经不在、但媒体房里还挂着的幽灵
+        for ch in c.execute("SELECT id FROM channels").fetchall():
+            try:
+                for p in lk_list(ch["id"]):
+                    ident = p.get("identity")
+                    if ident and ident not in alive:
+                        touched.add((ch["id"], ident))
+            except Exception:
+                pass
+        for cid, ident in touched:
+            try:
+                lk_remove(cid, ident)
+            except Exception:
+                pass
+    return removed
+
+
+async def reaper_loop() -> None:
+    while True:
+        try:
+            removed = reap_once()
+            if removed:
+                print(f"reaper: closed {removed} stale sessions")
+        except Exception as exc:
+            print("reaper failed:", exc)
+        await asyncio.sleep(30)
+
+
+@app.on_event("startup")
+async def _start_reaper() -> None:
+    if os.environ.get("VTR_REAPER") == "1":
+        asyncio.create_task(reaper_loop())
 
 
 @app.on_event("startup")

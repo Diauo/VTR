@@ -250,9 +250,13 @@ public sealed class ControlClient : IDisposable
         if (Sid is null) return new();
         var body = await PostAsync<MembersDto>("/api/session/members", new { sid = Sid }, ct);
         var list = new List<Member>();
+        var seen = new HashSet<string>();   // 同一个人可能同时在通话房与广播房，只留一次
         foreach (var (cid, room) in body.Rooms)
             foreach (var m in room.Members)
+            {
+                if (!seen.Add(m.Identity)) continue;
                 list.Add(new Member(m.Identity, m.Name ?? m.Identity, cid, room.Name) { Muted = m.Muted, Online = m.Online ?? true, RoleIds = m.RoleIds ?? [] });
+            }
         return list;
     }
 
