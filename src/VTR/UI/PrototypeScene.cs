@@ -74,7 +74,7 @@ public static class PrototypeScene
             {
                 float yy = 134 + (i - s.MemberScroll) * 32;
                 bool selected = s.SelectedMembers.Contains(i);
-                var hit = c.Button("", rx, yy, 228, "member", s.Members[i].Name, 32, active: selected); hit.Label = s.Members[i].Name;
+                var hit = c.Button("", rx, yy, 228, "member", s.Members[i].Name, 32, active: selected); hit.Label = s.MemberLabel(s.Members[i].Name);
                 var color = selected ? Scene.Background : Scene.Text;
                 if (selected) c.Box(rx + 2, yy + 3, 3, 26, color);
                 string status = s.MemberStatus(i);
@@ -85,7 +85,7 @@ public static class PrototypeScene
                     c.Box(rx + 10, yy + 19 - levelHeight, 6, levelHeight, s.Live == null ? color : Scene.Accent);
                 }
                 if (status == "已禁言") { c.Line(rx + 9, yy + 12, rx + 17, yy + 20, color); c.Line(rx + 9, yy + 20, rx + 17, yy + 12, color); }
-                c.Label(s.Members[i].Name, rx + 24, yy, 66, 16, 12, color);
+                c.Label(s.MemberLabel(s.Members[i].Name), rx + 24, yy, 66, 16, 12, color);
                 var roles = s.MemberRoles.GetValueOrDefault(s.Members[i].Name);
                 string lastRole = s.LastGrantedRole.GetValueOrDefault(s.Members[i].Name, roles?.LastOrDefault() ?? "");
                 if (roles?.Contains(lastRole) != true) lastRole = roles?.LastOrDefault() ?? "";
@@ -174,7 +174,7 @@ public static class PrototypeScene
         {
             int i = broadcasters[row]; string status = s.MemberStatus(i);
             c.Dot(x + 5, y + 96 + row * 34, status == "发射中", status != "已禁言");
-            c.Label(s.Members[i].Name, x + 20, y + 80 + row * 34, left - 20, 32);
+            c.Label(s.MemberLabel(s.Members[i].Name), x + 20, y + 80 + row * 34, left - 20, 32);
         }
         c.Label("当前曲目", right, y + 48, rw, 24, 12);
         c.Label(s.Live == null ? "开场进行曲 03:40" : "—", right, y + 80, rw);
@@ -236,7 +236,7 @@ public static class PrototypeScene
         for (int i = s.TemporaryScroll; i < Math.Min(s.TemporaryChannels.Count, s.TemporaryScroll + 2); i++)
         {
             string channel = s.TemporaryChannels[i]; float row = y + 350 + (i - s.TemporaryScroll) * 28;
-            MappingRow(c, s, x, row, w, channel, "temp:" + channel, true);
+            MappingRow(c, s, x, row, w, s.ChannelName(channel), "temp:" + channel, true, channel);
         }
         c.Button("＋ 添加临时频道", x + w - 152, y + 410, 152, "temporary-menu", h: 28);
         c.Slider("进入距离", "enter", x, y + 440, w, .05f, .5f); c.Slider("退出距离", "exit", x, y + 470, w, .05f, .6f); c.Slider("去抖", "debounce", x, y + 500, w, 0, 300);
@@ -252,7 +252,7 @@ public static class PrototypeScene
         c.Label(title, x + 4, y, 132, 24, 12);
         for (int i = 0; i < 4; i++) c.Label(new[] { "左手", "右手", "扳机", "握持" }[i], x + 140 + i * (w - 292) / 4, y, (w - 292) / 4, 24, 12);
     }
-    static void MappingRow(Scene c, ShellState s, float x, float y, float w, string title, string key, bool temporary = false)
+    static void MappingRow(Scene c, ShellState s, float x, float y, float w, string title, string key, bool temporary = false, string? channelId = null)
     {
         bool hover = s.Hover.StartsWith(key + ":") || s.Hover == key;
         if (hover) c.Box(x, y, w, temporary ? 28 : 24, Scene.Text);
@@ -262,7 +262,7 @@ public static class PrototypeScene
         for (int i = 0; i < 4; i++) c.Toggle("", key + ":" + parts[i], x + 140 + i * (w - 292) / 4, y, (w - 292) / 4, inverse: hover, h: 24, round: i < 2, action: i < 2 ? "hand" : "toggle", value: key + ":" + parts[i]);
         bool configured = s.MappingCanTrigger(key);
         if (!configured) c.Label("未选择手柄", x + w - 150, y, 90, 24, 12, Scene.Danger);
-        if (temporary) c.Button("删除", x + w - 60, y, 60, "delete-temporary", title, 26, active: hover);
+        if (temporary) c.Button("删除", x + w - 60, y, 60, "delete-temporary", channelId ?? title, 26, active: hover);
     }
     static void Admin(Scene c, ShellState s, float x, float y, float w)
     {
@@ -271,9 +271,10 @@ public static class PrototypeScene
         string[] titles = ["名称", "类型", "访问", "人数", "绑定数"];
         for (int i = 0; i < titles.Length; i++) c.Label(titles[i], x + cols[i] * w + 7, y + 46, (i == 4 ? .16f : cols[i + 1] - cols[i]) * w - 8, 24, 12);
         var adminChannels = s.Live?.Channels.Select(ch => ch.Id).ToArray() ?? Channels;
-        for (int i = 0; i < Math.Min(3, adminChannels.Length); i++)
+        int adminStart = s.Live == null ? 0 : Math.Clamp(s.AdminChannelScroll, 0, Math.Max(0, adminChannels.Length - 3));
+        for (int i = adminStart; i < Math.Min(adminStart + 3, adminChannels.Length); i++)
         {
-            float yy = y + 76 + i * 32;
+            float yy = y + 76 + (i - adminStart) * 32;
             var hit = c.Button("", x, yy, w, "admin-channel", adminChannels[i], 32, selected: s.AdminChannel == adminChannels[i]); hit.Label = s.ChannelName(adminChannels[i]);
             var ch = s.Live?.Channels.FirstOrDefault(ch => ch.Id == adminChannels[i]);
             string[] cells = [s.ChannelName(adminChannels[i]), ch?.Kind ?? (i == 0 ? "broadcast" : "voice"), ch?.Access ?? (i == 2 ? "restricted" : "public"), s.ChannelCount(s.ChannelName(adminChannels[i])).ToString(), s.Live == null ? i == 0 ? "0" : "1" : "—"];
@@ -282,7 +283,7 @@ public static class PrototypeScene
         c.Button("新建", x, y + 186, 84, "new-channel"); c.Button("编辑", x + 92, y + 186, 84, "edit-channel"); c.Button("删除", x + 184, y + 186, 84, "click", "delete-channel");
         c.Line(x, y + 232, x + w, y + 232);
         c.Label("绑定广播源", x, y + 244, w, 28);
-        bool voice = s.AdminChannel != "全体广播";
+        bool voice = s.Live == null ? s.AdminChannel != "全体广播" : s.Live.Channels.FirstOrDefault(ch => ch.Id == s.AdminChannel)?.Kind == "voice";
         c.Toggle("全体广播", "binding-main", x, y + 280, w, voice); c.Toggle("训练广播", "binding-training", x, y + 312, w, voice);
         if (!voice) c.Label("广播频道不能绑定其它频道", x, y + 344, w, 24, 12, Scene.Muted);
         c.Line(x, y + 378, x + w, y + 378);
@@ -297,7 +298,13 @@ public static class PrototypeScene
         c.Line(x + 200, y, x + 200, c.Height - 44); c.Line(right - 12, y, right - 12, c.Height - 44);
         Heading(c, "角色", x, y, 184);
         int row = 0;
-        foreach (string role in s.AvailableRoles)
+        if (s.Live != null)
+        {
+            s.RoleScroll = Math.Clamp(s.RoleScroll, 0, Math.Max(0, s.AvailableRoles.Count() - Math.Max(1, (int)((c.Height - 44 - y - 100) / 40))));
+            s.RoleChannelScroll = Math.Clamp(s.RoleChannelScroll, 0, Math.Max(0, s.Live.Channels.Count - 3));
+            s.RoleMemberScroll = Math.Clamp(s.RoleMemberScroll, 0, Math.Max(0, s.MembersInRole.Count() - Math.Max(1, (int)((c.Height - 44 - y - 110) / 36))));
+        }
+        foreach (string role in (s.Live == null ? s.AvailableRoles : s.AvailableRoles.Skip(s.RoleScroll).Take(Math.Max(1, (int)((c.Height - 44 - y - 100) / 40)))))
         {
             c.Toggle(s.RoleLabel(role) + (s.RoleAdmins[role] ? " [管理]" : ""), "", x + 8, y + 52 + row++ * 40, 176, selected: s.SelectedRole == role, action: "role", value: role, round: true);
         }
@@ -307,14 +314,15 @@ public static class PrototypeScene
         c.Field("角色名", "role-name", center, y + 66, cw); c.Field("描述", "role-description", center, y + 140, cw);
         c.Toggle("管理权限（is_admin）", "role-admin", center, y + 218, cw);
         c.Label("可进入频道", center, y + 290, cw);
-        string[] channels = ["公共频道", "指挥频道", "全体广播"];
-        for (int i = 0; i < channels.Length; i++) c.Toggle(channels[i], "role-channel:" + channels[i], center, y + 320 + i * 36, cw);
+        string[] channels = s.Live?.Channels.Select(ch => ch.Id).Skip(s.RoleChannelScroll).Take(3).ToArray() ?? ["公共频道", "指挥频道", "全体广播"];
+        for (int i = 0; i < channels.Length; i++) c.Toggle(s.ChannelName(channels[i]), "role-channel:" + channels[i], center, y + 320 + i * 36, cw);
         if (!s.RoleCanSave) c.Label("请输入角色名", center, y + 406, cw, 28, 12, Scene.Danger);
         c.Button("保存", center, y + 452, 84, "save-role", enabled: s.RoleCanSave);
         c.Button("删除角色", center + 96, y + 452, 112, "delete-role", enabled: true);
-        var members = s.MembersInRole.ToArray();
-        Heading(c, $"所属本角色（{members.Length}）", right, y, 260);
-        for (int i = 0; i < members.Length; i++) c.Toggle(members[i], "", right + 8, y + 52 + i * 36, 236, selected: s.RoleMember == members[i], action: "role-member", value: members[i], round: true);
+        var allMembers = s.MembersInRole.ToArray();
+        var members = s.Live == null ? allMembers : allMembers.Skip(s.RoleMemberScroll).Take(Math.Max(1, (int)((c.Height - 44 - y - 110) / 36))).ToArray();
+        Heading(c, $"所属本角色（{allMembers.Length}）", right, y, 260);
+        for (int i = 0; i < members.Length; i++) c.Toggle(s.MemberLabel(members[i]), "", right + 8, y + 52 + i * 36, 236, selected: s.RoleMember == members[i], action: "role-member", value: members[i], round: true);
         c.Button("移除", right + 8, y + 52 + Math.Max(1, members.Length) * 36 + 12, 84, "remove-role-member", enabled: s.RoleMember.Length > 0);
     }
     static void Settings(Scene c, ShellState s, float x, float y, float w)
@@ -339,7 +347,7 @@ public static class PrototypeScene
         float w = Math.Min(560, c.Width - 64), h = s.Modal == "edit" ? 600 : s.Modal == "login" ? 520 : s.Modal == "upload" ? 340 : 260;
         float x = (c.Width - w) / 2, y = (c.Height - 28 - h) / 2;
         c.Box(x, y, w, h, Scene.Background, Scene.Border);
-        string title = s.Modal switch { "login" => "登录", "edit" => "频道编辑", "confirm" => "处罚确认", "roles-delete" => "删除角色", "upload" => "BGM 上传", "error" => "错误详情", _ => "连接已断开" };
+        string title = s.Modal switch { "login" => "登录", "edit" => "频道编辑", "confirm" => "处罚确认", "roles-delete" => "删除角色", "channel-delete" => "删除频道", "upload" => "BGM 上传", "error" => "错误详情", _ => "连接已断开" };
         c.Label(title, x + 20, y + 16, w - 120, 32, 20);
         if (s.Modal != "roles-delete") c.Button("关闭", x + w - 80, y + 16, 60, "close", enabled: s.Live?.Reconnecting != true); c.Line(x + 20, y + 60, x + w - 20, y + 60);
         float xx = x + 20, ww = w - 40;
@@ -367,7 +375,7 @@ public static class PrototypeScene
                 c.Label(s.EditRoles.Count == 0 ? "访问：所有人" : "访问：所选角色", xx, y + 198, ww, 28, 12);
                 c.Field("描述", "description", xx, y + 250, ww); c.Field("软容量（数字）", "capacity", xx, y + 328, ww);
                 c.Label("可进入的角色", xx, y + 402, ww);
-                var availableRoles = s.AvailableRoles.ToArray();
+                var availableRoles = (s.Live == null ? s.AvailableRoles : s.CatalogRoles.Skip(s.EditRoleScroll * 4).Take(8)).ToArray();
                 for (int i = 0; i < availableRoles.Length; i++)
                 {
                     string role = availableRoles[i];
@@ -377,15 +385,21 @@ public static class PrototypeScene
                 c.Button("保存", xx + ww - 184, y + h - 54, 84, "save-channel", enabled: s.EditorCanSave); c.Button("取消", xx + ww - 92, y + h - 54, 92, "close");
                 break;
             case "roles-delete":
-                if (s.LastAdminRole(s.PendingDeleteRole))
+                if (s.Live == null && s.LastAdminRole(s.PendingDeleteRole))
                 {
                     c.Label("这是最后一个管理角色，删除后将无人能管理系统。", xx, y + 84, ww, 28, 12);
                     c.Button("知道了", xx + ww - 92, y + h - 54, 92, "close");
                     break;
                 }
-                int count = s.MemberRoles.Values.Count(roles => roles.Contains(s.PendingDeleteRole));
+                int count = s.Live?.Roles.FirstOrDefault(r => r.Id == s.PendingDeleteRole)?.Members.Length ?? s.MemberRoles.Values.Count(roles => roles.Contains(s.PendingDeleteRole));
                 c.Label($"该角色下有 {count} 名成员，删除后他们将失去此角色带来的权限。", xx, y + 84, ww, 28, 12);
                 c.Button("删除", xx + ww - 184, y + h - 54, 84, "confirm-delete-role", danger: true, enabled: true);
+                c.Button("取消", xx + ww - 92, y + h - 54, 92, "close");
+                break;
+            case "channel-delete":
+                c.Label("删除频道「" + s.ChannelName(s.PendingDeleteChannel) + "」？", xx, y + 84, ww);
+                c.Label("频道内成员将退出该频道。", xx, y + 118, ww);
+                c.Button("删除", xx + ww - 184, y + h - 54, 84, "confirm-delete-channel", danger: true);
                 c.Button("取消", xx + ww - 92, y + h - 54, 92, "close");
                 break;
             case "confirm":
@@ -423,7 +437,10 @@ public static class PrototypeScene
     static void Menu(Scene c, ShellState s)
     {
         c.Hits.Clear();
-        float w = s.MenuKey == "channel" ? 300 : 208, h = s.MenuItems.Count * 32;
+        int visible = Math.Max(1, (int)((c.Height - 76) / 32));
+        s.MenuScroll = Math.Clamp(s.MenuScroll, 0, Math.Max(0, s.MenuItems.Count - visible));
+        var items = s.Live == null ? s.MenuItems : s.MenuItems.Skip(s.MenuScroll).Take(visible).ToList();
+        float w = s.MenuKey == "channel" ? 300 : 208, h = items.Count * 32;
         float x = Math.Clamp(s.MenuAt.X, 4, c.Width - w - 4), y = Math.Clamp(s.MenuAt.Y, 44, c.Height - 32 - h);
         if (s.MenuKey == "grant")
         {
@@ -433,7 +450,8 @@ public static class PrototypeScene
             MenuPanel(c, s.ParentMenuItems, px, py, w);
             x = px + 2 * w + 8 <= c.Width - 4 ? px + w + 8 : px - w - 8; y = py;
         }
-        MenuPanel(c, s.MenuItems, x, y, w);
+        if (s.Live != null) y = Math.Clamp(y, 44, c.Height - 32 - h);
+        MenuPanel(c, items, x, y, w);
     }
     static void MenuPanel(Scene c, List<(string Text, string Action, string Value, bool Enabled)> items, float x, float y, float w)
     {

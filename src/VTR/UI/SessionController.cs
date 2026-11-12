@@ -78,7 +78,12 @@ public sealed class SessionController : IAsyncDisposable
         var roles = await client.SessionRolesAsync(ct);
         if (state.Session?.User is { } user)
             state.Session = state.Session with { User = user with { Roles = roles, IsAdmin = roles.Any(r => r.IsAdmin) } };
-        state.Roles = roles.ToList();
+        if (state.Session?.User?.IsAdmin == true)
+        {
+            state.Roles = (await client.RolesAsync()).ToList();
+            state.Administration = await client.AdminSnapshotAsync(ct);
+        }
+        else { state.Roles = roles.ToList(); state.Administration = null; }
     }
 
     async Task PollAsync(CancellationToken ct)
@@ -192,6 +197,32 @@ public sealed class SessionController : IAsyncDisposable
         finally { gate.Release(); Changed?.Invoke(); }
     }
 
+    public async Task<bool> AdminAsync(Func<ControlClient, Task> command)
+    {
+        if (!state.Connected || state.Busy || disposed || state.Session?.User?.IsAdmin != true) return false;
+        state.Busy = true; Changed?.Invoke();
+        try
+        {
+            await gate.WaitAsync(lifetime.Token);
+            try
+            {
+                if (!state.Connected) return false;
+                await command(client);
+                await RefreshAsync(true, lifetime.Token);
+                return true;
+            }
+            finally { gate.Release(); }
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { return false; }
+        catch (Exception ex)
+        {
+            // A rejected edit must preserve the draft and display the service's reason.
+            Toast?.Invoke(ex is ControlClient.ApiException ? ex.Message : ErrorMessage(ex));
+            return false;
+        }
+        finally { state.Busy = false; Changed?.Invoke(); }
+    }
+
     public async Task LogoutAsync()
     {
         lifetime.Cancel(); await polling;
@@ -200,6 +231,7 @@ public sealed class SessionController : IAsyncDisposable
         {
             await client.LeaveAsync(); login = null;
             state.Session = null; state.Channels.Clear(); state.Members.Clear(); state.Roles.Clear();
+            state.Administration = null;
             state.Listening.Clear(); state.TxChannelId = null; state.Connected = state.Reconnecting = false;
             state.Status = "未连接"; state.Error = "";
             lifetime.Dispose(); lifetime = new();

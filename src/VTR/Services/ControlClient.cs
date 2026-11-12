@@ -125,6 +125,33 @@ public sealed class ControlClient : IDisposable
     }
 
     public Task<RoleInfo[]> RolesAsync() => GetAsync<RoleInfo[]>("/api/roles");
+    public Task<AdminSnapshot> AdminSnapshotAsync(CancellationToken ct = default)
+        => GetAsync<AdminSnapshot>("/api/admin/state", ct);
+
+    public async Task<bool> SaveRoleAsync(string? id, object body)
+    {
+        var role = await PostAsync<RoleInfo>("/api/roles" + (id == null ? "" : "/" + Uri.EscapeDataString(id)), body);
+        // The create endpoint accepts metadata only; channel assignments use the update endpoint.
+        var payload = JsonSerializer.SerializeToElement(body, J);
+        if (id == null && payload.TryGetProperty("channels", out var channels) && channels.GetArrayLength() > 0)
+            await PostAsync<RoleInfo>("/api/roles/" + Uri.EscapeDataString(role.Id), new { channels });
+        return true;
+    }
+    public async Task<bool> DeleteRoleAsync(string id)
+    { await SendAdminAsync(HttpMethod.Delete, "/api/roles/" + Uri.EscapeDataString(id)); return true; }
+    public async Task<bool> GrantRoleAsync(string roleId, string[] userIds)
+    { await PostAsync<RoleInfo>("/api/roles/" + Uri.EscapeDataString(roleId) + "/members", new { user_ids = userIds }); return true; }
+    public async Task<bool> RevokeRoleAsync(string roleId, string[] userIds)
+    { await SendAdminAsync(HttpMethod.Delete, "/api/roles/" + Uri.EscapeDataString(roleId) + "/members", new { user_ids = userIds }); return true; }
+
+    async Task SendAdminAsync(HttpMethod method, string path, object? body = null)
+    {
+        using var request = new HttpRequestMessage(method, BaseUrl + path);
+        if (body != null) request.Content = JsonContent.Create(body, options: J);
+        using var response = await _http.SendAsync(request);
+        if (!response.IsSuccessStatusCode)
+            throw new ApiException(ExtractError(await response.Content.ReadAsStringAsync()) ?? $"HTTP {(int)response.StatusCode}", (int)response.StatusCode);
+    }
     public Task<RoleInfo[]> SessionRolesAsync(CancellationToken ct = default)
         => GetAsync<RoleInfo[]>("/api/session/roles?sid=" + Uri.EscapeDataString(Sid ?? ""), ct);
 
@@ -181,15 +208,12 @@ public sealed class ControlClient : IDisposable
     }
     public async Task SaveChannelAsync(string? id, object body)
     {
-        using var req = new HttpRequestMessage(id == null ? HttpMethod.Post : HttpMethod.Patch,
-            BaseUrl + "/api/admin/channels" + (id == null ? "" : "/" + Uri.EscapeDataString(id))) { Content = JsonContent.Create(body) };
-        using var res = await _http.SendAsync(req);
-        if (!res.IsSuccessStatusCode) throw new ApiException((int)res.StatusCode is 401 or 403 ? "需要服务器管理员" : ExtractError(await res.Content.ReadAsStringAsync()) ?? "保存失败");
+        await SendAdminAsync(id == null ? HttpMethod.Post : HttpMethod.Patch,
+            "/api/admin/channels" + (id == null ? "" : "/" + Uri.EscapeDataString(id)), body);
     }
     public async Task DeleteChannelAsync(string id)
     {
-        using var res = await _http.DeleteAsync(BaseUrl + "/api/admin/channels/" + Uri.EscapeDataString(id));
-        if (!res.IsSuccessStatusCode) throw new ApiException((int)res.StatusCode is 401 or 403 ? "需要服务器管理员" : "删除失败");
+        await SendAdminAsync(HttpMethod.Delete, "/api/admin/channels/" + Uri.EscapeDataString(id));
     }
     public Task GrantAsync(string channel, string user, bool listen, bool transmit, bool manage)
         => PostAsync<JsonElement>("/api/admin/grants?cid=" + Uri.EscapeDataString(channel), new { user_id = user, listen, transmit, manage });

@@ -14,20 +14,34 @@ public static class LiveShell
         if (!app.Channels.Any(c => c.Id == state.AdminChannel)) state.AdminChannel = app.Channels.FirstOrDefault()?.Id ?? "";
         state.SoftCapacity = state.CurrentChannel?.SoftLimit ?? 0;
         var selected = state.SelectedMembers.Where(i => i < state.Members.Count).Select(i => state.Members[i].Name).ToHashSet();
+        string? anchor = state.MemberAnchor >= 0 && state.MemberAnchor < state.Members.Count ? state.Members[state.MemberAnchor].Name : null;
         state.Members.Clear(); state.MemberRoles.Clear(); state.MemberLevels.Clear(); state.SelectedMembers.Clear();
-        foreach (var group in app.Members.Where(m => m.Online).GroupBy(m => m.Identity))
+        state.MemberLabels.Clear(); state.MemberUserIds.Clear();
+        foreach (var user in app.Administration?.Users ?? []) state.MemberLabels[user.Id] = user.Name;
+        foreach (var session in app.Administration?.Online ?? [])
+            if (session.UserId is { } uid) state.MemberLabels[uid] = session.Callsign;
+        var roster = app.Members.Where(m => m.Online).ToList();
+        // The media roster omits connected users who have not yet joined a channel.
+        foreach (var session in app.Administration?.Online ?? [])
+            if (!roster.Any(m => m.Identity == session.Identity))
+                roster.Add(new(session.Identity, session.Callsign, "", "—"));
+        foreach (var group in roster.GroupBy(m => m.Identity))
         {
             var member = group.First();
+            var session = app.Administration?.Online.FirstOrDefault(s => s.Identity == member.Identity);
+            string? uid = session?.UserId ?? (member.Identity == app.Session?.Identity ? app.Session.User?.Id : null);
+            if (uid != null) state.MemberUserIds[member.Identity] = uid;
+            state.MemberLabels[member.Identity] = session?.Callsign ?? member.Name;
             float level = group.Max(m => speakingLevel?.Invoke(m) ?? 0);
-            bool speaking = level > .01f;
-            state.MemberLevels[member.Name] = level;
-            string status = member.Muted ? "已禁言" : speaking || member.Identity == app.Session?.Identity && state.Talking ? "发射中" : "收听";
-            state.Members.Add((member.Name, string.Join(" / ", group.Select(m => m.ChannelName).Distinct()), status));
-            var roles = member.Identity == app.Session?.Identity ? app.Session.User?.Roles.Select(r => r.Id) ?? [] : member.RoleIds;
-            state.MemberRoles[member.Name] = roles.ToHashSet();
-            if (selected.Contains(member.Name)) state.SelectedMembers.Add(state.Members.Count - 1);
+            state.MemberLevels[member.Identity] = level;
+            string status = session?.Muted == true || member.Muted ? "已禁言" : level > .01f || member.Identity == app.Session?.Identity && state.Talking ? "发射中" : group.Any(m => m.ChannelId.Length > 0) ? "收听" : "空闲";
+            state.Members.Add((member.Identity, string.Join(" / ", group.Select(m => m.ChannelName).Distinct()), status));
+            var roles = app.Administration != null ? app.Roles.Where(r => uid != null && r.Members.Contains(uid)).Select(r => r.Id)
+                : member.Identity == app.Session?.Identity ? app.Session.User?.Roles.Select(r => r.Id) ?? [] : member.RoleIds;
+            state.MemberRoles[member.Identity] = roles.ToHashSet();
+            if (selected.Contains(member.Identity)) state.SelectedMembers.Add(state.Members.Count - 1);
         }
-        state.MemberAnchor = Math.Min(state.MemberAnchor, state.Members.Count - 1);
+        state.MemberAnchor = state.Members.FindIndex(m => m.Name == anchor);
         state.RoleLabels.Clear(); state.RoleAdmins.Clear(); state.RoleDescriptions.Clear(); state.RoleChannels.Clear();
         foreach (var role in app.Roles)
         {
@@ -36,8 +50,22 @@ public static class LiveShell
         }
         state.ChannelRoles.Clear();
         foreach (var channel in app.Channels) state.ChannelRoles[channel.Id] = channel.RoleIds.ToHashSet();
-        if (!state.RoleLabels.ContainsKey(state.SelectedRole) && app.Roles.FirstOrDefault() is { } first)
-        { state.SelectedRole = first.Id; state.Fields["role-name"] = first.Name; state.Fields["role-description"] = first.Description; }
-        if (!state.Admin && state.Page is "admin" or "roles") state.Page = "lobby";
+        if (state.NewRoleDraft && state.Admin)
+        {
+            state.RoleLabels[state.SelectedRole] = state.Fields["role-name"];
+            state.RoleDescriptions[state.SelectedRole] = state.Fields["role-description"];
+            state.RoleAdmins[state.SelectedRole] = state.Switches.GetValueOrDefault("role-admin");
+            state.RoleChannels[state.SelectedRole] = state.RealChannelIds.Where(c => state.Switches.GetValueOrDefault("role-channel:" + c)).ToHashSet();
+        }
+        else if (!state.RoleLabels.ContainsKey(state.SelectedRole))
+        {
+            if (app.Roles.FirstOrDefault() is { } first) state.SelectRole(first.Id);
+            else { state.SelectedRole = state.RoleMember = ""; state.Fields["role-name"] = state.Fields["role-description"] = ""; }
+        }
+        if (!state.Admin)
+        {
+            state.NewRoleDraft = false;
+            if (state.Page is "admin" or "roles") { state.Page = "lobby"; state.Modals.Clear(); state.CloseMenu(); }
+        }
     }
 }

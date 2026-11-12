@@ -370,6 +370,20 @@ class RolesTests(unittest.TestCase):
         self.call('DELETE', f'/api/admin/channels/{cid}')
         self.assertEqual(next(r for r in self.call('GET', '/api/roles') if r['id'] == rid)['channels'], [])
 
+    def test_channel_editor_updates_kind_and_preserves_live_room(self):
+        cid = self.channel(description='before', soft_limit=5)
+        self.call('PATCH', f'/api/admin/channels/{cid}',
+                  {'name': 'Edited', 'kind': 'broadcast', 'description': 'after', 'soft_limit': 12})
+        row = next(ch for ch in self.call('GET', f'/api/channels?sid={self.admin["sid"]}')['channels'] if ch['id'] == cid)
+        self.assertEqual((row['name'], row['kind'], row['description'], row['softLimit']),
+                         ('Edited', 'broadcast', 'after', 12))
+        self.call('PATCH', f'/api/admin/channels/{cid}', {'kind': 'invalid'}, status=400)
+        self.call('PATCH', f'/api/admin/channels/{cid}', {'kind': 'broadcast', 'bindings': ['main']}, status=400)
+        self.join_channel(cid)
+        self.call('PATCH', f'/api/admin/channels/{cid}', {'kind': 'voice'}, status=409)
+        self.call('POST', '/api/session/leave-channel', {'sid': self.users[0]['sid'], 'channel_id': cid})
+        self.call('PATCH', f'/api/admin/channels/{cid}', {'kind': 'voice'})
+
     def test_role_endpoints_require_admin(self):
         rid = self.role()
         for session in (self.users[0], api.join(api.JoinIn(mode='anon'), self.request)):

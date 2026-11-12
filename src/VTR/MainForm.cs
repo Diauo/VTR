@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using VTR.UI;
 using VTR.Services;
+using VTR.Config;
 namespace VTR;
 
 internal sealed class MainForm : Form
@@ -9,6 +10,9 @@ internal sealed class MainForm : Form
     readonly AppState app = new();
     readonly ControlClient client = new();
     readonly SessionController control;
+    readonly AppConfig config = AppConfig.Load();
+    readonly LocalPreferences preferences;
+    readonly AdminActions adminActions;
     readonly RoomVoice voice = new();
     readonly AudioService audio = new();
     readonly ConcurrentDictionary<string, (float Peak, DateTime Until)> speakers = new();
@@ -26,11 +30,16 @@ internal sealed class MainForm : Form
     public MainForm()
     {
         Text = "VTR";
-        state.Live = app; state.Fields["address"] = Environment.GetEnvironmentVariable("VTR_CONTROL_URL") ?? "http://127.0.0.1:49061";
-        state.Fields["callsign"] = ""; state.ErrorText = ""; state.Playback = "—";
+        state.Live = app;
+        preferences = new LocalPreferences(config, state); preferences.Load();
+        preferences.LoadDevices(AudioService.InputDevices(), AudioService.OutputDevices());
+        state.Fields["address"] = Environment.GetEnvironmentVariable("VTR_CONTROL_URL") ?? config.ServerApi;
+        audio.InputDeviceNumber = preferences.DeviceNumber("input"); audio.OutputDeviceNumber = preferences.DeviceNumber("output");
+        state.ErrorText = ""; state.Playback = "—";
         state.SelectedRole = state.RoleMember = state.Member = "";
         state.Modals.Add("login");
         control = new SessionController(client, app, ApplyRecipeAsync);
+        adminActions = new AdminActions(state, app, control, ShowToast);
         control.Changed += SyncState;
         control.Toast += ShowToast;
         voice.ConnectionLost += () => OnUi(() => { state.Talking = false; voice.SetTalking(false); control.Disconnect(); });
@@ -53,7 +62,11 @@ internal sealed class MainForm : Form
             voice.SetTalking(state.Talking && app.Connected && !app.Reconnecting && !state.Emergency && voice.PublisherReady);
             if (DateTime.UtcNow - lastLevels >= TimeSpan.FromMilliseconds(200)) { lastLevels = DateTime.UtcNow; SyncState(); }
         };
-        Shown += (_, _) => frame.Start();
+        Shown += (_, _) =>
+        {
+            frame.Start();
+            if (config.AutoLogin && (config.AuthMode == 0 || config.AuthSecret.Length > 0)) Activate(new Hit { Action = "connect" });
+        };
         Resize += (_, _) => { FinishEdit(); Invalidate(); };
         FormClosing += ClosingAsync;
         DpiChanged += (_, _) => { FinishEdit(); UpdateMinimum(); Invalidate(); };
@@ -61,6 +74,22 @@ internal sealed class MainForm : Form
         MouseDoubleClick += async (_, e) => { var hit = At(e.Location); if (e.Button == MouseButtons.Left && hit?.Action == "channel") await SelectAsync(hit.Value); };
         MouseWheel += (_, e) =>
         {
+            if (app.Reconnecting) return;
+            float mx = e.X / ScaleFactor, my = e.Y / ScaleFactor, width = ClientSize.Width / ScaleFactor;
+            int delta = -Math.Sign(e.Delta);
+            if (state.MenuKey.Length > 0)
+            { state.MenuScroll = Math.Clamp(state.MenuScroll + delta, 0, Math.Max(0, state.MenuItems.Count - Math.Max(1, (int)((ClientSize.Height / ScaleFactor - 76) / 32)))); Invalidate(); return; }
+            if (state.MenuKey.Length == 0 && state.Modal == "edit")
+            { state.EditRoleScroll = Math.Clamp(state.EditRoleScroll + delta, 0, Math.Max(0, (state.CatalogRoles.Count() + 3) / 4 - 2)); Invalidate(); return; }
+            if (state.Modal.Length == 0 && state.MenuKey.Length == 0 && state.Page == "roles")
+            {
+                if (mx < 216) state.RoleScroll = Math.Clamp(state.RoleScroll + delta, 0, Math.Max(0, state.AvailableRoles.Count() - Math.Max(1, (int)((ClientSize.Height / ScaleFactor - 44 - 56 - 100) / 40))));
+                else if (mx >= width - 276) state.RoleMemberScroll = Math.Clamp(state.RoleMemberScroll + delta, 0, Math.Max(0, state.MembersInRole.Count() - Math.Max(1, (int)((ClientSize.Height / ScaleFactor - 44 - 56 - 110) / 36))));
+                else if (my >= 56 + 290 && my < 56 + 440) state.RoleChannelScroll = Math.Clamp(state.RoleChannelScroll + delta, 0, Math.Max(0, app.Channels.Count - 3));
+                Invalidate(); return;
+            }
+            if (state.Modal.Length == 0 && state.MenuKey.Length == 0 && state.Page == "admin" && mx > 240 && mx < width - 260)
+            { state.AdminChannelScroll = Math.Clamp(state.AdminChannelScroll + delta, 0, Math.Max(0, app.Channels.Count - 3)); Invalidate(); return; }
             if (!app.Reconnecting && state.Modal.Length == 0 && state.MenuKey.Length == 0 && e.X / ScaleFactor < 240)
             { state.ChannelScroll = Math.Max(0, state.ChannelScroll - Math.Sign(e.Delta) * 3); Invalidate(); }
             if (!app.Reconnecting && state.Modal.Length == 0 && state.MenuKey.Length == 0 && e.X / ScaleFactor >= ClientSize.Width / ScaleFactor - 260)
@@ -115,6 +144,7 @@ internal sealed class MainForm : Form
         if (!hit.Enabled || shuttingDown) return;
         try
         {
+            if (await adminActions.ActivateAsync(hit)) { SyncState(); return; }
             switch (hit.Action)
             {
                 case "connect":
@@ -122,6 +152,7 @@ internal sealed class MainForm : Form
                     {
                         state.Modals.Clear(); state.Page = "lobby";
                         audio.StartPlayback(); audio.StartCapture();
+                        preferences.SaveSettings();
                     }
                     state.ErrorText = app.Error; break;
                 case "test":
@@ -144,16 +175,33 @@ internal sealed class MainForm : Form
                     state.Talking = false; voice.SetTalking(false); await voice.LeaveAllAsync(); audio.StopCapture(); audio.StopPlayback();
                     await this.control.LogoutAsync(); state.Modals.Clear(); state.Open("login"); state.ErrorText = ""; speakers.Clear(); break;
                 case "reconnect": this.control.Disconnect(); break;
+                case "click" when hit.Value == "save-settings":
+                    preferences.SaveSettings();
+                    audio.StopCapture(); audio.StopPlayback();
+                    audio.InputDeviceNumber = preferences.DeviceNumber("input"); audio.OutputDeviceNumber = preferences.DeviceNumber("output");
+                    if (app.Connected) { audio.StartPlayback(); audio.StartCapture(); }
+                    ShowToast("设置已保存"); break;
+                case "click" when hit.Value == "cancel-settings":
+                    preferences.Load(); preferences.LoadDevices(AudioService.InputDevices(), AudioService.OutputDevices()); ShowToast("已取消更改"); break;
+                case "click" when hit.Value == "tone":
+                    if (!audio.PlayTestTone()) ShowToast("音频输出未就绪"); break;
+                case "temporary-menu": case "add-temporary": case "delete-temporary":
+                    state.Activate(hit);
+                    if (hit.Action != "temporary-menu") ShowToast(preferences.SaveMappings());
+                    break;
                 case "click" when hit.Value == "refresh": await this.control.RefreshNowAsync(); break;
                 case "page": case "modal": case "close": case "radio": case "dropdown": case "choose": case "toggle": case "hand":
                 case "member": case "admin-channel": case "temporary-scroll": case "ptt": case "emergency":
                     if (hit.Action == "close" && app.Session == null && state.Modal == "login") break;
-                    state.Activate(hit, shift, controlKey); break;
+                    state.Activate(hit, shift, controlKey);
+                    if (hit.Action == "hand" || hit.Action == "toggle" && (hit.Value.StartsWith("map:") || hit.Value.StartsWith("temp:")) || hit.Action == "radio" && hit.Value.StartsWith("announce|"))
+                        ShowToast(preferences.SaveMappings());
+                    break;
                 default: ShowToast("此功能将在后续接入"); break;
             }
             SyncState();
         }
-        catch (Exception ex) { state.ErrorText = SessionController.ErrorMessage(ex); ShowToast(state.ErrorText); }
+        catch (Exception ex) { state.ErrorText = ex is ControlClient.ApiException || ex is IOException || ex is UnauthorizedAccessException ? ex.Message : SessionController.ErrorMessage(ex); ShowToast(state.ErrorText); }
     }
     async void ClosingAsync(object? sender, FormClosingEventArgs e)
     {
@@ -207,7 +255,15 @@ internal sealed class MainForm : Form
         if (e.Button != MouseButtons.Left) return;
         var clicked = pointer;
         if (clicked is not null && !clicked.Hold && dragging is null && clicked.Bounds.Contains(e.X / ScaleFactor, e.Y / ScaleFactor)) Activate(clicked, (ModifierKeys & Keys.Shift) != 0, (ModifierKeys & Keys.Control) != 0);
-        ReleasePointer(); Invalidate();
+        bool saveMapping = dragging?.Action == "slider" && dragging.Value is "enter" or "exit" or "debounce";
+        ReleasePointer();
+        if (saveMapping) SaveMappingPreferences();
+        Invalidate();
+    }
+    void SaveMappingPreferences()
+    {
+        try { ShowToast(preferences.SaveMappings()); }
+        catch (Exception ex) { ShowToast("保存失败：" + ex.Message); }
     }
     void ReleasePointer()
     {
@@ -261,7 +317,7 @@ internal sealed class MainForm : Form
         {
             float step = (focused.Max - focused.Min) / 100;
             state.Sliders[focused.Value] = Math.Clamp(state.Sliders[focused.Value] + (keyData == Keys.Left ? -step : step), focused.Min, focused.Max);
-            state.Notify(focused.Label); Invalidate(); return true;
+            state.Notify(focused.Label); if (focused.Value is "enter" or "exit" or "debounce") SaveMappingPreferences(); Invalidate(); return true;
         }
         if (keyData == Keys.Enter && focused is not null)
         {

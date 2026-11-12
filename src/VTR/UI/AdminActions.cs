@@ -1,0 +1,77 @@
+using VTR.Services;
+
+namespace VTR.UI;
+
+// Live commands share the session gate with polling. Drafts change only on explicit edits.
+public sealed class AdminActions(ShellState state, AppState app, SessionController session, Action<string> toast)
+{
+    public async Task<bool> ActivateAsync(Hit hit)
+    {
+        bool command = hit.Action is "new-role" or "role" or "role-member" or "remove-role-member" or "save-role" or "delete-role" or "confirm-delete-role"
+            or "edit-role" or "new-channel" or "edit-channel" or "save-channel" or "grant-menu" or "grant-role" or "confirm-delete-channel"
+            || hit.Action == "click" && hit.Value == "delete-channel";
+        if (!command) return false;
+        if (!hit.Enabled || !state.Admin || !app.Connected || app.Busy) return true;
+        switch (hit.Action)
+        {
+            case "save-role":
+                if (!state.RoleCanSave || state.SelectedRole.Length == 0) return true;
+                string name = state.Fields["role-name"].Trim();
+                string? id = state.NewRoleDraft ? null : state.SelectedRole;
+                var body = new { name, description = state.Fields["role-description"], is_admin = state.Switches.GetValueOrDefault("role-admin"), channels = state.RealChannelIds.Where(c => state.Switches.GetValueOrDefault("role-channel:" + c)).ToArray() };
+                if (await session.AdminAsync(async client => { await client.SaveRoleAsync(id, body); }))
+                {
+                    state.NewRoleDraft = false;
+                    LiveShell.Sync(state, app);
+                    var saved = app.Roles.FirstOrDefault(r => id != null ? r.Id == id : r.Name == name);
+                    if (saved != null) state.SelectRole(saved.Id);
+                    toast("角色已保存");
+                }
+                break;
+            case "confirm-delete-role":
+                if (state.NewRoleDraft) { state.NewRoleDraft = false; state.CloseModal(); LiveShell.Sync(state, app); break; }
+                if (await session.AdminAsync(async client => { await client.DeleteRoleAsync(state.PendingDeleteRole); }))
+                { state.PendingDeleteRole = ""; state.CloseModal(); LiveShell.Sync(state, app); toast("角色已删除"); }
+                break;
+            case "remove-role-member":
+                if (state.RoleMember.Length == 0) break;
+                if (await session.AdminAsync(async client => { await client.RevokeRoleAsync(state.SelectedRole, [state.RoleMember]); }))
+                { LiveShell.Sync(state, app); state.RoleMember = state.MembersInRole.FirstOrDefault() ?? ""; toast("身份已移除"); }
+                break;
+            case "grant-role":
+                string role = hit.Value;
+                var identities = state.SelectedMembers.Where(i => i >= 0 && i < state.Members.Count).Select(i => state.Members[i].Name).ToArray();
+                if (identities.Length == 0) break;
+                // Anonymous identities have no users-table row and cannot receive roles.
+                if (identities.Any(i => !state.MemberUserIds.ContainsKey(i))) { toast("匿名成员无法授予身份，请使用账号或令牌登录"); break; }
+                var users = identities.Select(i => state.MemberUserIds[i]).Distinct().ToArray();
+                bool revoke = app.Roles.FirstOrDefault(r => r.Id == role) is { } existing && users.All(existing.Members.Contains);
+                state.CloseMenu();
+                if (await session.AdminAsync(async client =>
+                    { if (revoke) await client.RevokeRoleAsync(role, users); else await client.GrantRoleAsync(role, users); }))
+                { LiveShell.Sync(state, app); toast(revoke ? "身份已移除" : "身份已授予"); }
+                break;
+            case "save-channel":
+                if (string.IsNullOrWhiteSpace(state.Fields["channel-name"])) { toast("请输入频道名称"); break; }
+                if (!int.TryParse(state.Fields["capacity"], out int capacity) || capacity < 1) { toast("软上限必须为正整数"); break; }
+                string? cid = state.EditingChannel.Length == 0 ? null : state.EditingChannel;
+                var channel = new { name = state.Fields["channel-name"].Trim(), kind = state.Choices["kind"], description = state.Fields["description"], soft_limit = capacity,
+                    access = state.EditRoles.Count == 0 ? "public" : "restricted", role_ids = state.EditRoles.Where(r => app.Roles.Any(role => role.Id == r)).ToArray() };
+                if (await session.AdminAsync(client => client.SaveChannelAsync(cid, channel)))
+                {
+                    state.AdminChannel = cid ?? app.Channels.LastOrDefault(c => c.Name == channel.name)?.Id ?? state.AdminChannel;
+                    state.CloseModal(); LiveShell.Sync(state, app); toast("频道已保存");
+                }
+                break;
+            case "click":
+                if (!app.Channels.Any(c => c.Id == state.AdminChannel)) break;
+                state.PendingDeleteChannel = state.AdminChannel; state.Open("channel-delete"); break;
+            case "confirm-delete-channel":
+                if (await session.AdminAsync(client => client.DeleteChannelAsync(state.PendingDeleteChannel)))
+                { state.PendingDeleteChannel = ""; state.CloseModal(); LiveShell.Sync(state, app); toast("频道已删除"); }
+                break;
+            default: state.Activate(hit); break;
+        }
+        return true;
+    }
+}

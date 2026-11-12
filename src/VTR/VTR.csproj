@@ -16,10 +16,10 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <NoWarn>CA1416;WFO1000</NoWarn>
   </PropertyGroup>
-  <!-- Batch 8A includes only the control and room/audio services needed by the shell. -->
+  <!-- Live shell services and local preferences; demo rendering remains isolated. -->
   <ItemGroup>
     <Compile Remove="Services/**/*.cs;Config/**/*.cs;third_party/**/*.cs;UI/ViewState.cs" />
-    <Compile Include="Services/ControlClient.cs;Services/ControlModels.cs;Services/RoomVoice.cs;Services/AudioService.cs" />
+    <Compile Include="Services/ControlClient.cs;Services/ControlModels.cs;Services/RoomVoice.cs;Services/AudioService.cs;Services/InputMapping.cs;Services/VrSnapshot.cs;Config/AppConfig.cs;Config/CredentialStore.cs" />
     <PackageReference Include="Livekit.Rtc.Dotnet" Version="0.1.4" />
     <PackageReference Include="NAudio" Version="2.2.1" />
   </ItemGroup>

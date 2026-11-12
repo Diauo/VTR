@@ -33,3 +33,12 @@ public sealed record RoleInfo
 }
 
 public sealed record SessionUser(string Id, string Name, bool IsAdmin, RoleInfo[] Roles);
+
+public sealed record AdminUser(string Id, string Name, string Status);
+public sealed record AdminSession(string Identity, string Callsign)
+{
+    [JsonPropertyName("user_id")] public string? UserId { get; init; }
+    public string[] Channels { get; init; } = [];
+    public bool Muted { get; init; }
+}
+public sealed record AdminSnapshot(AdminUser[] Users, AdminSession[] Online);

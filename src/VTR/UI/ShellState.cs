@@ -8,7 +8,15 @@ namespace VTR.UI;
 public class ShellState
 {
     public AppState? Live;
-    public int ChannelScroll;
+    public int MenuScroll;
+    public int ChannelScroll, AdminChannelScroll, RoleScroll, RoleChannelScroll, RoleMemberScroll, EditRoleScroll;
+    public bool NewRoleDraft;
+    public string PendingDeleteChannel = "";
+    public readonly Dictionary<string, string> MemberLabels = new();
+    public readonly Dictionary<string, string> MemberUserIds = new();
+    public readonly Dictionary<string, string[]> DeviceOptions = new();
+    public string MemberLabel(string key) => MemberLabels.GetValueOrDefault(key, key);
+    public IEnumerable<string> RealChannelIds => Live?.Channels.Select(c => c.Id) ?? ChannelNames;
     public float? MicLevel;
     public readonly Dictionary<string, float> MemberLevels = new();
     public VTR.Services.ChannelRow? CurrentChannel => Live?.Channels.FirstOrDefault(c => c.Id == Selected);
@@ -40,9 +48,10 @@ public class ShellState
     public bool RoleCanSave => !string.IsNullOrWhiteSpace(Fields["role-name"]);
     public bool EditorCanSave => true;
     public IEnumerable<string> AvailableRoles => RoleLabels.Keys;
+    public IEnumerable<string> CatalogRoles => Live?.Roles.Select(r => r.Id) ?? AvailableRoles;
     public bool LastAdminRole(string role) => RoleAdmins.GetValueOrDefault(role) && RoleAdmins.Values.Count(admin => admin) == 1;
     public string OwnRole => Live != null ? Live.OwnRole : MemberRoles.GetValueOrDefault("指挥官")?.FirstOrDefault() is string role ? RoleLabel(role) : "无身份";
-    public IEnumerable<string> MembersInRole => Members.Where(m => MemberRoles.GetValueOrDefault(m.Name)?.Contains(SelectedRole) == true).Select(m => m.Name);
+    public IEnumerable<string> MembersInRole => Live != null ? Live.Roles.FirstOrDefault(r => r.Id == SelectedRole)?.Members ?? [] : Members.Where(m => MemberRoles.GetValueOrDefault(m.Name)?.Contains(SelectedRole) == true).Select(m => m.Name);
     public void SelectMember(string name, bool shift = false, bool control = false)
     {
         int index = Members.FindIndex(m => m.Name == name);
@@ -62,8 +71,8 @@ public class ShellState
     }
     public void SelectRole(string role)
     {
-        SelectedRole = role; Switches["role-admin"] = RoleAdmins[role]; Fields["role-name"] = RoleLabel(role); Fields["role-description"] = RoleDescriptions[role];
-        foreach (string ch in ChannelNames) Switches["role-channel:" + ch] = RoleChannels[role].Contains(ch);
+        NewRoleDraft = false; RoleMemberScroll = 0; SelectedRole = role; Switches["role-admin"] = RoleAdmins[role]; Fields["role-name"] = RoleLabel(role); Fields["role-description"] = RoleDescriptions[role];
+        foreach (string ch in RealChannelIds) Switches["role-channel:" + ch] = RoleChannels[role].Contains(ch);
         RoleMember = MembersInRole.FirstOrDefault() ?? "";
     }
     public int SoftCapacity = 80, MemberScroll;
@@ -109,7 +118,7 @@ public class ShellState
     }
     public void Open(string modal) { CloseMenu(); Focus = ""; Talking = false; Modals.Add(modal); }
     public void CloseModal() { if (Modals.Count > 0) Modals.RemoveAt(Modals.Count - 1); CloseMenu(); Focus = ""; }
-    public void CloseMenu() { MenuKey = ""; MenuItems.Clear(); ParentMenuItems.Clear(); }
+    public void CloseMenu() { MenuScroll = 0; MenuKey = ""; MenuItems.Clear(); ParentMenuItems.Clear(); }
     public void Escape() { if (Modal.Length > 0) CloseModal(); }
     public void Activate(Hit h, bool shift = false, bool control = false)
     {
@@ -126,7 +135,7 @@ public class ShellState
             case "new-role":
                 string created = "role-" + Guid.NewGuid().ToString("N");
                 RoleLabels[created] = "新角色"; RoleDescriptions[created] = ""; RoleAdmins[created] = false; RoleChannels[created] = [];
-                SelectRole(created); break;
+                SelectRole(created); NewRoleDraft = Live != null; break;
             case "role": SelectRole(value); break;
             case "role-member": RoleMember = value; break;
             case "remove-role-member": if (MemberRoles.TryGetValue(RoleMember, out var roles)) roles.Remove(SelectedRole); RoleMember = MembersInRole.FirstOrDefault() ?? ""; break;
@@ -160,14 +169,14 @@ public class ShellState
                 if (MenuKey == "grant") break;
                 ParentMenuItems = new(MenuItems); ParentMenuAt = MenuAt; MenuItems.Clear();
                 MenuKey = "grant";
-                foreach (string role in AvailableRoles) MenuItems.Add(((SelectedMembers.Count > 0 && SelectedMembers.All(i => MemberRoles.GetValueOrDefault(Members[i].Name)?.Contains(role) == true) ? "✓ " : "") + RoleLabel(role), "grant-role", role, Admin)); break;
+                foreach (string role in CatalogRoles) MenuItems.Add(((SelectedMembers.Count > 0 && SelectedMembers.All(i => MemberRoles.GetValueOrDefault(Members[i].Name)?.Contains(role) == true) ? "✓ " : "") + RoleLabel(role), "grant-role", role, Admin)); break;
             case "grant-role":
                 if (!Admin) break;
                 foreach (int index in SelectedMembers) { string name = Members[index].Name; if (!MemberRoles.ContainsKey(name)) MemberRoles[name] = []; MemberRoles[name].Add(value); LastGrantedRole[name] = value; }
                 break;
             case "temporary-menu":
                 MenuKey = "temporary"; MenuAt = new(h.Bounds.X, h.Bounds.Bottom);
-                foreach (string ch in new[] { "公共频道", "指挥频道", "后勤频道", "保障频道", "医疗频道" }.Where(ch => !TemporaryChannels.Contains(ch))) MenuItems.Add((ch, "add-temporary", ch, true)); break;
+                foreach (string ch in (Live?.Channels.Where(c => c.Kind == "voice" && c.CanEnter && c.CanTransmit).Select(c => c.Id) ?? new[] { "公共频道", "指挥频道", "后勤频道", "保障频道", "医疗频道" }).Where(ch => !TemporaryChannels.Contains(ch))) MenuItems.Add((ChannelName(ch), "add-temporary", ch, true)); break;
             case "add-temporary": TemporaryChannels.Add(value); TemporaryScroll = Math.Max(0, TemporaryChannels.Count - 2); break;
             case "delete-temporary": TemporaryChannels.Remove(value); TemporaryScroll = Math.Min(TemporaryScroll, Math.Max(0, TemporaryChannels.Count - 2)); break;
             case "temporary-scroll": TemporaryScroll = Math.Clamp(TemporaryScroll + int.Parse(value), 0, Math.Max(0, TemporaryChannels.Count - 2)); break;
@@ -202,8 +211,15 @@ public class ShellState
                 CloseMenu(); MenuKey = "move"; MenuAt = new PointF(h.Bounds.X, h.Bounds.Y);
                 foreach (var channel in new[] { "全体广播", "公共频道", "指挥频道" }) MenuItems.Add((channel, "menu-action", channel, true)); break;
             case "menu-action": CloseMenu(); break;
-            case "new-channel": EditingChannel = ""; Fields["channel-name"] = ""; Fields["description"] = ""; Choices["kind"] = "voice"; EditRoles.Clear(); Open("edit"); break;
-            case "edit-channel": EditingChannel = AdminChannel; Fields["channel-name"] = AdminChannel; Choices["kind"] = AdminChannel == "全体广播" ? "broadcast" : "voice"; EditRoles.Clear(); EditRoles.UnionWith(ChannelRoles.GetValueOrDefault(AdminChannel) ?? new HashSet<string>()); Open("edit"); break;
+            case "new-channel": EditRoleScroll = 0; Fields["capacity"] = "80"; EditingChannel = ""; Fields["channel-name"] = ""; Fields["description"] = ""; Choices["kind"] = "voice"; EditRoles.Clear(); Open("edit"); break;
+            case "edit-channel":
+                EditRoleScroll = 0;
+                var channelDraft = Live?.Channels.FirstOrDefault(c => c.Id == AdminChannel);
+                if (Live != null && channelDraft == null) break;
+                EditingChannel = AdminChannel; Fields["channel-name"] = ChannelName(AdminChannel);
+                if (Live != null) Fields["description"] = channelDraft?.Description ?? "";
+                Fields["capacity"] = (channelDraft?.SoftLimit ?? 80).ToString(CultureInfo.InvariantCulture);
+                Choices["kind"] = channelDraft?.Kind ?? (AdminChannel == "全体广播" ? "broadcast" : "voice"); EditRoles.Clear(); EditRoles.UnionWith(ChannelRoles.GetValueOrDefault(AdminChannel) ?? new HashSet<string>()); Open("edit"); break;
             case "playback": Playback = value; break;
             case "broadcast-busy": BroadcastBusy = !BroadcastBusy; break;
             case "upload": Sliders["upload"] = 100; break;
@@ -212,12 +228,12 @@ public class ShellState
     public void OpenDropdown(string key, RectangleF bounds)
     {
         CloseMenu(); MenuKey = key; MenuAt = new PointF(bounds.X, bounds.Bottom + 2);
-        string[] options = key switch
+        string[] options = DeviceOptions.GetValueOrDefault(key) ?? (key switch
         {
             "input" => ["系统默认麦克风", "头戴麦克风", "USB 麦克风"],
             "output" => ["系统默认扬声器", "头戴耳机", "USB 扬声器"],
             _ => []
-        };
+        });
         foreach (string option in options) MenuItems.Add((option, "choose", key + "|" + option, true));
     }
     public void ContextMenu(Hit h, PointF at)
@@ -226,7 +242,14 @@ public class ShellState
         CloseMenu(); MenuAt = at; MenuKey = h.Action;
         if (Live != null)
         {
-            if (h.Action == "member") { SelectMember(h.Value); return; }
+            if (h.Action == "member")
+            {
+                int index = Members.FindIndex(m => m.Name == h.Value);
+                if (!SelectedMembers.Contains(index)) SelectMember(h.Value);
+                Member = h.Value;
+                if (Admin) MenuItems.Add(("授予身份 ▸", "grant-menu", "", true));
+                return;
+            }
             Selected = h.Value;
             var channel = CurrentChannel;
             bool allowed = channel?.CanEnter == true;

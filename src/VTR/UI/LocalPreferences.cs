@@ -1,0 +1,82 @@
+using VTR.Config;
+using VTR.Services;
+
+namespace VTR.UI;
+
+public sealed class LocalPreferences(AppConfig config, ShellState state)
+{
+    public static readonly string[] Functions = ["发射", "向前循环切换", "向后循环切换"];
+    static readonly string[] Codes = ["ptt", "next", "previous"];
+    static readonly string[] Announcements = ["关", "提示音", "简称", "全名", "提示音+简称"];
+    public InputMapping Mapping { get; private set; } = new() { Bindings = config.Bindings };
+
+    public void Load()
+    {
+        state.Fields["address"] = config.ServerApi; state.Fields["callsign"] = config.Callsign;
+        state.Choices["auth"] = new[] { "匿名", "令牌", "账号" }[Math.Clamp(config.AuthMode, 0, 2)];
+        if (config.AuthMode == 1) state.Fields["token"] = config.AuthSecret;
+        if (config.AuthMode == 2)
+        {
+            var credentials = config.AuthSecret.Split(':', 2);
+            state.Fields["username"] = credentials[0]; state.Fields["password"] = credentials.ElementAtOrDefault(1) ?? "";
+        }
+        state.Switches["remember"] = config.RememberLogin; state.Switches["auto"] = config.AutoLogin;
+        state.Sliders["cache"] = config.CacheLimitMb; state.Sliders["enter"] = (float)config.OnM;
+        state.Sliders["exit"] = (float)config.OffM; state.Sliders["debounce"] = config.DebounceMs;
+        state.Choices["announce"] = Announcements[Math.Clamp(config.Feedback, 0, 4)];
+        state.TemporaryChannels.Clear(); state.TemporaryChannels.AddRange(config.TemporaryChannels.Distinct());
+        foreach (var key in state.Switches.Keys.Where(k => k.StartsWith("map:") || k.StartsWith("temp:")).ToArray()) state.Switches.Remove(key);
+        foreach (var binding in config.Bindings.Where(b => b.Valid))
+        {
+            int index = Array.IndexOf(Codes, binding.Func);
+            string key = binding.Func == "temporary" ? "temp:" + binding.ChannelId : index >= 0 ? "map:" + Functions[index] : "";
+            if (key.Length == 0) continue;
+            state.Switches[key + ":left"] = binding.Hand == "left";
+            state.Switches[key + ":right"] = binding.Hand == "right";
+            state.Switches[key + ":trigger"] = binding.Trigger; state.Switches[key + ":grip"] = binding.Grip;
+        }
+        Rebuild();
+    }
+
+    public string SaveMappings(string? path = null)
+    {
+        var bindings = new List<InputBinding>();
+        bool missing = false;
+        void Add(string key, string func, string? channel = null)
+        {
+            if (!state.MappingCanTrigger(key)) { missing = true; return; }
+            bindings.Add(new() { Func = func, Hand = state.Switches.GetValueOrDefault(key + ":left") ? "left" : "right",
+                Trigger = state.Switches.GetValueOrDefault(key + ":trigger"), Grip = state.Switches.GetValueOrDefault(key + ":grip"), ChannelId = channel });
+        }
+        for (int i = 0; i < Functions.Length; i++) Add("map:" + Functions[i], Codes[i]);
+        foreach (string channel in state.TemporaryChannels) Add("temp:" + channel, "temporary", channel);
+        config.Bindings = bindings.ToArray(); config.TemporaryChannels = bindings.Where(b => b.Func == "temporary").Select(b => b.ChannelId!).ToArray();
+        config.OnM = state.Sliders["enter"]; config.OffM = Math.Max(config.OnM, state.Sliders["exit"]);
+        config.DebounceMs = (int)state.Sliders["debounce"]; config.Feedback = Math.Max(0, Array.IndexOf(Announcements, state.Choices["announce"]));
+        config.Save(path); Rebuild();
+        return missing ? "未选择手柄的行未保存" : "映射已保存";
+    }
+
+    public void SaveSettings(string? path = null)
+    {
+        config.Input = DeviceNumber("input"); config.Output = DeviceNumber("output");
+        config.CacheLimitMb = (int)Math.Clamp(state.Sliders["cache"], 50, 1000);
+        config.RememberLogin = state.Switches["remember"]; config.AutoLogin = state.Switches["auto"];
+        SaveLogin(); config.Save(path);
+    }
+    public void SaveLogin()
+    {
+        config.ServerApi = state.Fields["address"]; config.Callsign = state.Fields["callsign"];
+        config.AuthMode = Math.Max(0, Array.IndexOf(new[] { "匿名", "令牌", "账号" }, state.Choices["auth"]));
+        config.AuthSecret = config.AuthMode switch { 1 => state.Fields["token"], 2 => state.Fields["username"] + ":" + state.Fields["password"], _ => "" };
+    }
+    public int DeviceNumber(string key) => Math.Max(-1, Array.IndexOf(state.DeviceOptions.GetValueOrDefault(key) ?? [], state.Choices[key]) - 1);
+    public void LoadDevices(string[] input, string[] output)
+    {
+        state.DeviceOptions["input"] = new[] { "系统默认麦克风" }.Concat(input).ToArray();
+        state.DeviceOptions["output"] = new[] { "系统默认扬声器" }.Concat(output).ToArray();
+        state.Choices["input"] = state.DeviceOptions["input"].ElementAtOrDefault(config.Input + 1) ?? state.DeviceOptions["input"][0];
+        state.Choices["output"] = state.DeviceOptions["output"].ElementAtOrDefault(config.Output + 1) ?? state.DeviceOptions["output"][0];
+    }
+    void Rebuild() { Mapping.Reset(); Mapping = new() { Bindings = config.Bindings }; }
+}

@@ -1660,13 +1660,22 @@ def admin_create_channel(body: ChannelIn, request: Request):
 def admin_patch_channel(cid: str, body: dict, request: Request):
     require_admin(request)
     allowed = {"name", "description", "tags", "access", "priority", "soft_limit",
-               "max_transmitters", "bindings", "role_ids"}
+               "max_transmitters", "bindings", "role_ids", "kind"}
     patch = {k: v for k, v in body.items() if k in allowed}
     with tx() as c:
         ch = c.execute("SELECT * FROM channels WHERE id=?", (cid,)).fetchone()
         if not ch:
             raise HTTPException(404, "频道不存在")
-        if ch["kind"] == "broadcast" and "bindings" in patch:
+        kind = patch.get("kind", ch["kind"])
+        if kind not in ("voice", "broadcast"):
+            raise HTTPException(400, "kind 只能是 voice 或 broadcast")
+        if kind != ch["kind"]:
+            # Changing a live room's semantics would invalidate its issued media recipe.
+            if c.execute("SELECT 1 FROM session_channels WHERE channel_id=?", (cid,)).fetchone():
+                raise HTTPException(409, "请先让所有成员退出频道，再修改频道类型")
+            if kind == "broadcast" and json.loads(ch["bindings"]) and "bindings" not in patch:
+                raise HTTPException(400, "请先清空频道绑定，再改为广播频道")
+        if kind == "broadcast" and "bindings" in patch:
             raise HTTPException(400, "广播频道不允许绑定")
         sessions = c.execute("SELECT * FROM sessions").fetchall()
         before = {s["sid"]: media_rooms(c, s["sid"]) for s in sessions}

@@ -41,7 +41,7 @@ check("匿名 join", st == 200 and j.get("sid"), (st, j))
 sid = j.get("sid")
 check("中文呼号保留", j.get("callsign") == "测试员·甲", j.get("callsign"))
 check("能看到公共频道", any(c["kind"] == "voice" for c in j["channels"]), j.get("channels"))
-voice = next(c for c in j["channels"] if c["kind"] == "voice")
+voice = next(c for c in j["channels"] if c["kind"] == "voice" and c.get("canEnter", True))
 
 # 2. 配方
 st, rc = call("/api/session/select-channel", {"sid": sid, "channel_id": voice["id"]})

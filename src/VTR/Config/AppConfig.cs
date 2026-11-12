@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
+using VTR.Services;
 
 namespace VTR.Config;
 
@@ -7,7 +9,7 @@ namespace VTR.Config;
 public sealed class AppConfig
 {
     /// <summary>控制服务地址（REST）。媒体地址由服务器在 join 时下发。</summary>
-    public string ServerApi { get; set; } = "http://211.136.195.100:49091";
+    public string ServerApi { get; set; } = "http://127.0.0.1:49061";
 
     /// <summary>呼号：首次使用自动生成，允许中文与符号，仅用于显示。</summary>
     public string Callsign { get; set; } = "";
@@ -24,6 +26,12 @@ public sealed class AppConfig
     public bool LeftHand { get; set; } = true;
     public bool RightHand { get; set; } = true;
     public int[] Mapping { get; set; } = { 0, 1, 2, 0 };
+    public InputBinding[] Bindings { get; set; } =
+    [new() { Func = "ptt", Hand = "left", Trigger = true },
+     new() { Func = "next", Hand = "left", Grip = true },
+     new() { Func = "previous", Hand = "right", Grip = true }];
+    public string[] TemporaryChannels { get; set; } = [];
+    public int CacheLimitMb { get; set; } = 200;
     public int Feedback { get; set; } = 2;
     public bool RememberLogin { get; set; } = true;
     public bool AutoLogin { get; set; }
@@ -39,13 +47,14 @@ public sealed class AppConfig
 
     private static string FilePath => Path.Combine(AppContext.BaseDirectory, "vtr.cfg");
 
-    public static AppConfig Load()
+    public static AppConfig Load(string? path = null)
     {
         var cfg = new AppConfig();
         try
         {
-            if (!File.Exists(FilePath)) return cfg;
-            foreach (var raw in File.ReadAllLines(FilePath, Encoding.UTF8))
+            path ??= FilePath;
+            if (!File.Exists(path)) return cfg;
+            foreach (var raw in File.ReadAllLines(path, Encoding.UTF8))
             {
                 var line = raw.Trim();
                 if (line.Length == 0 || line.StartsWith('#')) continue;
@@ -55,6 +64,9 @@ public sealed class AppConfig
                 var v = line[(i + 1)..].Trim();
                 switch (k)
                 {
+                    case "bindings": cfg.Bindings = (JsonSerializer.Deserialize<InputBinding[]>(v) ?? []).Where(b => b.Valid).ToArray(); break;
+                    case "temporary_channels": cfg.TemporaryChannels = JsonSerializer.Deserialize<string[]>(v) ?? []; break;
+                    case "cache_limit_mb": if (int.TryParse(v, out var cache)) cfg.CacheLimitMb = Math.Clamp(cache, 50, 1000); break;
                     case "remember_login": cfg.RememberLogin = v == "1"; break;
                     case "auto_login": cfg.AutoLogin = v == "1"; break;
                     case "mapping_enabled": cfg.MappingEnabled = v == "1"; break;
@@ -84,33 +96,35 @@ public sealed class AppConfig
         return cfg;
     }
 
-    public void Save()
+    public void Save(string? path = null)
     {
-        try
-        {
-            var sb = new StringBuilder();
-            sb.AppendLine("# VTR 本地配置（权限与频道由服务器决定）");
-            sb.AppendLine("api=" + ServerApi);
-            sb.AppendLine("callsign=" + Callsign);
-            sb.AppendLine("auth_mode=" + AuthMode);
-            // Credentials use current-user Windows DPAPI; never persist cleartext credentials.
-            CredentialStore.Save(ServerApi, AuthMode, AuthSecret, RememberLogin);
-            sb.AppendLine("remember_login=" + (RememberLogin ? "1" : "0"));
-            sb.AppendLine("auto_login=" + (AutoLogin && RememberLogin ? "1" : "0"));
-            sb.AppendLine("mapping_enabled=" + (MappingEnabled ? "1" : "0"));
-            sb.AppendLine("left_hand=" + (LeftHand ? "1" : "0"));
-            sb.AppendLine("right_hand=" + (RightHand ? "1" : "0"));
-            sb.AppendLine("feedback=" + Feedback);
-            sb.AppendLine("mapping=" + string.Join(',', Mapping));
-            sb.AppendLine("short_names=" + System.Text.Json.JsonSerializer.Serialize(ShortNames));
-            sb.AppendLine("ptt_mode=" + PttMode);
-            sb.AppendLine("on_m=" + OnM.ToString("0.00", CultureInfo.InvariantCulture));
-            sb.AppendLine("off_m=" + OffM.ToString("0.00", CultureInfo.InvariantCulture));
-            sb.AppendLine("debounce_ms=" + DebounceMs);
-            sb.AppendLine("input=" + Input);
-            sb.AppendLine("output=" + Output);
-            File.WriteAllText(FilePath, sb.ToString(), Encoding.UTF8);
-        }
-        catch { }
+        var sb = new StringBuilder();
+        sb.AppendLine("# VTR 本地配置（权限与频道由服务器决定）");
+        sb.AppendLine("api=" + ServerApi);
+        sb.AppendLine("callsign=" + Callsign);
+        sb.AppendLine("auth_mode=" + AuthMode);
+        // Credentials use current-user Windows DPAPI; never persist cleartext credentials.
+        CredentialStore.Save(ServerApi, AuthMode, AuthSecret, RememberLogin);
+        sb.AppendLine("remember_login=" + (RememberLogin ? "1" : "0"));
+        sb.AppendLine("auto_login=" + (AutoLogin ? "1" : "0"));
+        sb.AppendLine("mapping_enabled=" + (MappingEnabled ? "1" : "0"));
+        sb.AppendLine("left_hand=" + (LeftHand ? "1" : "0"));
+        sb.AppendLine("right_hand=" + (RightHand ? "1" : "0"));
+        sb.AppendLine("feedback=" + Feedback);
+        sb.AppendLine("bindings=" + JsonSerializer.Serialize(Bindings.Where(b => b.Valid)));
+        sb.AppendLine("temporary_channels=" + JsonSerializer.Serialize(TemporaryChannels));
+        sb.AppendLine("cache_limit_mb=" + CacheLimitMb);
+        sb.AppendLine("mapping=" + string.Join(',', Mapping));
+        sb.AppendLine("short_names=" + System.Text.Json.JsonSerializer.Serialize(ShortNames));
+        sb.AppendLine("ptt_mode=" + PttMode);
+        sb.AppendLine("on_m=" + OnM.ToString("0.00", CultureInfo.InvariantCulture));
+        sb.AppendLine("off_m=" + OffM.ToString("0.00", CultureInfo.InvariantCulture));
+        sb.AppendLine("debounce_ms=" + DebounceMs);
+        sb.AppendLine("input=" + Input);
+        sb.AppendLine("output=" + Output);
+        string target = path ?? FilePath;
+        string temporary = target + ".tmp";
+        File.WriteAllText(temporary, sb.ToString(), Encoding.UTF8);
+        File.Move(temporary, target, true);
     }
 }

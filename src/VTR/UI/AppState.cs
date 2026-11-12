@@ -9,6 +9,7 @@ public sealed class AppState
     // Reuse the existing MembersAsync return type to preserve its public signature.
     public List<ControlClient.Member> Members = new();
     public List<RoleInfo> Roles = new();
+    public AdminSnapshot? Administration;
     public string? TxChannelId;
     public HashSet<string> Listening = new();
     public string Status = "未连接";

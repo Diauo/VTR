@@ -191,6 +191,7 @@ sealed class Server : HttpMessageHandler
             return Reply(new { sid = "sid-" + Logins.Count, identity = "self", callsign = "真实呼号", channels = Rows(), server = new { ws = "ws://unit.test", audioCacheLimitMB = 200 }, user = Guest ? null : new { id = "u", name = "account", isAdmin = Admin, roles = Roles() } });
         }
         if (Expired) return Reply(new { detail = "expired" }, 401);
+        if (path == "/api/admin/state") return Reply(new { users = new[] { new { id = "u", name = "account", status = "active" } }, online = Array.Empty<object>() });
         if (path == "/api/channels") return Reply(new { channels = Rows() });
         if (path == "/api/roles" || path == "/api/session/roles") return Reply(Roles());
         if (path == "/api/session/channels") return Reply(new { txChannelId = tx, channels = listening.Select(id => new { id, name = id, kind = "voice", role = "listen", muted = false, talkAllowed = true }) });
