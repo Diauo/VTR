@@ -20,14 +20,29 @@ credentials(kind=token, expires_at)  临时 token 30 天滚动有效
 
 ## 二、转正
 
-```
-POST /api/account/promote { token, username, password }
-```
+**指纹只负责临时身份**：转正后本机绑定从 `user_devices` 退役到 `device_history`
+（`fp_hash + user_id + first_seen + last_seen + retired_at`），同一台机器再走匿名会得到一个**全新的临时用户**，
+不会继承正式账号；管理员仍可按账号查到这台机器用过的指纹。
+
+`POST /api/account/promote {sid|token, username, password}`
 
 - 同一个 `user_id` 原地转正（`kind` 改 permanent），**保留全部角色与历史**。
 - token 去掉有效期，同时写入 password 凭据，之后可用账号密码登录。
 - 用户名允许重名：后端只用 `users.id` 做关联，显示层不做唯一性约束。
 - 临时用户可以拥有普通角色，**不能拥有管理角色**（服务端硬拒，提示先转正）。
+
+## 二·四、三种登录方式互不借用凭据
+
+客户端严格按用户选择的入口执行，不做任何「自动挑一条能登上的路」：
+
+| 入口 | 发送什么 | 身份来源 |
+|------|----------|----------|
+| 匿名 | 设备指纹（MAC + MachineGuid） | 服务端按指纹延续/新建临时用户 |
+| 令牌 | 用户填/记住的令牌 | 令牌所属账号 |
+| 账号 | 用户名 + 密码 | 账号 |
+
+「记住的令牌」不会被匿名入口读取，匿名领取的临时 token 也不覆盖令牌槽位。
+因此三种方式可以分别登录三个不同账号，互不污染。
 
 ## 二·五、客户端「账号」窗口（转正 / 改密码）
 

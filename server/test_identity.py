@@ -95,6 +95,34 @@ class IdentityTests(unittest.TestCase):
                          self.request)
         self.assertEqual(again["user"]["id"], claim["userId"])
 
+    def test_promoted_device_starts_a_fresh_temp_identity(self):
+        fp = dict(device="02:00:00:00:AB:01", hwid="IDS-PROMOTE-1")
+        claim = api.device_claim(api.DeviceClaimIn(callsign="待转正", **fp), self.request)
+        joined = api.join(api.JoinIn(mode="token", token=claim["token"], callsign="待转正", **fp),
+                          self.request)
+        api.promote_account(api.PromoteIn(sid=joined["sid"], username="已转正", password="secret123"),
+                            self.request)
+        # 转正后同一台机器再匿名：应得到一个新的临时身份，而不是继承正式账号
+        again = api.join(api.JoinIn(mode="anon", callsign="路人", **fp), self.request)
+        self.assertEqual(again["user"]["kind"], "temp")
+        self.assertNotEqual(again["user"]["id"], claim["userId"])
+        self.assertEqual(again["user"]["roles"], [])
+        # 指纹关联仍可查：历史表保留「这台机器曾经是已转正」
+        with api.tx() as c:
+            rows = c.execute("SELECT user_id FROM device_history WHERE user_id=?", (claim["userId"],)).fetchall()
+            self.assertEqual(len(rows), 1)
+            self.assertFalse(c.execute("SELECT 1 FROM user_devices WHERE user_id=?",
+                                       (claim["userId"],)).fetchone())
+        # 令牌登录仍然指向正式账号（身份来自令牌，不来自指纹）
+        back = api.join(api.JoinIn(mode="token", token=claim["token"], callsign="已转正", **fp),
+                        self.request)
+        self.assertEqual(back["user"]["id"], claim["userId"])
+        self.assertEqual(back["user"]["kind"], "permanent")
+        # 管理员仍能按账号查到这台机器的指纹（历史绑定参与查询）
+        with api.tx() as c:
+            self.assertEqual(len(api.user_devices_for(c, claim["userId"])), 1)
+            self.assertEqual(len(api.user_devices_for(c, again["user"]["id"])), 1)
+
     def test_temp_user_cannot_be_admin(self):
         claim = self.claim()
         rid = self.role_admin = None

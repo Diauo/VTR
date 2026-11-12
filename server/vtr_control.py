@@ -181,9 +181,12 @@ CREATE TABLE IF NOT EXISTS users(
 CREATE TABLE IF NOT EXISTS credentials(
   user_id TEXT NOT NULL, kind TEXT NOT NULL, secret TEXT NOT NULL,
   created_at REAL NOT NULL, expires_at REAL, PRIMARY KEY(user_id, kind));
-CREATE TABLE IF NOT EXISTS user_devices(
+CREATE TABLE IF NOT EXISTS user_devices(        -- 当前生效的临时身份绑定（一机一行）
   user_id TEXT NOT NULL, fp_hash TEXT NOT NULL, first_seen REAL NOT NULL, last_seen REAL NOT NULL,
   PRIMARY KEY(fp_hash));
+CREATE TABLE IF NOT EXISTS device_history(      -- 退役绑定：转正/换机后仍可查「这台机器曾经是谁」
+  user_id TEXT NOT NULL, fp_hash TEXT NOT NULL, first_seen REAL NOT NULL, last_seen REAL NOT NULL,
+  retired_at REAL NOT NULL, PRIMARY KEY(fp_hash, user_id));
 CREATE TABLE IF NOT EXISTS channels(
   id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT DEFAULT '',
   tags TEXT DEFAULT '[]', kind TEXT DEFAULT 'voice', access TEXT DEFAULT 'public',
@@ -259,6 +262,15 @@ def migrate(c: sqlite3.Connection, bootstrap_roles: bool = True) -> None:
     c.execute("CREATE TABLE IF NOT EXISTS user_devices("
               "user_id TEXT NOT NULL, fp_hash TEXT NOT NULL, first_seen REAL NOT NULL,"
               " last_seen REAL NOT NULL, PRIMARY KEY(fp_hash))")
+    c.execute("CREATE TABLE IF NOT EXISTS device_history("
+              "user_id TEXT NOT NULL, fp_hash TEXT NOT NULL, first_seen REAL NOT NULL,"
+              " last_seen REAL NOT NULL, retired_at REAL NOT NULL, PRIMARY KEY(fp_hash, user_id))")
+    # 指纹只负责临时身份：历史遗留的「指纹指向正式账号」一律退役到历史表
+    for row in c.execute("SELECT d.* FROM user_devices d JOIN users u ON u.id=d.user_id "
+                         "WHERE u.kind='permanent'").fetchall():
+        c.execute("INSERT OR REPLACE INTO device_history VALUES(?,?,?,?,?)",
+                  (row["user_id"], row["fp_hash"], row["first_seen"], row["last_seen"], now()))
+        c.execute("DELETE FROM user_devices WHERE fp_hash=?", (row["fp_hash"],))
     # 广播频道必须有角色；历史遗留的空广播自动挂到管理角色上。
     admin_role = c.execute("SELECT id FROM roles WHERE is_admin=1 ORDER BY created_at LIMIT 1").fetchone()
     if admin_role:
@@ -381,18 +393,35 @@ def issue_user_token(c: sqlite3.Connection, uid: str, expires_at: float | None) 
     return token
 
 
+def user_devices_for(c: sqlite3.Connection, user_id: str) -> list[str]:
+    """账号关联过的全部指纹：生效中的 + 已退役的（管理员找回用）。"""
+    return [r["fp_hash"] for r in c.execute(
+        "SELECT fp_hash FROM user_devices WHERE user_id=? "
+        "UNION SELECT fp_hash FROM device_history WHERE user_id=? ORDER BY 1",
+        (user_id, user_id)).fetchall()]
+
+
+def retire_device(c: sqlite3.Connection, fp: str, user_id: str) -> None:
+    """把一条生效中的指纹绑定退役到历史表：指纹只负责临时身份，不负责找回正式账号。"""
+    dev = c.execute("SELECT * FROM user_devices WHERE fp_hash=? AND user_id=?", (fp, user_id)).fetchone()
+    if dev:
+        c.execute("INSERT OR REPLACE INTO device_history VALUES(?,?,?,?,?)",
+                  (user_id, fp, dev["first_seen"], dev["last_seen"], now()))
+        c.execute("DELETE FROM user_devices WHERE fp_hash=?", (fp,))
+
+
 def claim_device_user(c: sqlite3.Connection, fp: str, callsign: str):
-    """同一指纹只对应一个用户；不存在就新建临时用户并签发 30 天滚动 token。"""
+    """同一指纹只延续同一个临时用户；已转正/失效的绑定先退役，再建新的临时身份。"""
     dev = c.execute("SELECT * FROM user_devices WHERE fp_hash=?", (fp,)).fetchone()
     if dev:
         user = c.execute("SELECT * FROM users WHERE id=? AND status='active'", (dev["user_id"],)).fetchone()
-        if user:
+        if user and user["kind"] == "temp":
             c.execute("UPDATE user_devices SET last_seen=? WHERE fp_hash=?", (now(), fp))
-            if user["kind"] == "permanent":
-                return user, None, None
+            c.execute("UPDATE device_history SET last_seen=? WHERE fp_hash=? AND user_id=?",
+                      (now(), fp, user["id"]))
             token = issue_user_token(c, user["id"], now() + TEMP_TOKEN_TTL)
             return user, token, now() + TEMP_TOKEN_TTL
-        c.execute("DELETE FROM user_devices WHERE fp_hash=?", (fp,))
+        retire_device(c, fp, dev["user_id"])
     uid = new_id()
     c.execute("INSERT INTO users(id,name,status,created_at,is_admin,kind) "
               "VALUES(?,?,'active',?,0,'temp')", (uid, norm_callsign(callsign), now()))
@@ -1026,8 +1055,6 @@ def join(body: JoinIn, request: Request):
                 raise HTTPException(400, "缺少设备指纹，无法建立临时身份")
             callsign = norm_callsign(body.callsign)
             temp, issued_token, token_expires = claim_device_user(c, device_fp, callsign)
-            if temp["kind"] == "permanent":
-                raise HTTPException(403, "该设备已绑定正式账号，请用账号或 Token 登录")
             user_id, name = temp["id"], temp["name"]
         elif body.mode == "token":
             if not body.token:
@@ -1144,8 +1171,6 @@ def device_claim(body: DeviceClaimIn, request: Request):
         if ban:
             raise HTTPException(403, f"你已被移出本次行动，{int((ban['until']-now())/3600+1)} 小时后可再次加入")
         user, token, expires = claim_device_user(c, fp, body.callsign or "")
-        if token is None:
-            raise HTTPException(409, "该设备已绑定正式账号，请用账号或 Token 登录")
         return {"userId": user["id"], "name": user["name"], "kind": "temp",
                 "token": token, "tokenExpiresAt": expires}
 
@@ -1182,6 +1207,9 @@ def promote_account(body: PromoteIn, request: Request):
         c.execute("INSERT OR REPLACE INTO credentials(user_id,kind,secret,created_at,expires_at) "
                   "VALUES(?,'password',?,?,NULL)", (user["id"], hash_password(body.password), now()))
         c.execute("UPDATE credentials SET expires_at=NULL WHERE user_id=? AND kind='token'", (user["id"],))
+        # 指纹只用于临时身份：转正后解除本机绑定，历史保留供管理员查找。
+        for dev in c.execute("SELECT fp_hash FROM user_devices WHERE user_id=?", (user["id"],)).fetchall():
+            retire_device(c, dev["fp_hash"], user["id"])
         return {"userId": user["id"], "name": username, "kind": "permanent"}
 
 
@@ -2096,8 +2124,7 @@ def admin_state(request: Request):
         users = []
         for r in c.execute("SELECT id,name,status,kind,is_admin FROM users").fetchall():
             d = dict(r)
-            d["devices"] = [x["fp_hash"] for x in c.execute(
-                "SELECT fp_hash FROM user_devices WHERE user_id=?", (r["id"],)).fetchall()]
+            d["devices"] = user_devices_for(c, r["id"])
             d["lastSeen"] = c.execute("SELECT MAX(last_seen) FROM sessions WHERE user_id=?",
                                       (r["id"],)).fetchone()[0]
             d["roles"] = roles_for(c, r["id"])
@@ -2225,6 +2252,7 @@ def reap_temp_users(c: sqlite3.Connection) -> int:
             continue
         c.execute("DELETE FROM credentials WHERE user_id=?", (u["id"],))
         c.execute("DELETE FROM user_devices WHERE user_id=?", (u["id"],))
+        c.execute("DELETE FROM device_history WHERE user_id=?", (u["id"],))
         c.execute("DELETE FROM role_members WHERE user_id=?", (u["id"],))
         c.execute("DELETE FROM sessions WHERE user_id=?", (u["id"],))
         c.execute("DELETE FROM users WHERE id=?", (u["id"],))
