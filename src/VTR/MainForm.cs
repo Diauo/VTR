@@ -16,9 +16,19 @@ internal sealed class MainForm : Form
     readonly RoomVoice voice = new();
     readonly AudioService audio = new();
     readonly ConcurrentDictionary<string, (float Peak, DateTime Until)> speakers = new();
+    readonly PttController ptt = new();
+    readonly VrInputService vr = new();
+    readonly Dictionary<string, BgmService> bgms = new();
+    readonly ConcurrentDictionary<string, DateTime> remoteActivity = new();
+    VrSnapshot vrSample = new(false, float.NaN, float.NaN, false, false, false, false, 0, 0, "等待 SteamVR");
+    DateTime vrSampleAt;
+    Recipe? currentRecipe;
+    bool keyboardHeld, sideMouseHeld, buttonHeld, emergencyKeyHeld;
     float micPeak;
     bool shuttingDown, cleanedUp;
-    DateTime lastLevels;
+    DateTime lastLevels, lastBgmRefresh;
+    bool refreshingBgms, refreshingMediaRecipe;
+    readonly ToolTip statusTip = new();
     readonly System.Windows.Forms.Timer frame = new() { Interval = 40 };
     List<Hit> hits = [];
     Hit? pointer, dragging;
@@ -42,16 +52,40 @@ internal sealed class MainForm : Form
         adminActions = new AdminActions(state, app, control, ShowToast);
         control.Changed += SyncState;
         control.Toast += ShowToast;
-        voice.ConnectionLost += () => OnUi(() => { state.Talking = false; voice.SetTalking(false); control.Disconnect(); });
+        ptt.StateChanged += _ =>
+        {
+            state.Talking = ptt.IsOn;
+            voice.SetTalking(ptt.IsOn);
+            state.PttStatus = ptt.State + " · " + ptt.Reason;
+            state.PttSafeOff = ptt.State == PttState.SAFE_OFF;
+        };
+        voice.ConnectionLost += () => OnUi(() =>
+        {
+            if (!voice.PublisherReady) ptt.SetSafetyBlock("media", "发射房间断开，重连中");
+            SyncState();
+        });
+        voice.Changed += () => OnUi(SyncState);
+        voice.Connected += _ => OnUi(RefreshMediaRecipe);
+        voice.CaptureFailed += CaptureFailed;
+        voice.Log += Log.Info;
+        vr.Updated += sample => OnUi(() => { vrSample = sample; vrSampleAt = DateTime.UtcNow; UpdatePtt(); });
+        audio.CaptureFailed += CaptureFailed;
+        audio.CaptureRecovered += () => OnUi(() => ptt.SetSafetyBlock("capture", null));
+        audio.DeviceNotice += message => OnUi(() =>
+        {
+            state.Choices["input"] = state.DeviceOptions["input"][0]; config.Input = -1; ShowToast(message);
+        });
+        preferences.Mapping.Switch += SwitchFromVr;
         voice.RemoteStarted += (key, _) => audio.AddRemote(key);
         voice.RemoteEnded += key => { audio.RemoveRemote(key); speakers.TryRemove(key, out _); };
         voice.RemoteAudio += (key, pcm) =>
         {
             audio.PushRemote(key, pcm);
             float peak = pcm.Length == 0 ? 0 : pcm.Max(sample => Math.Abs((int)sample)) / 32768f;
-            speakers[key] = (peak, DateTime.UtcNow.AddMilliseconds(250));
+            speakers[key] = (peak, DateTime.UtcNow.AddMilliseconds(150));
+            if (peak > .005f) remoteActivity[key] = DateTime.UtcNow;
         };
-        audio.FrameReady += voice.PushMicFrame;
+        audio.FrameReady += pcm => { if (ptt.IsOn) voice.PushMicFrame(pcm); };
         audio.MicLevel += level => Volatile.Write(ref micPeak, level);
         AutoScaleMode = AutoScaleMode.None; DoubleBuffered = true; KeyPreview = true;
         ClientSize = new Size(S(1120), S(760));
@@ -59,12 +93,16 @@ internal sealed class MainForm : Form
         frame.Tick += (_, _) =>
         {
             if (state.Toast.Length > 0 && DateTime.UtcNow >= state.ToastUntil) { state.Toast = ""; Invalidate(); }
-            voice.SetTalking(state.Talking && app.Connected && !app.Reconnecting && !state.Emergency && voice.PublisherReady);
+            UpdatePtt();
+            foreach (var activity in remoteActivity.Where(a => DateTime.UtcNow - a.Value > TimeSpan.FromSeconds(1))) remoteActivity.TryRemove(activity.Key, out _);
+            bool duck = BgmDucking.ShouldDuck(remoteActivity, DateTime.UtcNow);
+            foreach (var bgm in bgms.Values) { bgm.DuckingEnabled = config.DuckingEnabled; bgm.Volume = state.Sliders["volume"] / 100; bgm.SetDucked(duck); }
+            if (DateTime.UtcNow - lastBgmRefresh >= TimeSpan.FromSeconds(2)) { lastBgmRefresh = DateTime.UtcNow; _ = RefreshBgmsAsync(); }
             if (DateTime.UtcNow - lastLevels >= TimeSpan.FromMilliseconds(200)) { lastLevels = DateTime.UtcNow; SyncState(); }
         };
         Shown += (_, _) =>
         {
-            frame.Start();
+            vr.Start(); frame.Start();
             if (config.AutoLogin && (config.AuthMode == 0 || config.AuthSecret.Length > 0)) Activate(new Hit { Action = "connect" });
         };
         Resize += (_, _) => { FinishEdit(); Invalidate(); };
@@ -109,8 +147,78 @@ internal sealed class MainForm : Form
             Cursor = hit?.Action == "channel" && app.Channels.FirstOrDefault(c => c.Id == hit.Value)?.CanEnter != true ? Cursors.No : hit?.Action == "field" ? Cursors.IBeam : hit is null ? Cursors.Default : Cursors.Hand;
         };
         MouseLeave += (_, _) => { state.Hover = ""; Invalidate(); };
-        MouseCaptureChanged += (_, _) => { if (!Capture && !releasing) ReleasePointer(); };
-        Deactivate += (_, _) => { ReleasePointer(); state.Talking = false; voice.SetTalking(false); Invalidate(); };
+        MouseCaptureChanged += (_, _) =>
+        {
+            if (!Capture && !releasing) { sideMouseHeld = buttonHeld = false; ptt.ReleaseSource(PttSource.MOUSE); ReleasePointer(); UpdatePtt(); }
+        };
+        Deactivate += (_, _) =>
+        {
+            keyboardHeld = sideMouseHeld = emergencyKeyHeld = false; ReleasePointer();
+            ptt.ReleaseSource(PttSource.KEYBOARD); ptt.ReleaseSource(PttSource.MOUSE);
+            UpdatePtt(); Invalidate();
+        };
+    }
+    async void RefreshMediaRecipe()
+    {
+        if (refreshingMediaRecipe || !app.Connected || shuttingDown) return;
+        refreshingMediaRecipe = true;
+        try { await control.RefreshRecipeAsync(); }
+        finally { refreshingMediaRecipe = false; }
+    }
+    void CaptureFailed(string reason)
+    {
+        // Close the track on the capture thread before waiting for the next UI tick.
+        voice.SetTalking(false);
+        OnUi(() => { ptt.SetSafetyBlock("capture", reason); SyncState(); });
+    }
+    void SwitchFromVr(int direction) => Activate(new Hit { Action = "switch-channel", Value = direction > 0 ? "next" : "prev" });
+    void UpdatePtt()
+    {
+        if (shuttingDown) return;
+        ptt.OnThresholdM = state.Sliders["enter"]; ptt.OffThresholdM = Math.Max(ptt.OnThresholdM, state.Sliders["exit"]);
+        ptt.DebounceMs = (int)state.Sliders["debounce"];
+        ptt.SetSource(PttSource.KEYBOARD, keyboardHeld);
+        ptt.SetSource(PttSource.MOUSE, buttonHeld || sideMouseHeld);
+        ptt.SetSafetyBlock("session", app.Connected && !app.Reconnecting ? null : app.Reconnecting ? "控制连接断开，重连中" : "离线");
+        ptt.SetSafetyBlock("media", voice.PublisherReady ? null : "无可用发射房间");
+        var talk = currentRecipe?.Talk;
+        bool denied = talk != null && (!talk.TalkAllowed || app.Channels.FirstOrDefault(c => c.Id == talk.ChannelId)?.CanTransmit != true);
+        ptt.SetSafetyBlock("permission", app.SelfMuted ? "服务器已禁言" : denied ? "无发射权限" : null);
+        if (!audio.Capturing && !ptt.HasSafetyBlock("capture")) ptt.SetSafetyBlock("capture", "麦克风未就绪/设备丢失");
+        var raw = DateTime.UtcNow - vrSampleAt < TimeSpan.FromMilliseconds(250) ? vrSample : vrSample with
+        { HmdValid = false, LeftDist = float.NaN, RightDist = float.NaN, Status = "追踪数据中断" };
+        ptt.ObserveSafety(raw, ptt.ManualPtt);
+        ptt.TriggerMode = config.MappingEnabled ? PttTrigger.Distance : (PttTrigger)Math.Clamp(config.PttMode, 0, 3);
+        var mapped = config.MappingEnabled ? preferences.Mapping.Evaluate(raw, ptt.OnThresholdM, ptt.OffThresholdM, ptt.IsOn) : raw;
+        ptt.Update(mapped);
+        state.Talking = ptt.IsOn; state.PttSafeOff = ptt.State == PttState.SAFE_OFF;
+        state.PttStatus = ptt.State + " · " + ptt.Reason;
+        state.VrStatus = raw.Status; state.VrReady = raw.HmdValid;
+        state.LeftDistance = float.IsFinite(raw.LeftDist) ? raw.LeftDist : null;
+        state.RightDistance = float.IsFinite(raw.RightDist) ? raw.RightDist : null;
+    }
+    async Task RefreshBgmsAsync()
+    {
+        if (refreshingBgms || shuttingDown || !app.Connected) return;
+        refreshingBgms = true;
+        try { foreach (var bgm in bgms.Values.ToArray()) await bgm.LoadAsync(bgm.ChannelId); }
+        finally { refreshingBgms = false; }
+    }
+    void StopBgms() { foreach (var bgm in bgms.Values) bgm.Dispose(); bgms.Clear(); }
+    void SyncBgms(Recipe recipe)
+    {
+        var broadcastIds = recipe.Bindings.Select(b => b.ChannelId).Concat(recipe.Rooms()
+            .Where(r => app.Channels.Any(c => c.Id == r.ChannelId && c.Kind == "broadcast")).Select(r => r.ChannelId)).ToHashSet();
+        foreach (var id in bgms.Keys.Where(id => !broadcastIds.Contains(id)).ToArray()) { bgms[id].Dispose(); bgms.Remove(id); }
+        foreach (var id in broadcastIds)
+            if (bgms.TryGetValue(id, out var existing)) { existing.Sid = app.Session!.Sid; existing.ApiBase = client.BaseUrl; }
+            else
+            {
+                var bgm = new BgmService { ApiBase = client.BaseUrl, Sid = app.Session!.Sid, ChannelId = id,
+                    OutputDeviceNumber = audio.OutputDeviceNumber, DuckGain = config.DuckGain };
+                bgm.Log += Log.Info; bgm.Subscribe(voice); bgms[id] = bgm;
+            }
+        _ = RefreshBgmsAsync();
     }
     void OnUi(Action action)
     {
@@ -122,20 +230,28 @@ internal sealed class MainForm : Form
     void SyncState()
     {
         if (shuttingDown) return;
-        if (!app.Connected) { state.Talking = false; voice.SetTalking(false); }
+        if (app.SelfMuted) ptt.SetSafetyBlock("permission", "服务器已禁言");
+        if (!app.Connected) { ptt.SetSafetyBlock("session", app.Reconnecting ? "控制连接断开，重连中" : "离线"); }
         if (app.Reconnecting) { FinishEdit(); ReleasePointer(); state.CloseMenu(); }
+        statusTip.SetToolTip(this, ptt.State == PttState.SAFE_OFF ? state.PttStatus : "");
         state.MicLevel = audio.Capturing ? Volatile.Read(ref micPeak) : null;
+        var connected = voice.ConnectedIds;
+        state.RoomStatus = currentRecipe == null ? "talk 0 / listen 0 / bindings 0" :
+            $"talk {(currentRecipe.Talk != null && connected.Contains(currentRecipe.Talk.ChannelId) ? 1 : 0)} / listen {(currentRecipe.Listen ?? []).DistinctBy(r => r.ChannelId).Count(r => connected.Contains(r.ChannelId))} / bindings {currentRecipe.Bindings.DistinctBy(r => r.ChannelId).Count(r => connected.Contains(r.ChannelId))}";
+        state.MediaReconnecting = app.Connected && connected.Count < voice.RoomCount;
         LiveShell.Sync(state, app, m => speakers.TryGetValue(m.ChannelId + "|" + m.Identity, out var sample) && sample.Until > DateTime.UtcNow ? sample.Peak : 0);
         Invalidate();
     }
     async Task ApplyRecipeAsync(Recipe recipe, JoinResult session)
     {
-        state.Talking = false; voice.SetTalking(false);
-        if (app.Reconnecting) await voice.LeaveAllAsync();
+        ptt.ForceOff("频道配方更新，请释放 PTT");
+        currentRecipe = recipe;
         await voice.ApplyRecipeAsync(recipe.Rooms(), session.Identity, session.ServerWs);
+        SyncBgms(recipe);
     }
     async Task SelectAsync(string id)
     {
+        ptt.ForceOff("切换频道，请释放 PTT");
         await control.ChangeChannelAsync("select", id);
         SyncState();
     }
@@ -165,37 +281,45 @@ internal sealed class MainForm : Form
                     else { state.Selected = hit.Value; if (state.IsBroadcast) state.Page = "broadcast"; }
                     break;
                 case "join-tx": await SelectAsync(state.Selected); break;
-                case "join-listen": state.CloseMenu(); await this.control.ChangeChannelAsync("join", state.Selected); break;
-                case "leave": state.CloseMenu(); await this.control.ChangeChannelAsync("leave", state.Selected); break;
+                case "join-listen": ptt.ForceOff("频道变更，请释放 PTT"); state.CloseMenu(); await this.control.ChangeChannelAsync("join", state.Selected); break;
+                case "leave": ptt.ForceOff("离开频道，请释放 PTT"); state.CloseMenu(); await this.control.ChangeChannelAsync("leave", state.Selected); break;
                 case "switch-channel":
                     var channels = app.Channels.Where(c => c.Kind != "broadcast" && c.CanEnter && c.CanTransmit && app.Listening.Contains(c.Id)).ToArray();
                     if (channels.Length > 0) { int i = Array.FindIndex(channels, c => c.Id == app.TxChannelId); await SelectAsync(channels[(i + (hit.Value == "next" ? 1 : channels.Length - 1) + channels.Length) % channels.Length].Id); }
                     break;
                 case "logout":
-                    state.Talking = false; voice.SetTalking(false); await voice.LeaveAllAsync(); audio.StopCapture(); audio.StopPlayback();
-                    await this.control.LogoutAsync(); state.Modals.Clear(); state.Open("login"); state.ErrorText = ""; speakers.Clear(); break;
+                    ptt.ForceOff("已退出"); keyboardHeld = sideMouseHeld = buttonHeld = false; ptt.ReleaseSource(PttSource.ALL);
+                    await voice.LeaveAllAsync(); audio.StopCapture(); audio.StopPlayback(); StopBgms(); currentRecipe = null;
+                    await this.control.LogoutAsync(); state.Modals.Clear(); state.Open("login"); state.ErrorText = ""; speakers.Clear(); remoteActivity.Clear(); break;
                 case "reconnect": this.control.Disconnect(); break;
                 case "click" when hit.Value == "save-settings":
                     preferences.SaveSettings();
-                    audio.StopCapture(); audio.StopPlayback();
-                    audio.InputDeviceNumber = preferences.DeviceNumber("input"); audio.OutputDeviceNumber = preferences.DeviceNumber("output");
+                    audio.SetInputDevice(preferences.DeviceNumber("input")); audio.StopPlayback();
+                    audio.OutputDeviceNumber = preferences.DeviceNumber("output");
+                    foreach (var bgm in bgms.Values) bgm.ConfigureOutput(audio.OutputDeviceNumber);
                     if (app.Connected) { audio.StartPlayback(); audio.StartCapture(); }
                     ShowToast("设置已保存"); break;
                 case "click" when hit.Value == "cancel-settings":
-                    preferences.Load(); preferences.LoadDevices(AudioService.InputDevices(), AudioService.OutputDevices()); ShowToast("已取消更改"); break;
+                    preferences.Load(); preferences.Mapping.Switch += SwitchFromVr;
+                    preferences.LoadDevices(AudioService.InputDevices(), AudioService.OutputDevices()); ShowToast("已取消更改"); break;
                 case "click" when hit.Value == "tone":
                     if (!audio.PlayTestTone()) ShowToast("音频输出未就绪"); break;
                 case "temporary-menu": case "add-temporary": case "delete-temporary":
                     state.Activate(hit);
-                    if (hit.Action != "temporary-menu") ShowToast(preferences.SaveMappings());
+                    if (hit.Action != "temporary-menu") SaveMappingPreferences();
                     break;
                 case "click" when hit.Value == "refresh": await this.control.RefreshNowAsync(); break;
+                case "ptt": buttonHeld = true; UpdatePtt(); break;
+                case "emergency":
+                    state.Emergency = !state.Emergency;
+                    if (state.Emergency) ptt.ForceOff("manual"); else ptt.ClearEmergency();
+                    UpdatePtt(); break;
                 case "page": case "modal": case "close": case "radio": case "dropdown": case "choose": case "toggle": case "hand":
-                case "member": case "admin-channel": case "temporary-scroll": case "ptt": case "emergency":
+                case "member": case "admin-channel": case "temporary-scroll":
                     if (hit.Action == "close" && app.Session == null && state.Modal == "login") break;
                     state.Activate(hit, shift, controlKey);
                     if (hit.Action == "hand" || hit.Action == "toggle" && (hit.Value.StartsWith("map:") || hit.Value.StartsWith("temp:")) || hit.Action == "radio" && hit.Value.StartsWith("announce|"))
-                        ShowToast(preferences.SaveMappings());
+                        SaveMappingPreferences();
                     break;
                 default: ShowToast("此功能将在后续接入"); break;
             }
@@ -208,8 +332,8 @@ internal sealed class MainForm : Form
         if (cleanedUp) return;
         e.Cancel = true;
         if (shuttingDown) return;
-        shuttingDown = true; frame.Stop(); state.Talking = false; voice.SetTalking(false);
-        try { await control.DisposeAsync(); await voice.DisposeAsync(); audio.Dispose(); }
+        shuttingDown = true; frame.Stop(); ptt.ForceOff("程序退出");
+        try { vr.Dispose(); audio.Dispose(); StopBgms(); await control.DisposeAsync(); await voice.DisposeAsync(); }
         catch (Exception ex) { Log.Error("关闭失败：" + ex.GetType().Name); }
         cleanedUp = true; Close();
     }
@@ -224,6 +348,11 @@ internal sealed class MainForm : Form
     Hit? At(Point p) => hits.LastOrDefault(h => h.Enabled && h.Bounds.Contains(p.X / ScaleFactor, p.Y / ScaleFactor));
     void PointerDown(object? sender, MouseEventArgs e)
     {
+        if (e.Button is MouseButtons.XButton1 or MouseButtons.XButton2)
+        {
+            if (CanUseManualPtt() && config.MousePttButton == (e.Button == MouseButtons.XButton1 ? 1 : 2)) { sideMouseHeld = true; Capture = true; UpdatePtt(); }
+            return;
+        }
         FinishEdit(); Focus();
         var hit = At(e.Location);
         if (e.Button == MouseButtons.Right)
@@ -252,6 +381,7 @@ internal sealed class MainForm : Form
     }
     void PointerUp(object? sender, MouseEventArgs e)
     {
+        if (e.Button is MouseButtons.XButton1 or MouseButtons.XButton2) { sideMouseHeld = false; releasing = true; Capture = false; releasing = false; UpdatePtt(); return; }
         if (e.Button != MouseButtons.Left) return;
         var clicked = pointer;
         if (clicked is not null && !clicked.Hold && dragging is null && clicked.Bounds.Contains(e.X / ScaleFactor, e.Y / ScaleFactor)) Activate(clicked, (ModifierKeys & Keys.Shift) != 0, (ModifierKeys & Keys.Control) != 0);
@@ -262,17 +392,18 @@ internal sealed class MainForm : Form
     }
     void SaveMappingPreferences()
     {
-        try { ShowToast(preferences.SaveMappings()); }
+        try { ShowToast(preferences.SaveMappings()); preferences.Mapping.Switch += SwitchFromVr; }
         catch (Exception ex) { ShowToast("保存失败：" + ex.Message); }
     }
     void ReleasePointer()
     {
         releasing = true; Capture = false; releasing = false;
-        if (pointer?.Hold == true) state.Talking = false;
+        if (pointer?.Hold == true) { buttonHeld = false; ptt.SetSource(PttSource.MOUSE, sideMouseHeld); UpdatePtt(); }
         pointer = dragging = null; state.Pressed = "";
     }
     void Edit(Hit hit)
     {
+        keyboardHeld = sideMouseHeld = false; ptt.ReleaseSource(PttSource.KEYBOARD); ptt.ReleaseSource(PttSource.MOUSE); UpdatePtt();
         editorFont = new Font("Microsoft YaHei UI", 14 * ScaleFactor, FontStyle.Regular, GraphicsUnit.Pixel);
         editor = new TextBox
         {
@@ -322,7 +453,7 @@ internal sealed class MainForm : Form
         if (keyData == Keys.Enter && focused is not null)
         {
             if (focused.Action == "field") Edit(focused);
-            else { if (focused.Action == "channel") _ = SelectAsync(focused.Value); else Activate(focused); if (focused.Hold) state.Talking = false; }
+            else { if (focused.Action == "channel") _ = SelectAsync(focused.Value); else Activate(focused); if (focused.Hold) { buttonHeld = false; UpdatePtt(); } }
             Invalidate(); return true;
         }
         return base.ProcessCmdKey(ref msg, keyData);
@@ -330,17 +461,23 @@ internal sealed class MainForm : Form
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
+        if (e.KeyCode == Keys.F12)
+        {
+            if (!emergencyKeyHeld) { emergencyKeyHeld = true; Activate(new Hit { Action = "emergency", Label = "紧急静音" }); }
+            e.SuppressKeyPress = true; return;
+        }
         if (editor is not null || app.Reconnecting || state.Modal.Length > 0 || state.MenuKey.Length > 0) return;
-        if (e.KeyCode == Keys.Space) { state.Talking = app.Connected && !state.Emergency && state.Target.Length > 0; state.Notify("手动 PTT（按住）"); e.SuppressKeyPress = true; }
-        else if (e.KeyCode == Keys.F12) Activate(new Hit { Action = "emergency", Label = "紧急静音" });
+        if (e.KeyCode == PttKey) { keyboardHeld = true; UpdatePtt(); state.Notify("手动 PTT（按住）"); e.SuppressKeyPress = true; }
         else if (e.KeyCode is Keys.OemOpenBrackets or Keys.OemCloseBrackets && !state.BroadcastBusy)
             Activate(new Hit { Action = "switch-channel", Value = e.KeyCode == Keys.OemOpenBrackets ? "prev" : "next", Label = e.KeyCode == Keys.OemOpenBrackets ? "上一频道" : "下一频道" });
         Invalidate();
     }
-    protected override void OnKeyUp(KeyEventArgs e) { base.OnKeyUp(e); if (e.KeyCode == Keys.Space) { state.Talking = false; Invalidate(); } }
+    Keys PttKey => Enum.TryParse<Keys>(config.PttKey, true, out var key) ? key : Keys.Space;
+    bool CanUseManualPtt() => editor == null && state.Modal.Length == 0 && state.MenuKey.Length == 0;
+    protected override void OnKeyUp(KeyEventArgs e) { base.OnKeyUp(e); if (e.KeyCode == Keys.F12) emergencyKeyHeld = false; if (e.KeyCode == PttKey) { keyboardHeld = false; UpdatePtt(); Invalidate(); } }
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { frame.Stop(); frame.Dispose(); FinishEdit(); }
+        if (disposing) { frame.Stop(); frame.Dispose(); statusTip.Dispose(); FinishEdit(); }
         base.Dispose(disposing);
     }
 }

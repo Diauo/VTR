@@ -18,6 +18,9 @@ public class ShellState
     public string MemberLabel(string key) => MemberLabels.GetValueOrDefault(key, key);
     public IEnumerable<string> RealChannelIds => Live?.Channels.Select(c => c.Id) ?? ChannelNames;
     public float? MicLevel;
+    public string PttStatus = "IDLE", RoomStatus = "talk 0 / listen 0 / bindings 0", VrStatus = "等待 SteamVR";
+    public bool PttSafeOff, MediaReconnecting, VrReady;
+    public float? LeftDistance, RightDistance;
     public readonly Dictionary<string, float> MemberLevels = new();
     public VTR.Services.ChannelRow? CurrentChannel => Live?.Channels.FirstOrDefault(c => c.Id == Selected);
     public string ChannelName(string id) => Live?.Channels.FirstOrDefault(c => c.Id == id)?.Name ?? id;
@@ -88,7 +91,7 @@ public class ShellState
     public readonly HashSet<string> JoinedChannels = [];
     public bool Listening => Live?.Listening.Contains(Selected) ?? JoinedChannels.Contains(Selected);
     public bool Transmitting => Listening && (Live?.TxChannelId ?? Target) == Selected;
-    public string SelfStatus => Emergency ? "已禁言" : Talking && Target.Length > 0 ? "发射中" : (Live?.Listening.Count ?? JoinedChannels.Count) > 0 ? "收听" : "空闲";
+    public string SelfStatus => Emergency ? Live == null ? "已禁言" : "已静音" : Talking && Target.Length > 0 ? "发射中" : (Live?.Listening.Count ?? JoinedChannels.Count) > 0 ? "收听" : "空闲";
     public string Playback = "—", Toast = "", Focus = "", Pressed = "", Hover = "", SelectedTrack = "";
     public DateTime ToastUntil;
     public readonly List<string> Modals = [];

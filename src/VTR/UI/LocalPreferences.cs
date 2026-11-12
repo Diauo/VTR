@@ -20,6 +20,7 @@ public sealed class LocalPreferences(AppConfig config, ShellState state)
             var credentials = config.AuthSecret.Split(':', 2);
             state.Fields["username"] = credentials[0]; state.Fields["password"] = credentials.ElementAtOrDefault(1) ?? "";
         }
+        state.Switches["duck"] = config.DuckingEnabled;
         state.Switches["remember"] = config.RememberLogin; state.Switches["auto"] = config.AutoLogin;
         state.Sliders["cache"] = config.CacheLimitMb; state.Sliders["enter"] = (float)config.OnM;
         state.Sliders["exit"] = (float)config.OffM; state.Sliders["debounce"] = config.DebounceMs;

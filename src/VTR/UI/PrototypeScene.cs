@@ -38,8 +38,8 @@ public static class PrototypeScene
         }
         c.Button((s.Live?.Session?.Callsign ?? s.Fields["callsign"]) + " · " + s.OwnRole, c.Width - 428, 5, 236, "modal", "login");
         if (s.Live == null) c.Dot(c.Width - 177, 20, s.SelfStatus == "发射中", s.SelfStatus != "已禁言");
-        else c.Dot(c.Width - 177, 20, color: s.Live.Connected ? System.Drawing.Color.ForestGreen : Scene.Danger);
-        c.Button(s.Live?.Status ?? "已连接", c.Width - 165, 5, 76, "modal", "disconnect");
+        else c.Dot(c.Width - 177, 20, color: s.Live.Connected && !s.MediaReconnecting ? System.Drawing.Color.ForestGreen : Scene.Danger);
+        c.Button(s.Live == null ? "已连接" : s.Live.Reconnecting || s.MediaReconnecting ? "重连中" : s.Live.Connected ? "已连接" : "离线", c.Width - 165, 5, 76, "modal", "disconnect");
         c.Label(s.Live == null ? "23ms" : "—", c.Width - 78, 6, 65, 28, 12);
         c.Line(0, 40, c.Width, 40);
         if (s.Page != "roles" || !s.Admin)
@@ -78,13 +78,13 @@ public static class PrototypeScene
                 var color = selected ? Scene.Background : Scene.Text;
                 if (selected) c.Box(rx + 2, yy + 3, 3, 26, color);
                 string status = s.MemberStatus(i);
-                c.Circle(rx + 13, yy + 16, 4, color);
+                c.Circle(rx + 13, yy + 16, 4, s.Live != null && s.Members[i].Name == s.Live.Session?.Identity && s.Talking ? Scene.Accent : color);
                 if (status == "发射中")
                 {
                     float levelHeight = s.Live == null ? 6 : Math.Max(2, s.MemberLevels.GetValueOrDefault(s.Members[i].Name) * 20);
                     c.Box(rx + 10, yy + 19 - levelHeight, 6, levelHeight, s.Live == null ? color : Scene.Accent);
                 }
-                if (status == "已禁言") { c.Line(rx + 9, yy + 12, rx + 17, yy + 20, color); c.Line(rx + 9, yy + 20, rx + 17, yy + 12, color); }
+                if (status is "已禁言" or "已静音") { c.Line(rx + 9, yy + 12, rx + 17, yy + 20, color); c.Line(rx + 9, yy + 20, rx + 17, yy + 12, color); }
                 c.Label(s.MemberLabel(s.Members[i].Name), rx + 24, yy, 66, 16, 12, color);
                 var roles = s.MemberRoles.GetValueOrDefault(s.Members[i].Name);
                 string lastRole = s.LastGrantedRole.GetValueOrDefault(s.Members[i].Name, roles?.LastOrDefault() ?? "");
@@ -104,14 +104,20 @@ public static class PrototypeScene
         }
         c.Box(0, c.Height - 28, c.Width, 28, Scene.Panel); c.Line(0, c.Height - 28, c.Width, c.Height - 28);
         float bw = c.Width;
-        c.Label("PTT：空格 " + (s.SelfStatus == "发射中" ? "↓ 发射中" : "↑ 待机") + (s.Emergency ? " · 静音" : ""), 10, c.Height - 28, bw * .22f - 10, 28, 12);
+        c.Label(s.Live == null ? "PTT：空格 " + (s.SelfStatus == "发射中" ? "↓ 发射中" : "↑ 待机") + (s.Emergency ? " · 静音" : "") : s.PttStatus, 10, c.Height - 28, bw * .22f - 10, 28, 12, s.Live != null && s.PttSafeOff ? Scene.Danger : Scene.Text);
         float mic = bw * .22f;
         c.Label("麦克风", mic, c.Height - 28, 44, 28, 12);
         for (int i = 0; i < 5; i++) c.Box(mic + 48 + i * 8, c.Height - 19, 5, 10, s.Live == null ? i < 3 ? Scene.Text : null : s.MicLevel is float level && i < level * 5 ? Scene.Text : null, Scene.Border);
-        c.Label(s.Live == null ? "-18dB" : s.MicLevel is float peak ? (20 * Math.Log10(Math.Max(.00001f, peak))).ToString("0") + "dB" : "—", mic + 96, c.Height - 28, 64, 28, 12);
-        c.Label(s.Live == null ? "BGM " + s.Playback + " 01:23/03:40" : "BGM —", bw * .45f, c.Height - 28, bw * .27f, 28, 12);
-        c.Label(s.Live == null ? "缓存 42/200MB" : "缓存 —", bw * .72f, c.Height - 28, bw * .16f, 28, 12);
-        c.Dot(bw * .89f, c.Height - 14, valid: s.Live == null); c.Label(s.Live == null ? "SteamVR" : "SteamVR —", bw * .89f + 10, c.Height - 28, bw * .11f - 12, 28, 12);
+        c.Label(s.Live == null ? "-18dB" : s.MicLevel is float peak ? (Math.Clamp(peak, 0, 1) * 60 - 60).ToString("0") + "dB" : "—", mic + 96, c.Height - 28, 64, 28, 12);
+        c.Label(s.Live == null ? "BGM " + s.Playback + " 01:23/03:40" : s.RoomStatus, bw * .45f, c.Height - 28, bw * .27f, 28, 12);
+        if (s.Live == null) c.Label("缓存 42/200MB", bw * .72f, c.Height - 28, bw * .16f, 28, 12);
+        else
+        {
+            // Reuse the footer's existing readout slot; keep all scene geometry unchanged.
+            c.Label(s.Emergency ? "恢复发射 (F12)" : "紧急静音 (F12)", bw * .72f, c.Height - 28, bw * .16f, 28, 12, Scene.Danger);
+            c.Hits.Add(new Hit { Bounds = new(bw * .72f, c.Height - 28, bw * .16f, 28), Action = "emergency", Label = s.Emergency ? "恢复发射" : "紧急静音" });
+        }
+        c.Dot(bw * .89f, c.Height - 14, valid: s.Live == null || s.VrReady); c.Label(s.Live == null ? "SteamVR" : s.VrReady ? "SteamVR ✓" : "SteamVR —", bw * .89f + 10, c.Height - 28, bw * .11f - 12, 28, 12);
     }
     static void LiveChannels(Scene c, ShellState s)
     {
@@ -161,7 +167,7 @@ public static class PrototypeScene
         c.Label("输入设备", x, y + 372, 80, 30, 12); c.Dropdown("input", x + 90, y + 372, w - 90);
         c.Label("输出设备", x, y + 414, 80, 30, 12); c.Dropdown("output", x + 90, y + 414, w - 90);
         c.Button("测试音", x, y + 462, 92, "click", "tone"); c.Meter(x + 108, y + 473, w - 108, s.Live == null ? .6f : s.MicLevel ?? 0);
-        c.Dot(x + 6, y + 528, valid: s.Live == null); c.Label(s.Live == null ? "SteamVR 已连接" : "SteamVR —", x + 20, y + 514, w - 20, 28);
+        c.Dot(x + 6, y + 528, valid: s.Live == null || s.VrReady); c.Label(s.Live == null ? "SteamVR 已连接" : s.VrStatus, x + 20, y + 514, w - 20, 28);
     }
     static void Broadcast(Scene c, ShellState s, float x, float y, float w)
     {
@@ -214,10 +220,10 @@ public static class PrototypeScene
         float cx = x + w * .5f, lx = x + w * .23f, rx = x + w * .77f;
         c.Line(cx, yy + 23, lx, yy + 59); c.Line(cx, yy + 23, rx, yy + 59);
         c.Circle(cx, yy + 20, 13); c.Circle(lx, yy + 60, 10); c.Circle(rx, yy + 60, 10);
-        c.Label(s.Live == null ? "HMD 有效" : "—", cx + 20, yy + 4, 104, 24, 12);
-        c.Label(s.Live == null ? "左手 有效" : "—", lx - 44, yy + 64, 100, 18, 12); c.Label(s.Live == null ? "右手 无效" : "—", rx - 20, yy + 64, 100, 18, 12, Scene.Muted);
+        c.Label(s.Live == null ? "HMD 有效" : s.VrReady ? "HMD 有效" : "HMD 无效", cx + 20, yy + 4, 104, 24, 12);
+        c.Label(s.Live == null ? "左手 有效" : s.LeftDistance.HasValue ? "左手 有效" : "左手 无效", lx - 44, yy + 64, 100, 18, 12); c.Label(s.Live == null ? "右手 无效" : s.RightDistance.HasValue ? "右手 有效" : "右手 无效", rx - 20, yy + 64, 100, 18, 12, Scene.Muted);
         c.Dot(lx - 56, yy + 73); c.Dot(rx - 32, yy + 73, false, false);
-        c.Label(s.Live == null ? "0.18m" : "—", lx - 24, yy + 24, 72, 24, 12); c.Label(s.Live == null ? "0.34m" : "—", rx - 24, yy + 24, 72, 24, 12);
+        c.Label(s.Live == null ? "0.18m" : s.LeftDistance is float left ? left.ToString("0.00") + "m" : "—", lx - 24, yy + 24, 72, 24, 12); c.Label(s.Live == null ? "0.34m" : s.RightDistance is float right ? right.ToString("0.00") + "m" : "—", rx - 24, yy + 24, 72, 24, 12);
         c.Label("每项功能只能绑定一只手；近距离为前提", x, y + 166, w, 18, 12);
         c.Label($"（进入 {s.Number("enter")} / 退出 {s.Number("exit")}）", x, y + 184, w, 18, 12);
         MappingHeader(c, x, y + 202, w, "功能");

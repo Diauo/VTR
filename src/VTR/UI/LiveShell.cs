@@ -25,6 +25,8 @@ public static class LiveShell
         foreach (var session in app.Administration?.Online ?? [])
             if (!roster.Any(m => m.Identity == session.Identity))
                 roster.Add(new(session.Identity, session.Callsign, "", "—"));
+        if (app.Session is { } self && !roster.Any(m => m.Identity == self.Identity))
+            roster.Add(new(self.Identity, self.Callsign, app.TxChannelId ?? "", state.ChannelName(app.TxChannelId ?? "")));
         foreach (var group in roster.GroupBy(m => m.Identity))
         {
             var member = group.First();
@@ -34,7 +36,8 @@ public static class LiveShell
             state.MemberLabels[member.Identity] = session?.Callsign ?? member.Name;
             float level = group.Max(m => speakingLevel?.Invoke(m) ?? 0);
             state.MemberLevels[member.Identity] = level;
-            string status = session?.Muted == true || member.Muted ? "已禁言" : level > .01f || member.Identity == app.Session?.Identity && state.Talking ? "发射中" : group.Any(m => m.ChannelId.Length > 0) ? "收听" : "空闲";
+            if (member.Identity == app.Session?.Identity && state.Talking) { level = state.MicLevel ?? 0; state.MemberLevels[member.Identity] = level; }
+            string status = member.Identity == app.Session?.Identity && state.Emergency ? "已静音" : session?.Muted == true || member.Muted ? "已禁言" : level > .01f || member.Identity == app.Session?.Identity && state.Talking ? "发射中" : group.Any(m => m.ChannelId.Length > 0) ? "收听" : "空闲";
             state.Members.Add((member.Identity, string.Join(" / ", group.Select(m => m.ChannelName).Distinct()), status));
             var roles = app.Administration != null ? app.Roles.Where(r => uid != null && r.Members.Contains(uid)).Select(r => r.Id)
                 : member.Identity == app.Session?.Identity ? app.Session.User?.Roles.Select(r => r.Id) ?? [] : member.RoleIds;

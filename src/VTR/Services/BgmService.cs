@@ -20,7 +20,7 @@ public sealed class BgmService : IDisposable
     private AudioFileReader? _reader;
     private string? _playingAsset;
     private string? _playingHash;
-    private const float DuckGain = 0.25118864f; // -12 dB
+    public float DuckGain { get; set; } = 0.25118864f; // -12 dB
     public long CacheBytes { get; private set; }
     public string? CacheLimitReason { get; private set; }
     private bool _disposed;

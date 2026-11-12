@@ -77,7 +77,7 @@ public sealed class VrInputService : IDisposable
             // 不再逐次调用 IsRuntimeInstalled / IsHmdPresent：
             // 它们内部同样要跟 SteamVR 握手，重试期间会把失败次数成倍放大。
             var err = EVRInitError.None;
-            OpenVR.InitInternal2(ref err, EVRApplicationType.VRApplication_Background, "vtr-poc");
+            OpenVR.InitInternal2(ref err, EVRApplicationType.VRApplication_Background, "vtr");
             _initError = err;
             if (err != EVRInitError.None)
             {
@@ -119,7 +119,7 @@ public sealed class VrInputService : IDisposable
         }
         catch (DllNotFoundException)
         {
-            LastError = "找不到 openvr_api.dll（请确认它和 VTR.PoC.exe 同目录）";
+            LastError = "找不到 openvr_api.dll（请确认它和 VTR.exe 同目录）";
             return false;
         }
         catch (Exception ex)

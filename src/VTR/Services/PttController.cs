@@ -1,5 +1,3 @@
-using System.Diagnostics;
-
 namespace VTR.Services;
 
 /// <summary>发射的触发方式。</summary>
@@ -24,9 +22,10 @@ public enum PttSource { ALL, KEYBOARD, MOUSE, VR }
 
 public sealed class PttController
 {
-    private readonly Stopwatch _clock = Stopwatch.StartNew();
+    private readonly Func<long> _clock;
+    public PttController(Func<long>? clock = null) => _clock = clock ?? (() => Environment.TickCount64);
 
-    private bool _arming;
+    private bool _arming, _distanceOn;
     private long _armStartMs;
 
     public double OnThresholdM { get; set; } = 0.20;
@@ -39,7 +38,39 @@ public sealed class PttController
     private const float TriggerAxisThreshold = 0.5f;
 
     /// <summary>手动 PTT（按钮 / 全局热键）。</summary>
-    public bool ManualPtt { get; set; }
+    private readonly HashSet<PttSource> _sources = new();
+    private bool _manualPtt, _emergency;
+    private readonly Dictionary<string, string> _blocks = new();
+    public bool ManualPtt { get => _manualPtt || _sources.Count > 0; set => _manualPtt = value; }
+    public void SetSource(PttSource source, bool held)
+    {
+        if (held) _sources.Add(source); else _sources.Remove(source);
+    }
+    public void ReleaseSource(PttSource source)
+    {
+        if (source == PttSource.ALL) { _sources.Clear(); _manualPtt = false; }
+        else _sources.Remove(source);
+    }
+    public void SetSafetyBlock(string key, string? reason)
+    {
+        if (reason == null) _blocks.Remove(key);
+        else if (_blocks.GetValueOrDefault(key) != reason) { _blocks[key] = reason; ForceOff(reason); }
+    }
+    public bool HasSafetyBlock(string key) => _blocks.ContainsKey(key);
+    public void ClearEmergency()
+    {
+        _emergency = false;
+        ForceOff(_blocks.Count > 0 ? _blocks.Values.Last() : "紧急静音已解除，请释放 PTT");
+    }
+    public event Action<PttState>? StateChanged;
+    void SetState(PttState value, string reason)
+    {
+        bool was = IsOn;
+        bool changed = State != value || Reason != reason;
+        State = value; Reason = reason;
+        if (was != IsOn) Changed?.Invoke(IsOn);
+        if (changed) StateChanged?.Invoke(value);
+    }
 
     /// <summary>总开关：关掉后无论什么手势都不发射。</summary>
     private bool _enabled = true;
@@ -49,13 +80,16 @@ public sealed class PttController
         set { if (_enabled && !value) ForceOff("PTT 已禁用"); _enabled = value; }
     }
 
-    public PttState State { get; private set; } = PttState.IDLE;
+    private volatile PttState _state = PttState.IDLE;
+    public PttState State { get => _state; private set => _state = value; }
     public bool IsOn => State == PttState.TRANSMITTING;
     private bool _trackingValid, _trackingRecoveryNeeded;
     private bool _leftTracked, _rightTracked, _lostLeft, _lostRight;
 
     public void ObserveSafety(VrSnapshot raw, bool manualHeld)
     {
+        if (State == PttState.SAFE_OFF && !_emergency && _blocks.Count > 0)
+            ForceOff(_blocks.Values.Last());
         bool valid = raw.HmdValid && raw.AnyHandValid;
         bool left = raw.HmdValid && float.IsFinite(raw.LeftDist);
         bool right = raw.HmdValid && float.IsFinite(raw.RightDist);
@@ -65,10 +99,10 @@ public sealed class PttController
         { _trackingRecoveryNeeded = true; ForceOff("追踪失效"); }
         _leftTracked = left; _rightTracked = right;
         _trackingValid = valid;
-        if (State == PttState.SAFE_OFF && Enabled && (!_trackingRecoveryNeeded || (valid && (!_lostLeft || left) && (!_lostRight || right))) && !manualHeld &&
+        if (State == PttState.SAFE_OFF && Enabled && !_emergency && _blocks.Count == 0 && (!_trackingRecoveryNeeded || (valid && (!_lostLeft || left) && (!_lostRight || right))) && !manualHeld &&
             !raw.LeftTrigger && !raw.RightTrigger && !raw.LeftGrip && !raw.RightGrip &&
-            raw.LeftTriggerAxis < .5f && raw.RightTriggerAxis < .5f && raw.MinDist > OffThresholdM)
-        { State = PttState.IDLE; _trackingRecoveryNeeded = _lostLeft = _lostRight = false; }
+            raw.LeftTriggerAxis < .5f && raw.RightTriggerAxis < .5f && raw.MinDist > (float)OffThresholdM)
+        { SetState(PttState.IDLE, "待机"); _trackingRecoveryNeeded = _lostLeft = _lostRight = false; }
     }
 
     /// <summary>最近一次判定的原因，用于界面和日志。</summary>
@@ -86,50 +120,15 @@ public sealed class PttController
         {
             want = false; reason = "PTT 已禁用";
         }
-        else if (ManualPtt)
-        {
-            want = true; reason = "手动 PTT";
-        }
         else
         {
-            bool trigger = TriggerHeld(s);
-            bool grip = s.HmdValid && ((!float.IsNaN(s.LeftDist) && s.LeftGrip) || (!float.IsNaN(s.RightDist) && s.RightGrip));
-
-            switch (TriggerMode)
-            {
-                case PttTrigger.TriggerOnly:
-                    want = trigger;
-                    reason = trigger ? "扳机按住" : "松开扳机";
-                    break;
-
-                case PttTrigger.GripOnly:
-                    want = grip;
-                    reason = grip ? "握持按住" : "松开握持";
-                    break;
-
-                case PttTrigger.DistanceAndTrigger:
-                    if (!trigger)
-                    {
-                        _arming = false;
-                        want = false; reason = "未按扳机";
-                    }
-                    else
-                    {
-                        want = DistanceGate(s, out reason);
-                    }
-                    break;
-
-                default:
-                    want = DistanceGate(s, out reason);
-                    break;
-            }
+            want = EvaluateVr(s, out reason);
+            if (ManualPtt) { want = true; reason = "手动 PTT"; }
         }
 
         if (want != IsOn)
         {
-            State = want ? PttState.TRANSMITTING : PttState.IDLE;
-            Reason = reason;
-            Changed?.Invoke(want);
+            SetState(want ? PttState.TRANSMITTING : PttState.IDLE, reason);
         }
         else if (Reason != reason)
         {
@@ -137,9 +136,27 @@ public sealed class PttController
         }
     }
 
+    private bool EvaluateVr(VrSnapshot s, out string reason)
+    {
+        switch (TriggerMode)
+        {
+            case PttTrigger.TriggerOnly:
+                bool trigger = TriggerHeld(s);
+                reason = trigger ? "扳机按住" : "松开扳机";
+                return trigger;
+            case PttTrigger.GripOnly:
+                bool grip = s.HmdValid && ((float.IsFinite(s.LeftDist) && s.LeftGrip) || (float.IsFinite(s.RightDist) && s.RightGrip));
+                reason = grip ? "握持按住" : "松开握持";
+                return grip;
+            case PttTrigger.DistanceAndTrigger when !TriggerHeld(s):
+                _arming = _distanceOn = false; reason = "未按扳机"; return false;
+            default: return DistanceGate(s, out reason);
+        }
+    }
+
     private static bool TriggerHeld(VrSnapshot s) =>
-        s.HmdValid && ((!float.IsNaN(s.LeftDist) && (s.LeftTrigger || s.LeftTriggerAxis > TriggerAxisThreshold)) ||
-        (!float.IsNaN(s.RightDist) && (s.RightTrigger || s.RightTriggerAxis > TriggerAxisThreshold)));
+        s.HmdValid && ((float.IsFinite(s.LeftDist) && (s.LeftTrigger || s.LeftTriggerAxis > TriggerAxisThreshold)) ||
+        (float.IsFinite(s.RightDist) && (s.RightTrigger || s.RightTriggerAxis > TriggerAxisThreshold)));
 
     /// <summary>原来的"靠近头显"判定，带迟滞与去抖。</summary>
     private bool DistanceGate(VrSnapshot s, out string reason)
@@ -147,28 +164,30 @@ public sealed class PttController
         if (!s.HmdValid || !s.AnyHandValid)
         {
             // 追踪失效：立刻关，且不允许沿用上一帧坐标
-            _arming = false;
+            _arming = _distanceOn = false;
             reason = "追踪失效";
             return false;
         }
 
         double d = s.MinDist;
-        if (IsOn)
+        if (_distanceOn)
         {
-            bool hold = d <= OffThresholdM;
+            bool hold = d <= (float)OffThresholdM;
+            if (!hold) _arming = _distanceOn = false;
             reason = hold ? $"保持（{d:F2}m）" : $"超出退出阈值（{d:F2}m）";
             return hold;
         }
 
-        if (d < OnThresholdM)
+        if (d <= (float)OnThresholdM)
         {
             if (!_arming)
             {
                 _arming = true;
-                _armStartMs = _clock.ElapsedMilliseconds;
+                _armStartMs = _clock();
             }
-            bool elapsed = _clock.ElapsedMilliseconds - _armStartMs >= DebounceMs;
+            bool elapsed = _clock() - _armStartMs >= DebounceMs;
             reason = elapsed ? $"进入（{d:F2}m）" : $"去抖中（{d:F2}m）";
+            _distanceOn = elapsed;
             return elapsed;
         }
 
@@ -180,13 +199,8 @@ public sealed class PttController
     /// <summary>强制关闭（断连、退出、异常时调用）。</summary>
     public void ForceOff(string reason)
     {
-        _arming = false;
-        if (State != PttState.SAFE_OFF || Reason != reason)
-        {
-            bool was = IsOn;
-            State = PttState.SAFE_OFF;
-            Reason = reason;
-            if (was) Changed?.Invoke(false);
-        }
+        _arming = _distanceOn = false;
+        if (reason == "manual") _emergency = true;
+        SetState(PttState.SAFE_OFF, _emergency ? "manual · 紧急静音" : reason);
     }
 }

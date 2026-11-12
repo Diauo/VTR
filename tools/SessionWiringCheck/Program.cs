@@ -29,12 +29,13 @@ foreach (var mode in new[] { "匿名", "令牌", "账号" })
     var clock = new ManualClock();
     var app = new AppState();
     int recipes = 0;
-    await using var controller = new SessionController(new ControlClient(server), app, (_, _) => { recipes++; return Task.CompletedTask; }, clock.DelayAsync);
+    await using var controller = new SessionController(new ControlClient(server), app, (_, _) => { recipes++; return Task.CompletedTask; }, clock.DelayAsync, () => clock.ElapsedMs);
     Check(await controller.ConnectAsync("http://unit.test", mode, "真实呼号", "token-secret", "account", "password-secret"), "Login failed: " + mode);
     var pending = await clock.NextAsync();
     Check(server.Logins.Single().GetProperty("mode").GetString() == (mode == "匿名" ? "anon" : mode == "令牌" ? "token" : "account"), "Wrong login method");
     if (mode == "令牌") Check(server.Logins.Single().GetProperty("token").GetString() == "token-secret", "Token missing");
     if (mode == "账号") Check(server.Logins.Single().GetProperty("username").GetString() == "account" && server.Logins.Single().GetProperty("password").GetString() == "password-secret", "Account payload missing");
+    Check(recipes == 1 && server.Requests.Contains("/api/session/recipe"), "Login must fetch and apply a recipe");
     Check(app.Connected && app.Session?.User?.IsAdmin == true && app.OwnRole == "值班管理员", "Join identity/roles missing");
     Check(app.Channels.Count == 4 && app.Channels.Single(c => c.Id == "locked").CanEnter == false, "Denied row was filtered out");
     var row = app.Channels.Single(c => c.Id == "voice");
@@ -51,6 +52,14 @@ foreach (var mode in new[] { "匿名", "令牌", "账号" })
         Check(canvas.Labels.Contains(("受限频道", Scene.Muted)) && canvas.Labels.Contains(("[锁]", Scene.Muted)), "Denied row isn't grey/locked");
         Check(canvas.Labels.Any(l => l.Text == "真实呼号 · 值班管理员"), "Top identity does not use join result");
     }
+    shell.PttSafeOff = true; shell.PttStatus = "SAFE_OFF · 设备丢失";
+    shell.RoomStatus = "talk 1 / listen 2 / bindings 1";
+    var safetyCanvas = new Canvas();
+    using (var scene = new Scene(safetyCanvas, new Size(1120, 760), 1, shell)) PrototypeScene.Draw(scene, shell);
+    Check(safetyCanvas.Labels.Contains((shell.PttStatus, Scene.Danger)) && safetyCanvas.Labels.Any(l => l.Text == shell.RoomStatus), "Safety reason or room counts missing");
+    shell.Emergency = true; LiveShell.Sync(shell, app);
+    Check(shell.Members.Single(m => m.Name == "self").Status == "已静音", "Emergency mute not visible on self row");
+    shell.Emergency = false; LiveShell.Sync(shell, app, _ => .6f);
     Check(shell.MemberStatus(0) == "发射中" && shell.MemberChannel(0) == "语音频道", "First roster member was replaced by fake self state");
     shell.ContextMenu(new Hit { Action = "channel", Value = "locked" }, new PointF(20, 80));
     Check(shell.MenuItems.All(m => !m.Enabled && m.Text.Contains("无权进入该频道")), "Denied context actions aren't disabled with a reason");
@@ -63,7 +72,7 @@ foreach (var mode in new[] { "匿名", "令牌", "账号" })
 
     await controller.ChangeChannelAsync("join", "receive");
     await controller.ChangeChannelAsync("select", "voice");
-    Check(app.Listening.SetEquals(new[] { "voice", "receive" }) && app.TxChannelId == "voice" && recipes == 2, "Join/select lost relationships or media recipe");
+    Check(app.Listening.SetEquals(new[] { "voice", "receive" }) && app.TxChannelId == "voice" && recipes == 3, "Join/select lost relationships or media recipe");
     await controller.ChangeChannelAsync("leave", "receive");
     Check(app.Listening.SetEquals(new[] { "voice" }) && app.TxChannelId == "voice", "Leave changed transmitter");
     await controller.ChangeChannelAsync("join", "receive");
@@ -75,6 +84,20 @@ foreach (var mode in new[] { "匿名", "令牌", "账号" })
     Check(server.Requests.Count(r => r == "/api/session/members") == membersBefore, "Members polled faster than 1000 ms");
     pending.Complete(); pending = await clock.NextAsync();
     Check(server.Requests.Count(r => r == "/api/session/members") == membersBefore + 1, "Members not polled at 1000 ms");
+
+    int appliedBefore = recipes;
+    for (int i = 0; i < 58; i++) { pending.Complete(); pending = await clock.NextAsync(); }
+    Check(recipes == appliedBefore, "Unchanged 30s recipe reconnected media");
+    Check(server.Requests.Count(r => r == "/api/session/recipe") >= 6, "Missing periodic recipe read");
+    server.RecipeVersion++;
+    for (int i = 0; i < 60; i++) { pending.Complete(); pending = await clock.NextAsync(); }
+    Check(recipes == appliedBefore + 1, "Changed 30s recipe was not applied exactly once");
+
+    appliedBefore = recipes; server.RecipeVersion++;
+    await controller.RefreshRecipeAsync();
+    Check(recipes == appliedBefore + 1, "Media recovery must reconcile a changed recipe");
+    await controller.RefreshRecipeAsync();
+    Check(recipes == appliedBefore + 1, "Media recovery with unchanged version must preserve rooms");
 
     // Drop the network, retain desired relationships through every failed restore,
     // expire the session, then recover with a new SID and the same listening/tx set.
@@ -160,12 +183,14 @@ Console.WriteLine($"PASS {checks} session wiring checks");
 sealed class ManualClock
 {
     public sealed record Step(TimeSpan Duration, TaskCompletionSource Done) { public void Complete() => Done.TrySetResult(); }
+    public long ElapsedMs;
     readonly Channel<Step> steps = Channel.CreateUnbounded<Step>();
     public async Task DelayAsync(TimeSpan time, CancellationToken ct)
     {
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         steps.Writer.TryWrite(new(time, done));
         await done.Task.WaitAsync(ct);
+        ElapsedMs += (long)time.TotalMilliseconds;
     }
     public async Task<Step> NextAsync() => await steps.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
 }
@@ -174,6 +199,7 @@ sealed class Server : HttpMessageHandler
 {
     public bool Online = true, Expired, AllowVoice = true, Admin = true, Guest;
     public int LoginStatus;
+    public long RecipeVersion = 1;
     public List<string> Requests = [];
     public List<JsonElement> Logins = [];
     readonly HashSet<string> listening = [];
@@ -194,6 +220,7 @@ sealed class Server : HttpMessageHandler
         if (path == "/api/admin/state") return Reply(new { users = new[] { new { id = "u", name = "account", status = "active" } }, online = Array.Empty<object>() });
         if (path == "/api/channels") return Reply(new { channels = Rows() });
         if (path == "/api/roles" || path == "/api/session/roles") return Reply(Roles());
+        if (path == "/api/session/recipe") return Reply(RecipePayload());
         if (path == "/api/session/channels") return Reply(new { txChannelId = tx, channels = listening.Select(id => new { id, name = id, kind = "voice", role = "listen", muted = false, talkAllowed = true }) });
         if (path == "/api/session/members") return Reply(new { rooms = new Dictionary<string, object> { ["voice"] = new { name = "语音频道", members = new[] { new { identity = "remote", name = "真实成员", muted = false, online = true, roleIds = new[] { "r" } } } } } });
         if (path == "/api/session/leave") { listening.Clear(); tx = null; return Reply(new { ok = true }); }
@@ -213,10 +240,12 @@ sealed class Server : HttpMessageHandler
                 listening.Add(id);
                 if (path.EndsWith("select-channel")) tx = id;
             }
-            return Reply(new { version = 1, talk = tx == null ? null : new { channelId = tx, name = tx, talkAllowed = true, token = "media" }, bindings = Array.Empty<object>(), listen = listening.Where(c => c != tx).Select(c => new { channelId = c, name = c, priority = 50, token = "media" }), channels = listening.ToArray(), txChannelId = tx });
+            RecipeVersion++;
+            return Reply(RecipePayload());
         }
         throw new Exception("Unexpected request: " + path);
     }
+    object RecipePayload() => new { version = RecipeVersion, talk = tx == null ? null : new { channelId = tx, name = tx, talkAllowed = true, token = "media" }, bindings = Array.Empty<object>(), listen = listening.Where(c => c != tx).Select(c => new { channelId = c, name = c, priority = 50, token = "media" }), channels = listening.ToArray(), txChannelId = tx };
     object[] Roles() => Admin && !Guest ? [new { id = "r", name = "值班管理员", is_admin = true, channels = new[] { "voice" } }] : [];
     object[] Rows() => new[] { ("broadcast", "广播", true, false, "broadcast"), ("voice", "语音频道", AllowVoice, true, "voice"), ("locked", "受限频道", false, false, "voice"), ("receive", "只收频道", true, false, "voice") }
         .Select(c => (object)new { id = c.Item1, name = c.Item2, kind = c.Item5, access = "restricted", priority = 50, description = "真实描述", canEnter = c.Item3, canTransmit = c.Item4, roleIds = new[] { "r" }, online = 3, softLimit = 80, permissions = new { listen = c.Item3, transmit = c.Item4, manage = true } }).ToArray();

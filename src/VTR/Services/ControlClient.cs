@@ -187,10 +187,17 @@ public sealed class ControlClient : IDisposable
     {
         if (Sid is null) throw new ApiException("尚未加入服务器");
         var d = await PostAsync<RecipeDto>("/api/session/" + operation, new { sid = Sid, channel_id = channelId }, ct);
-        return new Recipe(d.Version, d.Talk == null ? null : new(d.Talk.ChannelId, d.Talk.Name, d.Talk.TalkAllowed, d.Talk.Token),
+        return MapRecipe(d);
+    }
+    public async Task<Recipe> RecipeAsync(CancellationToken ct = default)
+    {
+        if (Sid == null) throw new ApiException("尚未加入服务器");
+        var d = await GetAsync<RecipeDto>($"/api/session/recipe?sid={Uri.EscapeDataString(Sid)}", ct);
+        return MapRecipe(d);
+    }
+    static Recipe MapRecipe(RecipeDto d) => new Recipe(d.Version, d.Talk == null ? null : new(d.Talk.ChannelId, d.Talk.Name, d.Talk.TalkAllowed, d.Talk.Token),
             d.Bindings.Select(b => new BindingTarget(b.ChannelId, b.Name, b.Priority, b.Token)).ToList(),
             d.Listen?.Select(b => new BindingTarget(b.ChannelId, b.Name, b.Priority, b.Token)).ToList(), d.Channels, d.TxChannelId);
-    }
     public sealed record SessionChannel(string Id, string Name, string Kind, string Role, bool Muted, bool TalkAllowed);
     public sealed record SessionState(string? TxChannelId, List<SessionChannel> Channels);
     public async Task<SessionState> SessionChannelsAsync()

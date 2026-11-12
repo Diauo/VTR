@@ -13,7 +13,7 @@ public sealed class AppState
     public string? TxChannelId;
     public HashSet<string> Listening = new();
     public string Status = "未连接";
-    public bool Connected, Reconnecting, Busy;
+    public bool Connected, Reconnecting, Busy, SelfMuted;
     public string Error = "";
     public string OwnRole => Session?.User?.Roles is { Length: > 0 } roles ? string.Join(" / ", roles.Select(r => r.Name)) : "无身份";
 }

@@ -14,14 +14,14 @@ public readonly record struct VrSnapshot(
     string Status)
 {
     public bool AnyHandValid =>
-        !float.IsNaN(LeftDist) || !float.IsNaN(RightDist);
+        float.IsFinite(LeftDist) || float.IsFinite(RightDist);
 
     public float MinDist
     {
         get
         {
-            float a = float.IsNaN(LeftDist) ? float.MaxValue : LeftDist;
-            float b = float.IsNaN(RightDist) ? float.MaxValue : RightDist;
+            float a = !float.IsFinite(LeftDist) ? float.MaxValue : LeftDist;
+            float b = !float.IsFinite(RightDist) ? float.MaxValue : RightDist;
             return Math.Min(a, b);
         }
     }

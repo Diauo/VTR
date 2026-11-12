@@ -106,7 +106,9 @@ foreach (var page in new[] { "roles", "admin" })
     shell.Page = page;
     using var scene = new Scene(new Canvas(), new Size(960, 700), 1, shell);
     PrototypeScene.Draw(scene, shell);
-    Check(scene.Hits.All(h => h.Bounds.Bottom <= 672), "Live list overflowed frozen layout");
+    var footerMute = scene.Hits.Single(h => h.Action == "emergency" && h.Bounds.Top == 672);
+    Check(footerMute.Bounds == new RectangleF(960 * .72f, 672, 960 * .16f, 28), "Emergency mute moved outside its footer slot");
+    Check(scene.Hits.Where(h => h != footerMute).All(h => h.Bounds.Bottom <= 672), "Live list overflowed frozen layout");
     Check(!scene.Hits.SelectMany((a, i) => scene.Hits.Skip(i + 1).Where(b => a.Bounds.IntersectsWith(b.Bounds))).Any(), "Live list controls overlap");
 }
 

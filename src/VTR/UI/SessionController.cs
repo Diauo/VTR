@@ -12,20 +12,24 @@ public sealed class SessionController : IAsyncDisposable
     readonly SemaphoreSlim gate = new(1, 1);
     readonly Func<Recipe, JoinResult, Task>? applyRecipe;
     readonly Func<TimeSpan, CancellationToken, Task> delay;
+    readonly Func<long> clock;
+    long recipeCheckedAt;
     CancellationTokenSource lifetime = new();
     Task polling = Task.CompletedTask;
     Login? login;
     bool disposed;
+    long? recipeVersion;
     public event Action? Changed;
     public event Action<string>? Toast;
     sealed record Login(string Address, string Mode, string Callsign, string Token, string Username, string Password);
 
     public SessionController(ControlClient client, AppState state,
         Func<Recipe, JoinResult, Task>? applyRecipe = null,
-        Func<TimeSpan, CancellationToken, Task>? delay = null)
+        Func<TimeSpan, CancellationToken, Task>? delay = null, Func<long>? clock = null)
     {
         this.client = client; this.state = state; this.applyRecipe = applyRecipe;
         this.delay = delay ?? ((time, ct) => Task.Delay(time, ct));
+        this.clock = clock ?? (() => Environment.TickCount64);
     }
 
     public static string ErrorMessage(Exception error) => error is ControlClient.ApiException api ? api.StatusCode switch
@@ -45,6 +49,7 @@ public sealed class SessionController : IAsyncDisposable
             client.BaseUrl = login.Address;
             state.Session = await JoinAsync(lifetime.Token);
             await RefreshAsync(true, lifetime.Token);
+            await ReconcileRecipeAsync(true, lifetime.Token);
             state.Connected = true; state.Status = "已连接";
             polling = PollAsync(lifetime.Token);
             return true;
@@ -54,7 +59,7 @@ public sealed class SessionController : IAsyncDisposable
         {
             if (state.Session != null) await client.LeaveAsync();
             state.Session = null; state.Channels.Clear(); state.Members.Clear(); state.Roles.Clear();
-            state.Error = ErrorMessage(ex); state.Status = "未连接"; login = null;
+            state.Error = ErrorMessage(ex); state.Status = "离线"; login = null;
             return false;
         }
         finally { state.Busy = false; Changed?.Invoke(); }
@@ -71,6 +76,7 @@ public sealed class SessionController : IAsyncDisposable
     {
         state.Channels = await client.ChannelsAsync(ct);
         var relations = await client.SessionChannelsAsync();
+        state.SelfMuted = relations.Channels.Any(c => c.Muted);
         state.TxChannelId = relations.TxChannelId;
         state.Listening = relations.Channels.Select(c => c.Id).ToHashSet();
         if (!members) return;
@@ -106,7 +112,11 @@ public sealed class SessionController : IAsyncDisposable
                         state.Connected = true; state.Reconnecting = false; state.Error = ""; state.Status = "已连接";
                         attempt = 0;
                     }
-                    else if (state.Connected) await RefreshAsync(++tick % 2 == 0, ct);
+                    else if (state.Connected)
+                    {
+                        await RefreshAsync(++tick % 2 == 0, ct);
+                        if (clock() - recipeCheckedAt >= 30_000) await ReconcileRecipeAsync(false, ct);
+                    }
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
                 catch (Exception ex)
@@ -123,7 +133,7 @@ public sealed class SessionController : IAsyncDisposable
     public void Disconnect(Exception? error = null)
     {
         if (state.Session == null || disposed) return;
-        state.Connected = false; state.Reconnecting = true; state.Status = "连接中断";
+        state.Connected = false; state.Reconnecting = true; state.Status = "重连中";
         state.Error = error == null ? "连接中断" : ErrorMessage(error);
         Changed?.Invoke();
     }
@@ -140,13 +150,23 @@ public sealed class SessionController : IAsyncDisposable
             state.Session = await JoinAsync(ct);
             available = await client.ChannelsAsync(ct);
         }
-        Recipe? recipe = null;
         foreach (var id in listening.Where(id => available.Any(c => c.Id == id && c.CanEnter)))
-            recipe = await client.JoinChannelAsync(id, ct);
+            await client.JoinChannelAsync(id, ct);
         if (tx != null && available.Any(c => c.Id == tx && c.CanEnter && c.CanTransmit))
-            recipe = await client.SelectChannelAsync(tx, ct);
-        if (recipe != null && applyRecipe != null) await applyRecipe(recipe, state.Session!);
+            await client.SelectChannelAsync(tx, ct);
         await RefreshAsync(true, ct);
+        await ReconcileRecipeAsync(true, ct);
+    }
+
+    async Task ReconcileRecipeAsync(bool force, CancellationToken ct)
+    {
+        var recipe = await client.RecipeAsync(ct);
+        recipeCheckedAt = clock();
+        state.TxChannelId = recipe.TxChannelId;
+        state.Listening = (recipe.Channels ?? []).ToHashSet();
+        if (!force && recipeVersion == recipe.Version) return;
+        if (applyRecipe != null) await applyRecipe(recipe, state.Session!);
+        recipeVersion = recipe.Version;
     }
 
     public async Task ChangeChannelAsync(string operation, string id)
@@ -176,7 +196,7 @@ public sealed class SessionController : IAsyncDisposable
                 // Save the accepted recipe before media or refresh can fail.
                 state.TxChannelId = recipe.TxChannelId;
                 state.Listening = (recipe.Channels ?? []).ToHashSet();
-                if (applyRecipe != null) await applyRecipe(recipe, state.Session!);
+                await ReconcileRecipeAsync(true, lifetime.Token);
                 await RefreshAsync(true, lifetime.Token);
             }
             finally { gate.Release(); }
@@ -186,6 +206,21 @@ public sealed class SessionController : IAsyncDisposable
         { Toast?.Invoke(ex.StatusCode == 403 ? "无权进入该频道" : ex.Message); }
         catch (Exception ex) { Disconnect(ex); }
         finally { state.Busy = false; Changed?.Invoke(); }
+    }
+
+    public async Task RefreshRecipeAsync()
+    {
+        if (!state.Connected || disposed) return;
+        var ct = lifetime.Token;
+        try
+        {
+            await gate.WaitAsync(ct);
+            try { if (state.Connected) await ReconcileRecipeAsync(false, ct); }
+            finally { gate.Release(); }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex) { Disconnect(ex); }
+        finally { Changed?.Invoke(); }
     }
 
     public async Task RefreshNowAsync()
@@ -229,11 +264,11 @@ public sealed class SessionController : IAsyncDisposable
         await gate.WaitAsync();
         try
         {
-            await client.LeaveAsync(); login = null;
+            await client.LeaveAsync(); login = null; recipeVersion = null;
             state.Session = null; state.Channels.Clear(); state.Members.Clear(); state.Roles.Clear();
             state.Administration = null;
             state.Listening.Clear(); state.TxChannelId = null; state.Connected = state.Reconnecting = false;
-            state.Status = "未连接"; state.Error = "";
+            state.Status = "离线"; state.Error = "";
             lifetime.Dispose(); lifetime = new();
         }
         finally { gate.Release(); Changed?.Invoke(); }

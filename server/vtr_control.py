@@ -1098,6 +1098,13 @@ def leave_channel(body: ChannelRefIn):
         return out
 
 
+@app.get("/api/session/recipe")
+def my_recipe(sid: str):
+    """Refresh checked media credentials without changing channel relationships."""
+    with tx() as c:
+        return build_recipe(c, get_session(c, sid))
+
+
 @app.get("/api/session/channels")
 def my_channels(sid: str):
     """只返回当前会话已加入的频道，以及发射频道和禁言状态。"""

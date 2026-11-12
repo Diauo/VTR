@@ -1,283 +1,269 @@
-using LiveKit.Rtc;
-
 namespace VTR.Services;
 
-/// <summary>
-/// 多 Room 语音层：通话频道 1 条 + 每个绑定的广播频道 1 条。
-/// - 只发布"有 transmit 权限"的房间（服务端 token 里 canPublish 决定）
-/// - PTT 用 Mute/Unmute 控制，不做重新协商
-/// - 远端音频按 "频道ID|身份" 键送进 AudioService
-/// </summary>
+/// <summary>Recipe-owned rooms, independent retry loops, and one selected stream per identity.</summary>
 public sealed class RoomVoice : IAsyncDisposable
 {
-    private sealed class Entry
+    sealed class Entry
     {
-        public required string ChannelId;
-        public required string Name;
-        public bool CanPublish;
-        public Room? Room;
-        public AudioSource? Source;
-        public LocalAudioTrack? Track;
-        public LocalTrackPublication? Publication;
-        public int Subscriptions;
+        public required string ChannelId, Name, Token;
+        public int Priority;
+        public bool CanPublish, Ready;
+        public IVoiceRoomConnection? Connection;
+        public readonly CancellationTokenSource Stop = new();
+        public Task Worker = Task.CompletedTask;
+        public int Sending;
     }
-
-    private readonly Dictionary<string, Entry> _rooms = new();
-    private readonly Dictionary<string, CancellationTokenSource> _retry = new();
-    private readonly object _gate = new();
-    private Dictionary<string, (string ChannelId, string Name, int Priority, string Token, bool CanPublish)> _specs = new();
-    private string _url = "";
-
-    public event Action<string, short[]>? RemoteAudio;     // key, pcm
-    public event Action<string, string>? RemoteStarted;    // key, display
-    public event Action<string>? RemoteEnded;              // key
-    public event Action<string, string, byte[]>? DataReceived; // channel, topic, payload
+    sealed record Remote(Entry Entry, string Identity, string Display);
+    readonly object gate = new();
+    readonly SemaphoreSlim recipes = new(1, 1);
+    readonly Dictionary<string, Entry> rooms = new();
+    readonly Dictionary<string, Remote> remotes = new();
+    readonly Dictionary<string, string> selected = new();
+    readonly Func<IVoiceRoomConnection> factory;
+    readonly Func<TimeSpan, CancellationToken, Task> delay;
+    readonly TimeSpan timeout;
+    string url = "", identity = "";
+    bool talking, disposed;
+    long framesSent, voiceFrames;
+    float txPeak;
+    public RoomVoice(Func<IVoiceRoomConnection>? factory = null,
+        Func<TimeSpan, CancellationToken, Task>? delay = null, TimeSpan? connectTimeout = null)
+    {
+        this.factory = factory ?? (() => new VoiceRoomConnection());
+        this.delay = delay ?? Task.Delay;
+        timeout = connectTimeout ?? TimeSpan.FromSeconds(8);
+    }
+    public event Action<string, short[]>? RemoteAudio;
+    public event Action<string, string>? RemoteStarted;
+    public event Action<string>? RemoteEnded;
+    public event Action<string, string, byte[]>? DataReceived;
     public event Action<string>? Log;
     public event Action? Changed;
     public event Action? ConnectionLost;
     public event Action<string>? Connected;
-
-    public bool PublisherReady { get { lock (_gate) return _rooms.Values.Any(r => r.CanPublish && r.Room != null && r.Source != null); } }
-    public long FramesSent => Interlocked.Read(ref _framesSent);
-    public long VoiceFramesSent => Interlocked.Read(ref _framesVoice);
-    public float TxPeak => _txPeak;
-    public int RoomCount { get { lock (_gate) return _rooms.Count; } }
-    public int SubscriptionCount { get { lock (_gate) return _rooms.Values.Sum(r => r.Subscriptions); } }
-    public IReadOnlyList<string> RoomNames { get { lock (_gate) return _rooms.Values.Select(r => r.Name).ToList(); } }
-    public IReadOnlyList<string> ConnectedNames { get { lock (_gate) return _rooms.Values.Where(r => r.Room is not null).Select(r => r.Name).ToList(); } }
-
-    private long _framesSent;
-    private long _framesVoice;
-    private float _txPeak;
-    private volatile bool _talking;
-    private string _identity = "";
-    private volatile bool _disposed;
-
-    private const int ConnectTimeoutMs = 8000;   // 单房超时：端口耗尽/网络异常时不得拖累其他频道
+    public event Action<string>? CaptureFailed;
+    public bool PublisherReady { get { lock (gate) return rooms.Values.Any(e => e.Ready && e.CanPublish); } }
+    public int RoomCount { get { lock (gate) return rooms.Count; } }
+    public int ConnectedRoomCount { get { lock (gate) return rooms.Values.Count(e => e.Ready); } }
+    public IReadOnlySet<string> ConnectedIds { get { lock (gate) return rooms.Values.Where(e => e.Ready).Select(e => e.ChannelId).ToHashSet(); } }
+    public int SubscriptionCount { get { lock (gate) return remotes.Count; } }
+    public IReadOnlyList<string> RoomNames { get { lock (gate) return rooms.Values.Select(e => e.Name).ToList(); } }
+    public IReadOnlyList<string> ConnectedNames { get { lock (gate) return rooms.Values.Where(e => e.Ready).Select(e => e.Name).ToList(); } }
+    public long FramesSent => Interlocked.Read(ref framesSent);
+    public long VoiceFramesSent => Interlocked.Read(ref voiceFrames);
+    public float TxPeak => txPeak;
 
     public async Task ApplyRecipeAsync(IEnumerable<(string ChannelId, string Name, int Priority, string Token, bool CanPublish)> specs,
-                                       string identity, string url)
+        string identity, string url)
     {
-        SetTalking(false);
-        _identity = identity;
-        var wanted = specs.ToDictionary(s => s.ChannelId, s => s);
-        _url = url;
-        lock (_gate) _specs = wanted;
-
-        // 1) 移除配方里没有的房间
-        List<Entry> toRemove;
-        lock (_gate) toRemove = _rooms.Values.Where(r => !wanted.TryGetValue(r.ChannelId, out var spec) || spec.CanPublish != r.CanPublish).ToList();
-        foreach (var e in toRemove) await RemoveAsync(e);
-
-        // 2) 并发加入新房间（每个独立超时）
-        var adds = new List<Task>();
-        foreach (var (cid, spec) in wanted)
-        {
-            bool exists;
-            lock (_gate) exists = _rooms.ContainsKey(cid);
-            if (exists) continue;
-            var e = new Entry { ChannelId = cid, Name = spec.Name, CanPublish = spec.CanPublish };
-            lock (_gate) _rooms[cid] = e;
-            adds.Add(Task.Run(() => ConnectAsync(e, url, spec.Token)));
-        }
-        await Task.WhenAll(adds);
-        Changed?.Invoke();
-    }
-
-    private async Task ConnectAsync(Entry e, string url, string token)
-    {
-        var room = new Room();
+        await recipes.WaitAsync();
         try
         {
-            room.DataReceived += (_, args) =>
+            if (disposed) return;
+            var wanted = specs.DistinctBy(s => s.ChannelId).ToDictionary(s => s.ChannelId);
+            List<Entry> removed;
+            lock (gate)
             {
-                // Server-originated packets have no remote participant. Ignore client packets.
-                if (args.Participant == null && args.Topic == "vtr.bgm.state")
-                    DataReceived?.Invoke(e.ChannelId, args.Topic, args.Data.ToArray());
-            };
-            room.TrackSubscribed += (_, args) => OnSubscribed(e, args);
-            room.TrackUnsubscribed += (_, args) => Interlocked.Decrement(ref e.Subscriptions);
-            room.ParticipantDisconnected += (_, _) => { e.Subscriptions = Math.Max(0, e.Subscriptions); Changed?.Invoke(); };
-            room.Disconnected += (_, _) =>
-            {
-                lock (_gate) if (!_rooms.TryGetValue(e.ChannelId, out var current) || !ReferenceEquals(current, e)) return;
-                SetTalking(false); ConnectionLost?.Invoke();
-                Log?.Invoke($"[{e.Name}] 连接断开，准备重连");
-                e.Room = null;
-                e.Track = null;
-                e.Source = null;
-                ScheduleRetry(e.ChannelId);
-                Changed?.Invoke();
-            };
-
-            var connect = room.ConnectAsync(url, token, new RoomOptions { AutoSubscribe = true });
-            var done = await Task.WhenAny(connect, Task.Delay(ConnectTimeoutMs));
-            if (done != connect)
-            {
-                Log?.Invoke($"[{e.Name}] 连接超时（{ConnectTimeoutMs} ms），进入重连");
-                try { room.Disconnect(); } catch { }
-                ScheduleRetry(e.ChannelId);
-                Changed?.Invoke();
-                return;
+                SetTalking(false);
+                bool reset = this.url != url || this.identity != identity;
+                this.url = url; this.identity = identity;
+                removed = rooms.Values.Where(e => reset || !wanted.TryGetValue(e.ChannelId, out var s) || s.CanPublish != e.CanPublish).ToList();
+                foreach (var e in removed) Detach(e);
             }
-            await connect;
-
-            e.Room = room;
-            Connected?.Invoke(e.ChannelId);
-            Log?.Invoke($"[{e.Name}] 已连接（{room.RemoteParticipants.Count} 人）");
-
-            if (e.CanPublish)
+            await StopAsync(removed);
+            lock (gate)
             {
-                var src = new AudioSource(AudioService.SampleRate, 1);
-                var track = LocalAudioTrack.Create("mic", src);
-                e.Publication = await room.LocalParticipant!.PublishTrackAsync(track);
-                e.Source = src;
-                e.Track = track;
-                try { track.Mute(); } catch { }   // 默认静音，PTT 才开
-                Log?.Invoke($"[{e.Name}] 已发布麦克风（静音待发）");
+                foreach (var s in wanted.Values)
+                {
+                    if (rooms.TryGetValue(s.ChannelId, out var existing))
+                    { existing.Name = s.Name; existing.Priority = s.Priority; existing.Token = s.Token; continue; }
+                    var e = new Entry { ChannelId = s.ChannelId, Name = s.Name, Token = s.Token, Priority = s.Priority, CanPublish = s.CanPublish };
+                    rooms[e.ChannelId] = e;
+                    e.Worker = Task.Run(() => RunAsync(e));
+                }
+                foreach (var person in remotes.Values.Select(r => r.Identity).Distinct().ToArray()) Choose(person);
             }
-        }
-        catch (Exception ex)
-        {
-            Log?.Invoke($"[{e.Name}] 连接失败：{ex.Message}");
-            try { room.Disconnect(); } catch { }
-            ScheduleRetry(e.ChannelId);
-        }
-        Changed?.Invoke();
-    }
-
-    private void OnSubscribed(Entry e, TrackSubscribedEventArgs args)
-    {
-        var identity = args.Participant.Identity;
-        var key = e.ChannelId + "|" + identity;
-        Interlocked.Increment(ref e.Subscriptions);
-        if (args.Track is not RemoteAudioTrack audio)
-        {
             Changed?.Invoke();
-            return;
         }
-        RemoteStarted?.Invoke(key, $"{e.Name} · {identity}");
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                using var stream = new AudioStream(audio, AudioService.SampleRate, 1);
-                await foreach (var ev in stream)
-                {
-                    if (_disposed) break;
-                    var data = ev.Frame.DataArray;
-                    if (data is { Length: > 0 }) RemoteAudio?.Invoke(key, data);
-                }
-            }
-            catch { /* 房间销毁/退订时的正常中断 */ }
-            finally { RemoteEnded?.Invoke(key); }
-        });
-        Changed?.Invoke();
+        finally { recipes.Release(); }
     }
-
-    /// <summary>单房失败后的指数退避重连（1/2/4/8/15 s），不影响其他频道。</summary>
-    private void ScheduleRetry(string channelId)
+    bool Current(Entry e) => !disposed && rooms.GetValueOrDefault(e.ChannelId) == e && !e.Stop.IsCancellationRequested;
+    async Task RunAsync(Entry e)
     {
-        CancellationTokenSource cts;
-        lock (_gate)
+        int attempt = 0;
+        while (!e.Stop.IsCancellationRequested)
         {
-            if (_retry.ContainsKey(channelId)) return;
-            cts = new CancellationTokenSource();
-            _retry[channelId] = cts;
-        }
-        _ = Task.Run(async () =>
-        {
-            var delays = new[] { 1000, 2000, 4000, 8000, 15000 };
+            IVoiceRoomConnection? connection = null;
+            var lost = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             try
             {
-                for (int i = 0; i < delays.Length && !cts.IsCancellationRequested; i++)
+                connection = factory();
+                var active = connection;
+                lock (gate)
                 {
-                    await Task.Delay(delays[i], cts.Token);
-                    (string ChannelId, string Name, int Priority, string Token, bool CanPublish) spec;
-                    Entry? entry;
-                    lock (_gate)
-                    {
-                        if (!_specs.TryGetValue(channelId, out spec)) return;
-                        if (!_rooms.TryGetValue(channelId, out entry)) return;
-                        if (entry.Room is not null) return;
-                    }
-                    Log?.Invoke($"[{spec.Name}] 重连第 {i + 1} 次…");
-                    await ConnectAsync(entry!, _url, spec.Token);
-                    if (entry!.Room is not null) return;
+                    if (!Current(e)) return;
+                    e.Connection = connection;
                 }
+                connection.Disconnected += () =>
+                {
+                    lock (gate)
+                    {
+                        if (e.Connection != active) return;
+                        // Invalidate references before allowing either a retry or another mic frame.
+                        e.Connection = null; e.Ready = false;
+                        if (e.CanPublish) talking = false;
+                        ClearRemotes(e); lost.TrySetResult();
+                    }
+                    ConnectionLost?.Invoke(); Changed?.Invoke();
+                };
+                connection.RemoteStarted += (person, display) =>
+                {
+                    lock (gate)
+                    {
+                        if (!Current(e) || e.Connection != active || person == identity) return;
+                        remotes[e.ChannelId + "|" + person] = new(e, person, display); Choose(person);
+                    }
+                    Changed?.Invoke();
+                };
+                connection.RemoteEnded += person =>
+                {
+                    lock (gate)
+                    {
+                        if (e.Connection != active) return;
+                        remotes.Remove(e.ChannelId + "|" + person); Choose(person);
+                    }
+                    Changed?.Invoke();
+                };
+                connection.RemoteAudio += (person, pcm) =>
+                {
+                    lock (gate)
+                    {
+                        var key = e.ChannelId + "|" + person;
+                        if (Current(e) && e.Connection == active && selected.GetValueOrDefault(person) == key) RemoteAudio?.Invoke(key, pcm);
+                    }
+                };
+                connection.DataReceived += (topic, data) => { lock (gate) if (Current(e) && e.Connection == active) DataReceived?.Invoke(e.ChannelId, topic, data); };
+                string token, address;
+                lock (gate) { token = e.Token; address = url; }
+                using (var connect = CancellationTokenSource.CreateLinkedTokenSource(e.Stop.Token))
+                {
+                    connect.CancelAfter(timeout);
+                    await connection.ConnectAsync(address, token, e.CanPublish, connect.Token).WaitAsync(connect.Token);
+                }
+                lock (gate)
+                {
+                    if (!Current(e) || e.Connection != connection) throw new IOException("Room disconnected during connection");
+                    e.Ready = true;
+                    connection.SetTalking(talking && e.CanPublish);
+                }
+                attempt = 0;
+                Log?.Invoke($"[{e.Name}] 已连接"); Connected?.Invoke(e.ChannelId); Changed?.Invoke();
+                await lost.Task.WaitAsync(e.Stop.Token);
             }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException) when (e.Stop.IsCancellationRequested) { break; }
+            catch (Exception ex) { Log?.Invoke($"[{e.Name}] 连接失败或超时：{ex.Message}"); }
             finally
             {
-                lock (_gate) if (_retry.TryGetValue(channelId, out var current) && ReferenceEquals(current, cts)) _retry.Remove(channelId);
+                lock (gate)
+                {
+                    if (e.Connection == connection) { e.Connection = null; e.Ready = false; ClearRemotes(e); }
+                }
+                try { connection?.Dispose(); } catch { }
+                Changed?.Invoke();
             }
-        });
-    }
-
-    private async Task RemoveAsync(Entry e)
-    {
-        lock (_gate)
-        {
-            if (_retry.TryGetValue(e.ChannelId, out var cts)) { cts.Cancel(); _retry.Remove(e.ChannelId); }
-            _rooms.Remove(e.ChannelId);
+            if (e.Stop.IsCancellationRequested) break;
+            try
+            {
+                var seconds = new[] { 1, 2, 4, 8, 15 }[Math.Min(attempt++, 4)];
+                Log?.Invoke($"[{e.Name}] {seconds}s 后重连");
+                await delay(TimeSpan.FromSeconds(seconds), e.Stop.Token);
+            }
+            catch (OperationCanceledException) { break; }
         }
-        foreach (var v in new[] { e.ChannelId })
-            RemoteEnded?.Invoke(v + "|*");
-        try { if (e.Room is not null) await e.Room.DisconnectAsync(); } catch { }
-        try { e.Room?.Disconnect(); } catch { }
-        Log?.Invoke($"[{e.Name}] 已离开");
     }
-
-    /// <summary>PTT 开关：对所有已发布轨道做 Mute/Unmute。</summary>
+    // Stable tie breaking avoids alternating buffers when equal-priority subscriptions arrive.
+    void Choose(string person)
+    {
+        var winner = remotes.Where(r => r.Value.Identity == person).OrderByDescending(r => r.Value.Entry.Priority)
+            .ThenBy(r => r.Key, StringComparer.Ordinal).FirstOrDefault();
+        selected.TryGetValue(person, out var previous);
+        if (previous == winner.Key) return;
+        if (previous != null) { selected.Remove(person); RemoteEnded?.Invoke(previous); }
+        if (winner.Value != null) { selected[person] = winner.Key; RemoteStarted?.Invoke(winner.Key, winner.Value.Display); }
+    }
+    void ClearRemotes(Entry e)
+    {
+        var people = remotes.Where(r => r.Value.Entry == e).Select(r => r.Value.Identity).Distinct().ToArray();
+        foreach (var key in remotes.Where(r => r.Value.Entry == e).Select(r => r.Key).ToArray()) remotes.Remove(key);
+        foreach (var person in people) Choose(person);
+    }
+    void Detach(Entry e)
+    {
+        rooms.Remove(e.ChannelId); e.Stop.Cancel(); e.Ready = false;
+        try { e.Connection?.SetTalking(false); } catch { }
+        e.Connection = null; ClearRemotes(e);
+    }
+    static async Task StopAsync(IEnumerable<Entry> removed)
+    {
+        foreach (var e in removed) { await e.Worker; e.Stop.Dispose(); }
+    }
     public void SetTalking(bool on)
     {
-        if (_talking == on) return;
-        _talking = on;
-        List<Entry> list;
-        lock (_gate) list = _rooms.Values.Where(r => r.Track is not null).ToList();
-        foreach (var e in list)
+        string? failure = null;
+        lock (gate)
         {
-            try { if (on && e.CanPublish) e.Track!.Unmute(); else e.Track!.Mute(); }
-            catch (Exception ex) { Log?.Invoke($"[{e.Name}] 静音切换失败：{ex.Message}"); }
+            if (talking == on) return;
+            talking = on;
+            var targets = rooms.Values.Where(e => e.Ready).Select(e => (e.Connection, e.CanPublish)).ToArray();
+            foreach (var (connection, publish) in targets)
+            {
+                try { connection?.SetTalking(on && publish); }
+                catch (Exception ex) { failure = "麦克风静音切换失败：" + ex.Message; break; }
+            }
+            if (failure != null)
+            {
+                talking = false;
+                foreach (var (connection, _) in targets)
+                    try { connection?.SetTalking(false); } catch { try { connection?.Dispose(); } catch { } }
+            }
         }
+        if (failure != null) CaptureFailed?.Invoke(failure);
     }
-
-    /// <summary>把一帧麦克风音频推给所有已发布房间。</summary>
     public void PushMicFrame(short[] frame)
     {
         float peak = 0;
-        for (int i = 0; i < frame.Length; i++) peak = Math.Max(peak, Math.Abs((int)frame[i]) / 32768f);
-        Interlocked.Exchange(ref _txPeak, peak);
-        if (!_talking) return;
-
-        List<Entry> targets;
-        lock (_gate) targets = _rooms.Values.Where(r => r.Room is not null && r.CanPublish).ToList();
-        foreach (var e in targets)
+        foreach (short sample in frame) peak = Math.Max(peak, Math.Abs((int)sample) / 32768f);
+        txPeak = peak;
+        lock (gate)
         {
-            if (e.Source is null) continue;
-            _ = PushOne(e, frame, peak);
+            if (!talking || disposed) return;
+            foreach (var e in rooms.Values.Where(e => e.Ready && e.CanPublish && e.Connection != null))
+            {
+                // At most one frame per room in flight. A stalled room cannot queue stale speech.
+                if (Interlocked.CompareExchange(ref e.Sending, 1, 0) != 0) continue;
+                _ = PushOneAsync(e, e.Connection!, frame);
+            }
+            Interlocked.Increment(ref framesSent);
+            if (peak > .01f) Interlocked.Increment(ref voiceFrames);
         }
-        Interlocked.Increment(ref _framesSent);
-        if (peak > 0.01f) Interlocked.Increment(ref _framesVoice);
     }
-
-    private static async Task PushOne(Entry e, short[] frame, float peak)
+    async Task PushOneAsync(Entry e, IVoiceRoomConnection connection, short[] frame)
     {
-        try { await e.Source!.CaptureFrameAsync(new AudioFrame(frame, AudioService.SampleRate, 1, frame.Length)); }
-        catch { }
+        try { await connection.PushAsync(frame, e.Stop.Token); }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { CaptureFailed?.Invoke("麦克风推帧失败：" + ex.Message); }
+        finally { Interlocked.Exchange(ref e.Sending, 0); }
     }
-
     public async Task LeaveAllAsync()
     {
-        List<Entry> list;
-        lock (_gate) list = _rooms.Values.ToList();
-        foreach (var e in list) await RemoveAsync(e);
-        Changed?.Invoke();
+        await recipes.WaitAsync();
+        try
+        {
+            List<Entry> removed;
+            lock (gate) { SetTalking(false); removed = rooms.Values.ToList(); foreach (var e in removed) Detach(e); }
+            await StopAsync(removed); Changed?.Invoke();
+        }
+        finally { recipes.Release(); }
     }
-
-    public async ValueTask DisposeAsync()
-    {
-        _disposed = true;
-        await LeaveAllAsync();
-    }
+    public async ValueTask DisposeAsync() { lock (gate) disposed = true; await LeaveAllAsync(); }
 }

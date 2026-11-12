@@ -21,6 +21,11 @@ public sealed class AppConfig
     public string AuthSecret { get; set; } = "";
 
     /// <summary>0=靠近头显 1=靠近+扳机 2=按住扳机 3=按住握持</summary>
+    public string PttKey { get; set; } = "Space";
+    // 0 = off, 1/2 = mouse side button.
+    public int MousePttButton { get; set; }
+    public float DuckGain { get; set; } = .25118864f;
+    public bool DuckingEnabled { get; set; } = true;
     public int PttMode { get; set; } = 1;
     public bool MappingEnabled { get; set; } = true;
     public bool LeftHand { get; set; } = true;
@@ -82,6 +87,10 @@ public sealed class AppConfig
                     case "callsign": cfg.Callsign = v; break;
                     case "auth_mode": if (int.TryParse(v, out var am)) cfg.AuthMode = am; break;
                     case "auth_secret": cfg.AuthSecret = v; break;
+                    case "ptt_key": cfg.PttKey = v; break;
+                    case "mouse_ptt_button": if (int.TryParse(v, out var mouse)) cfg.MousePttButton = Math.Clamp(mouse, 0, 2); break;
+                    case "duck_gain": if (float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out var duck) && float.IsFinite(duck)) cfg.DuckGain = Math.Clamp(duck, 0, 1); break;
+                    case "ducking_enabled": cfg.DuckingEnabled = v == "1"; break;
                     case "ptt_mode": if (int.TryParse(v, out var pm)) cfg.PttMode = pm; break;
                     case "on_m": if (double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out var on)) cfg.OnM = on; break;
                     case "off_m": if (double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out var off)) cfg.OffM = off; break;
@@ -116,6 +125,10 @@ public sealed class AppConfig
         sb.AppendLine("cache_limit_mb=" + CacheLimitMb);
         sb.AppendLine("mapping=" + string.Join(',', Mapping));
         sb.AppendLine("short_names=" + System.Text.Json.JsonSerializer.Serialize(ShortNames));
+        sb.AppendLine("ptt_key=" + PttKey);
+        sb.AppendLine("mouse_ptt_button=" + MousePttButton);
+        sb.AppendLine("duck_gain=" + DuckGain.ToString(CultureInfo.InvariantCulture));
+        sb.AppendLine("ducking_enabled=" + (DuckingEnabled ? "1" : "0"));
         sb.AppendLine("ptt_mode=" + PttMode);
         sb.AppendLine("on_m=" + OnM.ToString("0.00", CultureInfo.InvariantCulture));
         sb.AppendLine("off_m=" + OffM.ToString("0.00", CultureInfo.InvariantCulture));

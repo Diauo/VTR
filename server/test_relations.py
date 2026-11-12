@@ -6,6 +6,7 @@ from unittest.mock import patch
 from fastapi import HTTPException
 import vtr_control as api
 import test_penalty
+import test_roles
 
 
 class RelationsTests(unittest.TestCase):
@@ -16,6 +17,37 @@ class RelationsTests(unittest.TestCase):
     def snapshot(self):
         with api.tx() as c:
             return api.build_recipe(c, api.reload_session(c, self.users[0]['sid']))
+
+    def test_recipe_refresh_route_preserves_relationships(self):
+        sid = self.users[0]['sid']
+        before = api.my_channels(sid)
+        code, _, data = test_roles.asgi_request('GET', '/api/session/recipe?sid=' + sid)
+        recipe = json.loads(data)
+        self.assertEqual(code, 200)
+        self.assertEqual(recipe['version'], before['version'])
+        self.assertEqual(recipe['txChannelId'], before['txChannelId'])
+        self.assertEqual(recipe['channels'], [ch['id'] for ch in before['channels']])
+        self.assertTrue(test_penalty.claims(recipe['talk']['token'])['canPublish'])
+        self.assertTrue(all(not test_penalty.claims(ch['token'])['canPublish']
+                            for ch in recipe['listen'] + recipe['bindings']))
+        self.assertEqual(api.my_channels(sid), before)
+
+    def test_recipe_refresh_rechecks_mute_and_session(self):
+        sid = self.users[0]['sid']
+        before = api.my_recipe(sid)
+        api.admin_mute(api.MuteIn(sid=self.admin['sid'], target=sid, muted=True), self.request)
+        after = api.my_recipe(sid)
+        self.assertGreater(after['version'], before['version'])
+        self.assertFalse(after['talk']['talkAllowed'])
+        self.assertFalse(test_penalty.claims(after['talk']['token'])['canPublish'])
+        code, _, _ = test_roles.asgi_request('GET', '/api/session/recipe?sid=invalid')
+        self.assertEqual(code, 401)
+
+    def test_recipe_refresh_empty_session(self):
+        guest = api.join(api.JoinIn(mode='anon', callsign='listener'), self.request)
+        recipe = api.my_recipe(guest['sid'])
+        self.assertIsNone(recipe['talk'])
+        self.assertEqual(recipe['listen'] + recipe['bindings'] + recipe['channels'], [])
 
     def test_stable_version(self):
         before = self.snapshot()
