@@ -13,57 +13,108 @@ public sealed record InputBinding
         Func is "ptt" or "next" or "previous" or "temporary" && (Func != "temporary" || !string.IsNullOrWhiteSpace(ChannelId));
 }
 
-// Each hand matches one exact combination. A switch requires a fresh press inside the zone.
+// 四功能映射：每个物理组合（手 + 扳机/握持状态）至多命中一个功能，
+// 冲突优先级 临时频道 > 发射 > 切换。手靠近头显为固定门控（0.20/0.28 m、去抖 80 ms），
+// 不做开关。发射按住即触发，切换在上升沿触发一次，临时频道按住借用、松开或离开范围归还。
 public sealed class InputMapping(Func<long>? clock = null)
 {
+    public const float EnterM = 0.20f;
+    public const float ExitM = 0.28f;
+    public const int DebounceMs = 80;
+
     private readonly Func<long> _clock = clock ?? (() => Environment.TickCount64);
-    public bool LeftEnabled { get; set; } = true;
-    public bool RightEnabled { get; set; } = true;
-    public InputAction[] Actions { get; set; } = { InputAction.None, InputAction.Ptt, InputAction.Next, InputAction.None };
-    public InputBinding[]? Bindings { get; init; }
-    public string? TemporaryChannel { get; private set; }
-    public event Action<string?>? TemporaryChanged;
+    public InputBinding[]? Bindings { get; set; }
+
     private readonly bool[] _near = new bool[2];
-    private readonly int[] _previous = new int[2];
-    private readonly long[] _pressedAt = new long[2];
-    public string Status { get; private set; } = "等待手柄";
+    private readonly long[] _armStart = new long[2];
+    private readonly InputAction[] _matched = new InputAction[2];
+    private string? _temporary;
+
+    /// <summary>当前是否有手命中「发射」且靠近头显。</summary>
+    public bool TransmitHeld { get; private set; }
+    /// <summary>当前借用的临时频道（按住期间非空）。</summary>
+    public string? TemporaryChannel => _temporary;
+    /// <summary>实际命中的功能名，用于 VR 页调试行。</summary>
+    public string HitFunction { get; private set; } = "无";
+
+    /// <summary>切换上升沿：+1 向前、-1 向后。</summary>
     public event Action<int>? Switch;
-    public void Reset() { SetTemporary(null); Array.Clear(_near); Array.Clear(_previous); Array.Clear(_pressedAt); }
-    public VrSnapshot Evaluate(VrSnapshot s, double enter, double exit, bool transmitting)
+    /// <summary>临时频道借用开始（频道 id）或归还（null）。</summary>
+    public event Action<string?>? TemporaryChanged;
+
+    public void Reset()
     {
-        bool[] ptt = new bool[2];
+        SetTemporary(null);
+        Array.Clear(_near); Array.Clear(_armStart); Array.Clear(_matched);
+        TransmitHeld = false; HitFunction = "无";
+    }
+
+    public void Update(VrSnapshot s)
+    {
         string? temporary = null;
         for (int hand = 0; hand < 2; hand++)
         {
             float distance = hand == 0 ? s.LeftDist : s.RightDist;
-            bool enabled = hand == 0 ? LeftEnabled : RightEnabled;
+            bool tracked = s.HmdValid && float.IsFinite(distance);
             bool wasNear = _near[hand];
-            bool near = enabled && s.HmdValid && float.IsFinite(distance) && distance <= (wasNear ? exit : enter);
+            bool inZone = tracked && distance <= (wasNear ? ExitM : EnterM);
+            long now = _clock();
+            if (!inZone) _armStart[hand] = 0;
+            else if (!wasNear && _armStart[hand] == 0) _armStart[hand] = now;
+            bool near = inZone && (wasNear || now - _armStart[hand] >= DebounceMs);
             bool trigger = hand == 0 ? s.LeftTrigger || s.LeftTriggerAxis > .5f : s.RightTrigger || s.RightTriggerAxis > .5f;
             bool grip = hand == 0 ? s.LeftGrip : s.RightGrip;
-            int combo = (trigger ? 1 : 0) + (grip ? 2 : 0);
-            var binding = Bindings?.FirstOrDefault(b => b.Valid && b.Hand == (hand == 0 ? "left" : "right") && b.Trigger == trigger && b.Grip == grip);
-            var action = Bindings == null ? Actions.ElementAtOrDefault(combo) : binding?.Func switch
-            { "ptt" => InputAction.Ptt, "next" => InputAction.Next, "previous" => InputAction.Previous, "temporary" => InputAction.Temporary, _ => InputAction.None };
-            long now = _clock();
-            if (!near || !wasNear || combo != _previous[hand]) _pressedAt[hand] = near && wasNear && _previous[hand] == 0 && combo != 0 ? now : 0;
-            // Brief disambiguation allows trigger + grip to suppress a single button action.
-            if (near && _pressedAt[hand] > 0 && now - _pressedAt[hand] >= 90 && action is InputAction.Next or InputAction.Previous)
+            string? channel = null;
+            var matched = near ? Match(hand == 0 ? "left" : "right", trigger, grip, out channel) : InputAction.None;
+            if (matched == InputAction.Temporary && channel != null) temporary ??= channel;
+            if (matched != _matched[hand])
             {
-                _pressedAt[hand] = 0;
-                if (!transmitting) Switch?.Invoke(action == InputAction.Next ? 1 : -1);
+                if (matched is InputAction.Next or InputAction.Previous)
+                    Switch?.Invoke(matched == InputAction.Next ? 1 : -1);
+                _matched[hand] = matched;
             }
-            if (near && action == InputAction.Temporary && !transmitting && now - _pressedAt[hand] >= 90) temporary = binding?.ChannelId;
-            ptt[hand] = near && action == InputAction.Ptt && (combo == 0 || now - _pressedAt[hand] >= 90);
-            if (near) Status = $"{(hand == 0 ? "左手" : "右手")} · {new[] { "无按键", "扳机", "抓握", "扳机 + 抓握" }[combo]} → {action}";
-            _near[hand] = near; _previous[hand] = combo;
         }
+        TransmitHeld = _matched[0] == InputAction.Ptt || _matched[1] == InputAction.Ptt;
         SetTemporary(temporary);
-        return s with { LeftDist = ptt[0] ? s.LeftDist : float.NaN, RightDist = ptt[1] ? s.RightDist : float.NaN };
+        HitFunction = temporary != null ? "临时频道"
+            : TransmitHeld ? "发射"
+            : _matched[0] is InputAction.Next or InputAction.Previous ? FunctionName(_matched[0])
+            : _matched[1] is InputAction.Next or InputAction.Previous ? FunctionName(_matched[1])
+            : "无";
     }
+
+    InputAction Match(string hand, bool trigger, bool grip, out string? channel)
+    {
+        channel = null;
+        var binding = Bindings?
+            .Where(b => b.Valid && b.Hand == hand && (!b.Trigger || trigger) && (!b.Grip || grip))
+            .OrderBy(b => b.Func switch { "temporary" => 0, "ptt" => 1, _ => 2 })
+            .FirstOrDefault();
+        if (binding == null) return InputAction.None;
+        channel = binding.ChannelId;
+        return binding.Func switch
+        {
+            "ptt" => InputAction.Ptt,
+            "next" => InputAction.Next,
+            "previous" => InputAction.Previous,
+            "temporary" => InputAction.Temporary,
+            _ => InputAction.None,
+        };
+    }
+
+    static string FunctionName(InputAction action) => action switch
+    {
+        InputAction.Next => "向前循环切换",
+        InputAction.Previous => "向后循环切换",
+        InputAction.Ptt => "发射",
+        InputAction.Temporary => "临时频道",
+        _ => "无",
+    };
+
     void SetTemporary(string? channel)
     {
-        if (channel == TemporaryChannel) return;
-        TemporaryChannel = channel; TemporaryChanged?.Invoke(channel);
+        if (channel == _temporary) return;
+        _temporary = channel;
+        TemporaryChanged?.Invoke(channel);
     }
 }

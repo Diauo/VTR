@@ -80,5 +80,6 @@ public sealed class LocalPreferences(AppConfig config, ShellState state)
         state.Choices["input"] = state.DeviceOptions["input"].ElementAtOrDefault(config.Input + 1) ?? state.DeviceOptions["input"][0];
         state.Choices["output"] = state.DeviceOptions["output"].ElementAtOrDefault(config.Output + 1) ?? state.DeviceOptions["output"][0];
     }
-    void Rebuild() { Mapping.Reset(); Mapping = new() { Bindings = config.Bindings }; }
+    // 保持实例不变：保存即生效时 MainForm 上的事件订阅（Switch / TemporaryChanged）不丢。
+    void Rebuild() { Mapping.Reset(); Mapping.Bindings = config.Bindings; }
 }

@@ -280,7 +280,7 @@ public static class PrototypeScene
         c.Dot(lx - 56, yy + 73); c.Dot(rx - 32, yy + 73, false, false);
         c.Label(s.Live == null ? "0.18m" : s.LeftDistance is float left ? left.ToString("0.00") + "m" : "—", lx - 24, yy + 24, 72, 24, 12); c.Label(s.Live == null ? "0.34m" : s.RightDistance is float right ? right.ToString("0.00") + "m" : "—", rx - 24, yy + 24, 72, 24, 12);
         c.Label("每项功能只能绑定一只手；近距离为前提", x, y + 166, w, 18, 12);
-        c.Label($"（进入 {s.Number("enter")} / 退出 {s.Number("exit")}）", x, y + 184, w, 18, 12);
+        c.Label("（进入 0.20m / 退出 0.28m）", x, y + 184, w, 18, 12);
         MappingHeader(c, x, y + 202, w, "功能");
         string[] functions = ["发射", "向前循环切换", "向后循环切换"];
         for (int i = 0; i < functions.Length; i++) MappingRow(c, s, x, y + 226 + i * 24, w, functions[i], "map:" + functions[i]);
@@ -305,8 +305,16 @@ public static class PrototypeScene
         string[] options = ["关", "提示音", "简称", "全名", "提示音+简称"];
         float[] parts = [0, .12f, .30f, .46f, .62f, 1];
         for (int i = 0; i < 5; i++) c.Toggle(options[i], "", x + parts[i] * w, y + 552, (parts[i + 1] - parts[i]) * w - 2, selected: s.Choices["announce"] == options[i], action: "radio", value: "announce|" + options[i], round: true);
-        c.Label(s.Live == null ? "当前识别：左手靠近 0.18m + 扳机" : "—", x, y + 582, w, 16, 12);
-        c.Label("→ 发射（" + s.Target + "）", x, y + 598, w, 16, 12);
+        c.Label(s.Live == null ? "当前识别：左手靠近 0.18m + 扳机" : s.VrDebug, x, y + 582, w, 16, 12);
+        c.Label(s.Live == null ? "→ 发射（" + s.Target + "）" : s.VrDebugTarget, x, y + 598, w, 16, 12);
+        if (s.VrUnavailable)
+        {
+            // 只盖灰字提示，不清空命中区域：其余配置仍可编辑。
+            float bottom = c.Height - 28;
+            c.Box(x, y, w, bottom - y, System.Drawing.Color.FromArgb(160, 235, 235, 235));
+            c.Label("SteamVR 未运行，VR 输入不可用", x, y + (bottom - y) / 2 - 26, w, 30, 16, Scene.Muted);
+            c.Label(s.VrHint, x, y + (bottom - y) / 2 + 8, w, 24, 12, Scene.Muted);
+        }
     }
     static void MappingHeader(Scene c, float x, float y, float w, string title)
     {

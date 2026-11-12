@@ -138,7 +138,7 @@ try
     localShell.Activate(new Hit { Action = "toggle", Value = "temp:temporary-id:trigger" });
     localShell.Activate(new Hit { Action = "toggle", Value = "temp:temporary-id:grip" });
     var oldMapping = preferences.Mapping; preferences.SaveMappings(cfgPath);
-    Check(!ReferenceEquals(oldMapping, preferences.Mapping), "Saving didn't rebuild InputMapping");
+    Check(ReferenceEquals(oldMapping, preferences.Mapping), "Saving replaced the live InputMapping instance");
     localShell.Choices["input"] = "Mic B"; localShell.Choices["output"] = "Speaker";
     localShell.Sliders["cache"] = 777; localShell.Switches["auto"] = true;
     preferences.SaveSettings(cfgPath);
@@ -151,11 +151,10 @@ try
     long now = 1000;
     var input = new InputMapping(() => now) { Bindings = loaded.Bindings };
     VrSnapshot Sample(bool trigger = false, bool grip = false) => new(true, float.NaN, .1f, false, trigger, false, grip, 0, 0, "test");
-    input.Evaluate(Sample(), .2, .28, false); now += 100;
-    input.Evaluate(Sample(true, true), .2, .28, false); now += 100;
-    input.Evaluate(Sample(true, true), .2, .28, false);
+    void Step(bool trigger, bool grip) { input.Update(Sample(trigger, grip)); now += 100; }
+    Step(false, false); Step(true, true); Step(true, true);
     Check(input.TemporaryChannel == "temporary-id", "Temporary binding didn't activate");
-    input.Evaluate(Sample(), .2, .28, false);
+    Step(false, false);
     Check(input.TemporaryChannel == null, "Temporary binding didn't release");
     localShell.TemporaryChannels.Clear(); preferences.SaveMappings(cfgPath);
     Check(AppConfig.Load(cfgPath).TemporaryChannels.Length == 0, "Deleting temporary row didn't persist");

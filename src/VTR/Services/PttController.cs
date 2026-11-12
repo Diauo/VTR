@@ -34,6 +34,9 @@ public sealed class PttController
 
     public PttTrigger TriggerMode { get; set; } = PttTrigger.Distance;
 
+    /// <summary>四功能映射接管 VR 手势后置 true：Update 只认手动源（键鼠 / VR 手势），不再自行做距离判定。</summary>
+    public bool ManualOnly { get; set; }
+
     /// <summary>扳机判定的模拟量阈值：很多手柄只在 rAxis1 上报扳机行程。</summary>
     private const float TriggerAxisThreshold = 0.5f;
 
@@ -120,6 +123,11 @@ public sealed class PttController
         {
             want = false; reason = "PTT 已禁用";
         }
+        else if (ManualOnly)
+        {
+            want = ManualPtt;
+            reason = want ? ManualReason() : "待机";
+        }
         else
         {
             want = EvaluateVr(s, out reason);
@@ -135,6 +143,8 @@ public sealed class PttController
             Reason = reason;
         }
     }
+
+    string ManualReason() => _sources.Contains(PttSource.VR) ? "VR 手势" : "手动 PTT";
 
     private bool EvaluateVr(VrSnapshot s, out string reason)
     {

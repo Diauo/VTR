@@ -6,32 +6,36 @@ using VTR.Services;
 int checks = 0;
 void Check(bool ok, string message) { checks++; if (!ok) throw new Exception(message); }
 long now = 1000;
-var mapping = new InputMapping(() => now);
+var mapping = new InputMapping(() => now)
+{
+    Bindings = [new() { Func = "ptt", Hand = "left", Trigger = true },
+                new() { Func = "next", Hand = "left", Grip = true },
+                new() { Func = "previous", Hand = "right", Grip = true }]
+};
 int switches = 0; mapping.Switch += n => switches += n;
 VrSnapshot S(float left = .1f, float right = float.NaN, bool lt = false, bool rt = false, bool lg = false, bool rg = false)
     => new(true, left, right, lt, rt, lg, rg, 0, 0, "test");
-void Eval(VrSnapshot s, bool tx = false) { mapping.Evaluate(s, .2, .28, tx); now += 100; }
-Eval(S(lg: true)); Eval(S(lg: true));
-Check(switches == 0, "Entering zone with grip held must not switch");
-Eval(S()); Eval(S(lg: true)); Eval(S(lg: true)); Eval(S(lg: true));
+void Step(VrSnapshot s) { mapping.Update(s); now += 100; }
+Step(S(lg: true));
+Check(switches == 0, "Entering zone with grip held must debounce 80 ms before switching");
+Step(S(lg: true));
 Check(switches == 1, "Held grip switches exactly once");
-Eval(S()); Eval(S(lg: true), true); Eval(S(lg: true), true); Eval(S(lg: true));
-Check(switches == 1, "Switch during transmission must be consumed without deferred switching");
-Eval(S()); Eval(S(lg: true)); now -= 60; Eval(S(lt: true, lg: true)); Eval(S(lt: true, lg: true));
-Check(switches == 1, "Trigger + grip must suppress grip action during disambiguation");
-mapping.Reset();
-var crossed = mapping.Evaluate(S(left: .1f, right: 1f, rt: true), .2, .28, false);
-Check(!crossed.AnyHandValid, "Far hand trigger cannot activate near hand PTT");
-mapping.LeftEnabled = false;
-Check(!mapping.Evaluate(S(lt: true), .2, .28, false).AnyHandValid, "Disabled hand cannot PTT");
-mapping.LeftEnabled = true; mapping.Reset(); Eval(S()); Eval(S(lt: true));
-var pttSample = mapping.Evaluate(S(lt: true), .2, .28, false);
-Check(pttSample.AnyHandValid, "Near trigger maps to PTT");
-var ptt = new PttController { DebounceMs = 0 };
-ptt.Update(pttSample); Check(ptt.IsOn, "Mapped trigger turns on PTT");
-ptt.Enabled = false; ptt.ManualPtt = true; ptt.Update(pttSample); Check(!ptt.IsOn, "Emergency mute overrides manual and VR PTT");
-ptt.Enabled = true; ptt.ManualPtt = false; ptt.Update(S() with { HmdValid = false }); Check(!ptt.IsOn, "HMD tracking loss stops PTT");
-ptt.TriggerMode = PttTrigger.TriggerOnly; ptt.Update(S(left: float.NaN, lt: true)); Check(!ptt.IsOn, "Untracked controller cannot trigger legacy PTT");
+Step(S(lg: true)); Step(S(lg: true));
+Check(switches == 1, "Sustained grip cannot re-switch");
+Step(S(lt: true, lg: true)); Step(S(lt: true, lg: true));
+Check(switches == 1 && mapping.TransmitHeld, "Trigger+grip resolves to transmit priority without an extra switch");
+Step(S()); Step(S(lg: true)); Step(S(lg: true));
+Check(switches == 2, "A fresh grip press switches again");
+mapping.Reset(); Step(S(left: .1f, right: 1f, rt: true));
+Check(!mapping.TransmitHeld && mapping.HitFunction == "无", "Far hand trigger cannot activate near hand PTT");
+mapping.Reset(); Step(S()); Step(S(lt: true));
+Check(mapping.TransmitHeld, "Near trigger maps to PTT");
+var ptt = new PttController { DebounceMs = 0, ManualOnly = true };
+ptt.SetSource(PttSource.VR, mapping.TransmitHeld);
+ptt.Update(S(lt: true)); Check(ptt.IsOn, "Mapped VR gesture turns on PTT");
+ptt.Enabled = false; ptt.ManualPtt = true; ptt.Update(S(lt: true)); Check(!ptt.IsOn, "Emergency mute overrides manual and VR PTT");
+ptt.Enabled = true; ptt.ManualPtt = false; ptt.SetSource(PttSource.VR, false); ptt.Update(S() with { HmdValid = false }); Check(!ptt.IsOn, "HMD tracking loss stops PTT");
+ptt.ManualOnly = false; ptt.TriggerMode = PttTrigger.TriggerOnly; ptt.Update(S(left: float.NaN, lt: true)); Check(!ptt.IsOn, "Untracked controller cannot trigger legacy PTT");
 
 var safety = new PttController { DebounceMs = 0 };
 safety.ObserveSafety(S(), false); safety.Update(S());

@@ -24,6 +24,9 @@ internal sealed partial class MainForm : Form
     DateTime vrSampleAt;
     Recipe? currentRecipe;
     bool keyboardHeld, sideMouseHeld, buttonHeld, emergencyKeyHeld;
+    bool tempBorrowing, pumpingBorrow;
+    string? tempBorrowed, tempRevertTarget, desiredTx;
+    DateTime lastVrRetry;
     float micPeak;
     bool shuttingDown, cleanedUp;
     DateTime lastLevels, lastBgmRefresh;
@@ -76,6 +79,7 @@ internal sealed partial class MainForm : Form
             state.Choices["input"] = state.DeviceOptions["input"][0]; config.Input = -1; ShowToast(message);
         });
         preferences.Mapping.Switch += SwitchFromVr;
+        preferences.Mapping.TemporaryChanged += OnTemporaryChanged;
         voice.RemoteStarted += (key, _) => audio.AddRemote(key);
         voice.RemoteEnded += key => { audio.RemoveRemote(key); speakers.TryRemove(key, out _); };
         voice.RemoteAudio += (key, pcm) =>
@@ -183,22 +187,96 @@ internal sealed partial class MainForm : Form
         ptt.SetSource(PttSource.KEYBOARD, keyboardHeld);
         ptt.SetSource(PttSource.MOUSE, buttonHeld || sideMouseHeld);
         ptt.SetSafetyBlock("session", app.Connected && !app.Reconnecting ? null : app.Reconnecting ? "控制连接断开，重连中" : "离线");
-        ptt.SetSafetyBlock("media", voice.PublisherReady ? null : "无可用发射房间");
+        // 借用期间新旧发射房间正在交接，短暂没有可发布房间是预期内的，不算安全事件。
+        ptt.SetSafetyBlock("media", voice.PublisherReady || tempBorrowing ? null : "无可用发射房间");
         var talk = currentRecipe?.Talk;
         bool denied = talk != null && (!talk.TalkAllowed || app.Channels.FirstOrDefault(c => c.Id == talk.ChannelId)?.CanTransmit != true);
         ptt.SetSafetyBlock("permission", app.SelfMuted ? "服务器已禁言" : denied ? "无发射权限" : null);
         if (!audio.Capturing && !ptt.HasSafetyBlock("capture")) ptt.SetSafetyBlock("capture", "麦克风未就绪/设备丢失");
         var raw = DateTime.UtcNow - vrSampleAt < TimeSpan.FromMilliseconds(250) ? vrSample : vrSample with
         { HmdValid = false, LeftDist = float.NaN, RightDist = float.NaN, Status = "追踪数据中断" };
+        if (config.MappingEnabled)
+        {
+            // 四功能映射接管 VR：发射/切换/临时频道都由 InputMapping 判定（固定门控）。
+            ptt.ManualOnly = true;
+            preferences.Mapping.Update(raw);
+            ptt.SetSource(PttSource.VR, preferences.Mapping.TransmitHeld);
+        }
+        else
+        {
+            ptt.ManualOnly = false;
+            ptt.SetSource(PttSource.VR, false);
+            ptt.TriggerMode = (PttTrigger)Math.Clamp(config.PttMode, 0, 3);
+        }
         ptt.ObserveSafety(raw, ptt.ManualPtt);
-        ptt.TriggerMode = config.MappingEnabled ? PttTrigger.Distance : (PttTrigger)Math.Clamp(config.PttMode, 0, 3);
-        var mapped = config.MappingEnabled ? preferences.Mapping.Evaluate(raw, ptt.OnThresholdM, ptt.OffThresholdM, ptt.IsOn) : raw;
-        ptt.Update(mapped);
+        ptt.Update(raw);
         state.Talking = ptt.IsOn; state.PttSafeOff = ptt.State == PttState.SAFE_OFF;
         state.PttStatus = ptt.State + " · " + ptt.Reason;
         state.VrStatus = raw.Status; state.VrReady = raw.HmdValid;
         state.LeftDistance = float.IsFinite(raw.LeftDist) ? raw.LeftDist : null;
         state.RightDistance = float.IsFinite(raw.RightDist) ? raw.RightDist : null;
+        state.VrDebug = $"L {DistanceText(state.LeftDistance)} R {DistanceText(state.RightDistance)} · 命中：{preferences.Mapping.HitFunction} · PTT {(ptt.IsOn ? "发射中" : "待机")}";
+        state.VrDebugTarget = preferences.Mapping.HitFunction == "无" ? "→ 无命中"
+            : $"→ {preferences.Mapping.HitFunction}（{(app.TxChannelId is string tx ? state.ChannelName(tx) : "无发射目标")}）";
+        state.VrUnavailable = !vr.IsInitialized;
+        state.VrHint = vr.NeedsSteamVrRestart ? "请重启 SteamVR 后点重试"
+            : vr.LastError.Length == 0 ? "正在自动重试（每 5 秒）"
+            : vr.LastError.Contains("121") ? vr.LastError + "（请先检查 VDXR 运行时与提权）"
+            : vr.LastError;
+        if (!vr.IsInitialized && DateTime.UtcNow - lastVrRetry >= TimeSpan.FromSeconds(5))
+        { lastVrRetry = DateTime.UtcNow; vr.RequestRetry(); }
+    }
+    static string DistanceText(float? meters) => meters is float value ? value.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + "m" : "—";
+    // 临时频道借用：按住时把发射目标切到该频道，松开/离开范围切回原目标。
+    // 借用不改变成员关系（只 select 已加入频道），也不走强制释键路径。
+    void OnTemporaryChanged(string? channel)
+    {
+        if (channel == null)
+        {
+            if (tempBorrowed != null)
+            {
+                desiredTx = tempRevertTarget;
+                tempBorrowed = tempRevertTarget = null;
+                PumpBorrow();
+            }
+            return;
+        }
+        bool inBroadcast = currentRecipe?.Talk is { } talkTarget && app.Channels.FirstOrDefault(c => c.Id == talkTarget.ChannelId)?.Kind == "broadcast";
+        if (!app.Connected || inBroadcast || !app.Listening.Contains(channel)) return;
+        if (tempBorrowed == null && app.TxChannelId != channel) tempRevertTarget = app.TxChannelId;
+        tempBorrowed = channel;
+        desiredTx = channel;
+        PumpBorrow();
+    }
+    async void PumpBorrow()
+    {
+        if (pumpingBorrow) return;
+        pumpingBorrow = true;
+        try
+        {
+            for (int attempt = 0; desiredTx is string target && target != app.TxChannelId && attempt++ < 20; )
+            {
+                if (!app.Connected) break;
+                tempBorrowing = true;
+                try
+                {
+                    await control.ChangeChannelAsync("select", target);
+                    if (desiredTx == target && app.TxChannelId == target && app.Connected)
+                    {
+                        // 等新发射房间就绪再解除屏蔽，避免把预期内的交接当成安全事件。
+                        var deadline = DateTime.UtcNow.AddSeconds(10);
+                        while (!voice.PublisherReady && DateTime.UtcNow < deadline && desiredTx == target && app.Connected)
+                            await Task.Delay(50);
+                    }
+                }
+                finally { tempBorrowing = false; }
+                if (desiredTx != target || app.TxChannelId == target || !app.Connected) break;
+                await Task.Delay(120);
+            }
+            // 配方切换会静音房间，借用完成后按当前 PTT 状态恢复。
+            voice.SetTalking(ptt.IsOn);
+        }
+        finally { pumpingBorrow = false; }
     }
     void OnUi(Action action)
     {
@@ -225,7 +303,9 @@ internal sealed partial class MainForm : Form
     }
     async Task ApplyRecipeAsync(Recipe recipe, JoinResult session)
     {
-        ptt.ForceOff("频道配方更新，请释放 PTT");
+        // 借用期间的配方切换是预期内的发射目标转移，不强制释键；
+        // 权限/媒体资格仍由安全块兜底。
+        if (!tempBorrowing) ptt.ForceOff("频道配方更新，请释放 PTT");
         currentRecipe = recipe;
         await voice.ApplyRecipeAsync(recipe.Rooms(), session.Identity, session.ServerWs);
         SyncBgms(recipe);
@@ -275,6 +355,7 @@ internal sealed partial class MainForm : Form
                     break;
                 case "logout":
                     ptt.ForceOff("已退出"); keyboardHeld = sideMouseHeld = buttonHeld = false; ptt.ReleaseSource(PttSource.ALL);
+                    tempBorrowed = tempRevertTarget = desiredTx = null;
                     await voice.LeaveAllAsync(); audio.StopCapture(); audio.StopPlayback(); StopBgms(); currentRecipe = null;
                     await this.control.LogoutAsync(); state.Modals.Clear(); state.Open("login"); state.ErrorText = ""; speakers.Clear(); remoteActivity.Clear(); break;
                 case "reconnect": this.control.Disconnect(); break;
@@ -287,7 +368,7 @@ internal sealed partial class MainForm : Form
                     if (app.Connected) { audio.StartPlayback(); audio.StartCapture(); }
                     ShowToast("设置已保存"); break;
                 case "click" when hit.Value == "cancel-settings":
-                    preferences.Load(); preferences.Mapping.Switch += SwitchFromVr;
+                    preferences.Load();
                     preferences.LoadDevices(AudioService.InputDevices(), AudioService.OutputDevices()); ApplyBgmCacheLimit(); ShowToast("已取消更改"); break;
                 case "click" when hit.Value == "tone":
                     if (!audio.PlayTestTone()) ShowToast("音频输出未就绪"); break;
@@ -379,7 +460,8 @@ internal sealed partial class MainForm : Form
     }
     void SaveMappingPreferences()
     {
-        try { ShowToast(preferences.SaveMappings()); preferences.Mapping.Switch += SwitchFromVr; }
+        // Mapping 实例在保存后保持不变，Switch / TemporaryChanged 订阅依然有效。
+        try { ShowToast(preferences.SaveMappings()); }
         catch (Exception ex) { ShowToast("保存失败：" + ex.Message); }
     }
     void ReleasePointer()

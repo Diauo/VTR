@@ -32,7 +32,8 @@ public class ShellState
     public IEnumerable<string> RealChannelIds => Live?.Channels.Select(c => c.Id) ?? ChannelNames;
     public float? MicLevel;
     public string PttStatus = "IDLE", RoomStatus = "talk 0 / listen 0 / bindings 0", VrStatus = "等待 SteamVR";
-    public bool PttSafeOff, MediaReconnecting, VrReady;
+    public bool PttSafeOff, MediaReconnecting, VrReady, VrUnavailable;
+    public string VrHint = "", VrDebug = "L — R — · 命中：无 · PTT 待机", VrDebugTarget = "→ 无命中";
     public float? LeftDistance, RightDistance;
     public readonly Dictionary<string, float> MemberLevels = new();
     public VTR.Services.ChannelRow? CurrentChannel => Live?.Channels.FirstOrDefault(c => c.Id == Selected);
@@ -192,7 +193,11 @@ public class ShellState
                 break;
             case "temporary-menu":
                 MenuKey = "temporary"; MenuAt = new(h.Bounds.X, h.Bounds.Bottom);
-                foreach (string ch in (Live?.Channels.Where(c => c.Kind == "voice" && c.CanEnter && c.CanTransmit).Select(c => c.Id) ?? new[] { "公共频道", "指挥频道", "后勤频道", "保障频道", "医疗频道" }).Where(ch => !TemporaryChannels.Contains(ch))) MenuItems.Add((ChannelName(ch), "add-temporary", ch, true)); break;
+                // 借用不改变成员关系，只能选已加入的可发射语音频道。
+                var live = Live;
+                foreach (string ch in (live != null
+                    ? live.Channels.Where(c => c.Kind == "voice" && c.CanEnter && c.CanTransmit && live.Listening.Contains(c.Id)).Select(c => c.Id)
+                    : new[] { "公共频道", "指挥频道", "后勤频道", "保障频道", "医疗频道" }).Where(ch => !TemporaryChannels.Contains(ch))) MenuItems.Add((ChannelName(ch), "add-temporary", ch, true)); break;
             case "add-temporary": TemporaryChannels.Add(value); TemporaryScroll = Math.Max(0, TemporaryChannels.Count - 2); break;
             case "delete-temporary": TemporaryChannels.Remove(value); TemporaryScroll = Math.Min(TemporaryScroll, Math.Max(0, TemporaryChannels.Count - 2)); break;
             case "temporary-scroll": TemporaryScroll = Math.Clamp(TemporaryScroll + int.Parse(value), 0, Math.Max(0, TemporaryChannels.Count - 2)); break;
