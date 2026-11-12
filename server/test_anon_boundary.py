@@ -133,8 +133,8 @@ try:
     anon_ident = ja["identity"]
     channels = {c["id"]: c for c in ja["channels"]}
     check("匿名频道列表显示角色准入",
-          channels[vpub]["canEnter"] and channels[b_public]["canEnter"]
-          and channels[vpub]["canTransmit"] and not channels[b_public]["canTransmit"]
+          channels[vpub]["canEnter"] and channels[vpub]["canTransmit"]
+          and not channels[b_public]["canEnter"] and not channels[b_public]["canTransmit"]
           and not channels[v_restricted]["canEnter"] and not channels[v_restricted]["canTransmit"]
           and not channels[b_restricted]["canEnter"] and not channels[b_restricted]["canTransmit"],
           [c["name"] for c in ja["channels"]])
@@ -195,7 +195,7 @@ try:
           lk_validate(rc["bindings"][0]["token"]) == 200, "")
 
     st, _ = call("/api/session/join-channel", {"sid": anon_sid, "channel_id": b_public})
-    check("匿名可加入无限制广播频道", st == 200, st)
+    check("匿名不可加入任何广播频道（含公开）", st == 403, st)
     call("/api/session/leave-channel", {"sid": anon_sid, "channel_id": b_public})
     for cid in (v_restricted, b_restricted):
         for endpoint in ("join-channel", "select-channel"):
@@ -203,9 +203,9 @@ try:
             check(f"匿名 {endpoint} 受限频道 {cid} 返回固定 403 原因",
                   st == 403 and denied.get("detail") == "无权进入该频道", (st, denied))
     st, rc_bc = call("/api/session/select-channel", {"sid": anon_sid, "channel_id": b_public})
-    check("匿名广播只收听", st == 200 and not rc_bc["talk"]["talkAllowed"], rc_bc)
+    check("匿名 select 广播同样 403", st == 403, (st, rc_bc))
     st, _ = call(f"/api/channels/{b_public}/playback?sid={anon_sid}", {"assetId": None})
-    check("无限制广播的匿名成员可控制 BGM", st == 200, st)
+    check("匿名无法控制广播播放列表", st == 403, st)
     call("/api/session/leave-channel", {"sid": anon_sid, "channel_id": b_public})
 
     # ------------------------------------------------------------ 软上限与在线人数

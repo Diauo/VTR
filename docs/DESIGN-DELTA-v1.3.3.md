@@ -20,6 +20,7 @@
 
 | 项目 | 规则 |
 |---|---|
+| 匿名 | **不能进入任何广播频道**，只能待在普通频道，靠绑定订阅收听广播 |
 | 广播内发言 | 能进入即可发言（`transmit` 由进入资格派生），不需要管理员另开权限 |
 | 禁言 | 全局/频道禁言仍然生效：被禁言者在广播里同样发不出声；这**不是**默认禁言 |
 | 发射目标 | 广播内不存在「发射目标」概念——用户所在即所发；`tx_channel_id` 仅为内部记账，恒等于该广播 |
@@ -47,6 +48,7 @@
 
 | 位置 | 现状 | 应为 |
 |---|---|---|
+| `server/vtr_control.py:482` `can_enter_channel` | 匿名可进公开广播 | 广播对匿名一律拒绝：进入权等于播放列表操作权 |
 | `server/vtr_control.py:489` `can_transmit` | `ch["kind"] == "voice" and can_enter` | 广播：`can_enter` 即可发；普通频道保持 `transmit` 权限判定 |
 | `server/vtr_control.py:722` `enter_broadcast_exclusive` | `set_tx(sid, None)` | `set_tx(sid, 该广播 id)` |
 | `server/vtr_control.py:765` `build_recipe` 广播分支 | `txChannelId: None`，`talkAllowed` 依赖 `transmit` 权限 | `txChannelId` = 广播 id；`talkAllowed` = 未被禁言 |

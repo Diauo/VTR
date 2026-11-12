@@ -480,6 +480,9 @@ def channel_role_ids(c: sqlite3.Connection, cid: str) -> list[str]:
 
 
 def can_enter_channel(c: sqlite3.Connection, s: sqlite3.Row, ch: sqlite3.Row) -> bool:
+    # 匿名只能待普通频道、靠绑定收听广播；广播的进入权等于播放列表操作权，不给匿名开口子。
+    if ch["kind"] == "broadcast" and s["user_id"] is None:
+        return False
     if is_admin_user(c, s["user_id"]):
         return True
     allowed = set(channel_role_ids(c, ch["id"]))
@@ -488,11 +491,7 @@ def can_enter_channel(c: sqlite3.Connection, s: sqlite3.Row, ch: sqlite3.Row) ->
 
 def can_transmit(c: sqlite3.Connection, s: sqlite3.Row, ch: sqlite3.Row) -> bool:
     # 广播与普通频道同模型：能进就能发；是否真发得出去由禁言在发布时另判。
-    if not can_enter_channel(c, s, ch):
-        return False
-    if ch["kind"] == "broadcast":
-        return s["user_id"] is not None   # 匿名进得来也只能听，不占发言
-    return True
+    return can_enter_channel(c, s, ch)
 
 
 def permissions_for(c: sqlite3.Connection, user_id: str | None, channel: sqlite3.Row) -> dict:

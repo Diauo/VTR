@@ -239,10 +239,10 @@ class RolesTests(unittest.TestCase):
                     self.assertEqual({ch['id'] for ch in channels}, expected)
                     self.assertEqual(len(channels), len(expected))
                     for ch in channels:
-                        allowed = is_admin or ch['id'] not in restricted
+                        anon_blocked = isinstance(session, dict) and session.get('user') is None and ch['kind'] == 'broadcast'
+                        allowed = (is_admin or ch['id'] not in restricted) and not anon_blocked
                         self.assertIs(ch['canEnter'], allowed)
-                        # 匿名可听公开广播但不可发言
-                        self.assertIs(ch['canTransmit'], allowed and not (isinstance(session, dict) and session.get('user') is None and ch['kind'] == 'broadcast'))
+                        self.assertIs(ch['canTransmit'], allowed)
             state = self.call('GET', f'/api/session/channels?sid={session["sid"]}')
             self.assertFalse(state['exclusive'])
             self.assertEqual([ch['id'] for ch in state['channels']], [self.cid] if session == self.users[0] else [])
@@ -322,19 +322,16 @@ class RolesTests(unittest.TestCase):
             c.execute("UPDATE users SET is_admin=1 WHERE id='user'")
         self.assertFalse(self.login('user')['user']['isAdmin'])
 
-    def test_anonymous_only_unrestricted_including_broadcast(self):
+    def test_anonymous_cannot_enter_any_broadcast(self):
         anon = api.join(api.JoinIn(mode='anon'), self.request)
         rid = self.role()
         self.join_channel(self.channel([rid]), session=anon, status=403)
         self.join_channel(self.channel(), session=anon)
         self.assertEqual(self.call('GET', f'/api/session/roles?sid={anon["sid"]}'), [])
         bid = self.channel(kind='broadcast')
-        out = self.join_channel(bid, session=anon)
-        self.assertTrue(out['exclusive'])
-        self.assertEqual(out['txChannelId'], bid)
-        self.assertFalse(out['talk']['talkAllowed'])
-        self.assertFalse(test_penalty.claims(out['talk']['token'])['canPublish'])
-        self.call('POST', f'/api/channels/{bid}/playback?sid={anon["sid"]}', {'action': 'stop'})
+        denied = self.join_channel(bid, session=anon, status=403)
+        self.assertEqual(denied['detail'], '无权进入该频道')
+        self.call('POST', f'/api/channels/{bid}/playback?sid={anon["sid"]}', {'action': 'stop'}, status=403)
 
     def test_bindings_receive_audio_without_broadcast_role(self):
         rid = self.role()
