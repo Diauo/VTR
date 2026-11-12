@@ -71,7 +71,7 @@ public sealed class AppConfig
                 {
                     case "bindings": cfg.Bindings = (JsonSerializer.Deserialize<InputBinding[]>(v) ?? []).Where(b => b.Valid).ToArray(); break;
                     case "temporary_channels": cfg.TemporaryChannels = JsonSerializer.Deserialize<string[]>(v) ?? []; break;
-                    case "cache_limit_mb": if (int.TryParse(v, out var cache)) cfg.CacheLimitMb = Math.Clamp(cache, 50, 1000); break;
+                    case "cache_limit_mb": if (int.TryParse(v, out var cache)) cfg.CacheLimitMb = Math.Max(1, cache); break;
                     case "remember_login": cfg.RememberLogin = v == "1"; break;
                     case "auto_login": cfg.AutoLogin = v == "1"; break;
                     case "mapping_enabled": cfg.MappingEnabled = v == "1"; break;

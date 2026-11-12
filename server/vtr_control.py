@@ -39,6 +39,7 @@ import urllib.error
 import urllib.request
 import uuid
 from contextlib import contextmanager
+from functools import lru_cache
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -233,7 +234,7 @@ def migrate(c: sqlite3.Connection, bootstrap_roles: bool = True) -> None:
     """把单频道时代的库升级到多频道模型（幂等）。"""
     playback_cols = {r["name"] for r in c.execute("PRAGMA table_info(playback)")}
     for col, definition in (("status", "TEXT NOT NULL DEFAULT 'stopped'"),
-                            ("revision", "INTEGER NOT NULL DEFAULT 0"), ("duration_ms", "INTEGER")):
+                            ("revision", "INTEGER NOT NULL DEFAULT 0"), ("duration_ms", "INTEGER"), ("by_callsign", "TEXT")):
         if col not in playback_cols:
             c.execute(f"ALTER TABLE playback ADD COLUMN {col} {definition}")
             if col == "status":
@@ -1156,7 +1157,7 @@ def audio_list(cid: str, sid: str):
                          (cid,)).fetchall()
         previous = c.execute("SELECT revision FROM playback WHERE channel_id=?", (cid,)).fetchone()
         pb = playback_snapshot(c, cid, time.time())
-        result = {"assets": [dict(r) for r in rows], "playback": pb,
+        result = {"assets": [dict(r, durationMs=audio_duration(r)) for r in rows], "playback": pb,
                 "cacheLimitMB": int((c.execute("SELECT v FROM settings WHERE k='audioCacheLimitMB'").fetchone() or {"v": 200})["v"])}
 
     if previous and pb["revision"] != previous["revision"]:
@@ -1169,8 +1170,10 @@ async def audio_upload(cid: str, request: Request, sid: str, name: str):
     """客户端上传：请求体就是文件字节，文件名走 query。"""
     require_admin(request, sid)
     body = await request.body()
-    if not body or len(body) > 40 * 1024 * 1024:
-        raise HTTPException(400, "文件为空或超过 40 MB")
+    if len(body) > 40 * 1024 * 1024:
+        raise HTTPException(413, "文件超过 40 MB")
+    if not body or os.path.splitext(name)[1].lower() not in {".mp3", ".wav", ".ogg", ".flac", ".m4a"}:
+        raise HTTPException(400, "文件为空或格式不支持")
     with tx() as c:
         s = get_session(c, sid)
         ch = c.execute("SELECT * FROM channels WHERE id=?", (cid,)).fetchone()
@@ -1207,11 +1210,20 @@ def audio_download(aid: str, sid: str):
 @app.delete("/api/channels/{cid}/audio/{aid}")
 def audio_delete(cid: str, aid: str, sid: str, request: Request):
     require_admin(request, sid)
-    with tx() as c:
+    with bgm_lock(cid), tx() as c:
+        c.execute("BEGIN IMMEDIATE")
         s = get_session(c, sid)
-        ch = c.execute("SELECT * FROM channels WHERE id=?", (cid,)).fetchone()
+        pb = playback_snapshot(c, cid, time.time())
         c.execute("DELETE FROM audio WHERE id=? AND channel_id=?", (aid, cid))
-        return {"ok": True}
+        stopped = pb["assetId"] == aid
+        if stopped:
+            c.execute("UPDATE playback SET status='stopped',asset_id=NULL,started_at=NULL,offset_ms=0,"
+                      "loop=0,duration_ms=NULL,by=?,by_callsign=?,revision=revision+1,updated_at=? WHERE channel_id=?",
+                      (s["user_id"] or s["identity"], s["callsign"], time.time(), cid))
+            pb = playback_snapshot(c, cid, time.time())
+    if stopped:
+        notify_playback(cid, pb)
+    return {"ok": True}
 
 
 # Channel locks also cover notification order. SQLite serializes persistent revisions.
@@ -1233,11 +1245,13 @@ def playback_snapshot(c, cid, stamp):
     if (r["status"] == "playing" and not r["loop"] and r["duration_ms"] is not None
             and playback_position(r, stamp) >= r["duration_ms"]):
         c.execute("UPDATE playback SET status='stopped',asset_id=NULL,started_at=NULL,offset_ms=0,"
-                  "loop=0,duration_ms=NULL,by='system',revision=revision+1,updated_at=? WHERE channel_id=?", (stamp, cid))
+                  "loop=0,duration_ms=NULL,by='system',by_callsign='system',revision=revision+1,updated_at=? WHERE channel_id=?", (stamp, cid))
         return playback_snapshot(c, cid, stamp)
+    author = c.execute("SELECT callsign FROM sessions WHERE user_id=? OR identity=? ORDER BY last_seen DESC LIMIT 1",
+                       (r["by"], r["by"])).fetchone()
     return dict(channelId=cid, revision=r["revision"], status=r["status"], assetId=r["asset_id"],
                 startedAt=r["started_at"], offsetMs=r["offset_ms"], loop=bool(r["loop"]),
-                by=r["by"], serverTime=stamp, durationMs=r["duration_ms"])
+                by=r["by"], byCallsign=r["by_callsign"] or (author["callsign"] if author else r["by"]), serverTime=stamp, durationMs=r["duration_ms"])
 
 
 def playback_position(r, stamp):
@@ -1250,10 +1264,20 @@ def playback_position(r, stamp):
 def audio_duration(row):
     """Returns duration in ms, or None when the file has no readable audio header.
     Unknown duration must not block playback: the server simply never auto-ends it."""
+    path = os.path.join(_audio_dir(), row["hash"])
+    try:
+        stat = os.stat(path)
+        return _audio_duration_cached(path, stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        return None
+
+
+@lru_cache(maxsize=2048)
+def _audio_duration_cached(path, modified, size):
     try:
         result = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
                                  "-of", "default=noprint_wrappers=1:nokey=1",
-                                 os.path.join(_audio_dir(), row["hash"])], capture_output=True, text=True, timeout=10, check=True)
+                                 path], capture_output=True, text=True, timeout=10, check=True)
         duration = round(float(result.stdout.strip()) * 1000)
         if duration > 0:
             return duration
@@ -1341,9 +1365,9 @@ def playback_set(cid: str, body: dict, sid: str):
                     changed = pb["loop"] != bool(body.get("loop"))
                     pb["loop"] = bool(body.get("loop"))
             if changed:
-                pb.update(revision=pb["revision"] + 1, by=s["user_id"])
-                c.execute("INSERT OR REPLACE INTO playback(channel_id,asset_id,started_at,offset_ms,loop,by,updated_at,status,revision,duration_ms) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                          (cid, pb["assetId"], pb["startedAt"], pb["offsetMs"], int(pb["loop"]), pb["by"], stamp, pb["status"], pb["revision"], pb["durationMs"]))
+                pb.update(revision=pb["revision"] + 1, by=s["user_id"] or s["identity"], byCallsign=s["callsign"])
+                c.execute("INSERT OR REPLACE INTO playback(channel_id,asset_id,started_at,offset_ms,loop,by,updated_at,status,revision,duration_ms,by_callsign) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                          (cid, pb["assetId"], pb["startedAt"], pb["offsetMs"], int(pb["loop"]), pb["by"], stamp, pb["status"], pb["revision"], pb["durationMs"], pb["byCallsign"]))
             else:
                 pb = playback_snapshot(c, cid, stamp)
         # Never allow a transport failure to roll back committed state.

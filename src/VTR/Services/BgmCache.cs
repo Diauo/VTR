@@ -32,7 +32,7 @@ public static class BgmCache
                 if (total <= limit) break;
                 try { var size = file.Length; file.Delete(); total -= size; } catch (IOException) { } catch (UnauthorizedAccessException) { }
             }
-            return (total, total > limit ? "正在播放 / 新播放下载中的文件受保护，或文件暂时无法删除" : null);
+            return (total, total > limit ? "当前曲库 / 正在播放 / 下载中的文件受保护，或文件暂时无法删除" : null);
         }
     }
 }

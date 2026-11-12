@@ -4,7 +4,7 @@ using VTR.Services;
 using VTR.Config;
 namespace VTR;
 
-internal sealed class MainForm : Form
+internal sealed partial class MainForm : Form
 {
     readonly ShellState state = new();
     readonly AppState app = new();
@@ -95,9 +95,8 @@ internal sealed class MainForm : Form
             if (state.Toast.Length > 0 && DateTime.UtcNow >= state.ToastUntil) { state.Toast = ""; Invalidate(); }
             UpdatePtt();
             foreach (var activity in remoteActivity.Where(a => DateTime.UtcNow - a.Value > TimeSpan.FromSeconds(1))) remoteActivity.TryRemove(activity.Key, out _);
-            bool duck = BgmDucking.ShouldDuck(remoteActivity, DateTime.UtcNow);
-            foreach (var bgm in bgms.Values) { bgm.DuckingEnabled = config.DuckingEnabled; bgm.Volume = state.Sliders["volume"] / 100; bgm.SetDucked(duck); }
-            if (DateTime.UtcNow - lastBgmRefresh >= TimeSpan.FromSeconds(2)) { lastBgmRefresh = DateTime.UtcNow; _ = RefreshBgmsAsync(); }
+            foreach (var bgm in bgms.Values) { bgm.DuckingEnabled = state.Switches.GetValueOrDefault("duck"); bgm.Volume = state.Sliders["volume"] / 100; bgm.SetDucked(BgmDucking.ShouldDuck(bgm.ChannelId, ptt.IsOn, app.TxChannelId, remoteActivity, DateTime.UtcNow)); bgm.TickPlayback(); }
+            if (DateTime.UtcNow - lastBgmRefresh >= TimeSpan.FromMilliseconds(100)) { lastBgmRefresh = DateTime.UtcNow; _ = RefreshBgmsAsync(); }
             if (DateTime.UtcNow - lastLevels >= TimeSpan.FromMilliseconds(200)) { lastLevels = DateTime.UtcNow; SyncState(); }
         };
         Shown += (_, _) =>
@@ -109,12 +108,15 @@ internal sealed class MainForm : Form
         FormClosing += ClosingAsync;
         DpiChanged += (_, _) => { FinishEdit(); UpdateMinimum(); Invalidate(); };
         MouseDown += PointerDown; MouseUp += PointerUp;
-        MouseDoubleClick += async (_, e) => { var hit = At(e.Location); if (e.Button == MouseButtons.Left && hit?.Action == "channel") await SelectAsync(hit.Value); };
+        MouseDoubleClick += async (_, e) => { var hit = At(e.Location); if (e.Button == MouseButtons.Left && hit?.Action == "channel") await SelectAsync(hit.Value);
+            else if (e.Button == MouseButtons.Left && hit?.Action == "track") await RunBgmAsync("play", hit.Value); };
         MouseWheel += (_, e) =>
         {
             if (app.Reconnecting) return;
             float mx = e.X / ScaleFactor, my = e.Y / ScaleFactor, width = ClientSize.Width / ScaleFactor;
             int delta = -Math.Sign(e.Delta);
+            if (state.Modal.Length == 0 && state.MenuKey.Length == 0 && state.Page == "broadcast" && mx >= 256 && mx < width - 276 && my >= 390 && my < 520)
+            { state.BgmScroll = Math.Clamp(state.BgmScroll + delta, 0, Math.Max(0, state.BgmTracks.Count - 3)); Invalidate(); return; }
             if (state.MenuKey.Length > 0)
             { state.MenuScroll = Math.Clamp(state.MenuScroll + delta, 0, Math.Max(0, state.MenuItems.Count - Math.Max(1, (int)((ClientSize.Height / ScaleFactor - 76) / 32)))); Invalidate(); return; }
             if (state.MenuKey.Length == 0 && state.Modal == "edit")
@@ -139,6 +141,7 @@ internal sealed class MainForm : Form
             {
                 if (dragging.Action == "member-scroll") state.DragMembers(dragging, e.Y / ScaleFactor);
                 else state.Drag(dragging, e.X / ScaleFactor);
+                if (dragging.Value == "cache") ApplyBgmCacheLimit();
                 Invalidate(); return;
             }
             var hit = At(e.Location);
@@ -197,29 +200,6 @@ internal sealed class MainForm : Form
         state.LeftDistance = float.IsFinite(raw.LeftDist) ? raw.LeftDist : null;
         state.RightDistance = float.IsFinite(raw.RightDist) ? raw.RightDist : null;
     }
-    async Task RefreshBgmsAsync()
-    {
-        if (refreshingBgms || shuttingDown || !app.Connected) return;
-        refreshingBgms = true;
-        try { foreach (var bgm in bgms.Values.ToArray()) await bgm.LoadAsync(bgm.ChannelId); }
-        finally { refreshingBgms = false; }
-    }
-    void StopBgms() { foreach (var bgm in bgms.Values) bgm.Dispose(); bgms.Clear(); }
-    void SyncBgms(Recipe recipe)
-    {
-        var broadcastIds = recipe.Bindings.Select(b => b.ChannelId).Concat(recipe.Rooms()
-            .Where(r => app.Channels.Any(c => c.Id == r.ChannelId && c.Kind == "broadcast")).Select(r => r.ChannelId)).ToHashSet();
-        foreach (var id in bgms.Keys.Where(id => !broadcastIds.Contains(id)).ToArray()) { bgms[id].Dispose(); bgms.Remove(id); }
-        foreach (var id in broadcastIds)
-            if (bgms.TryGetValue(id, out var existing)) { existing.Sid = app.Session!.Sid; existing.ApiBase = client.BaseUrl; }
-            else
-            {
-                var bgm = new BgmService { ApiBase = client.BaseUrl, Sid = app.Session!.Sid, ChannelId = id,
-                    OutputDeviceNumber = audio.OutputDeviceNumber, DuckGain = config.DuckGain };
-                bgm.Log += Log.Info; bgm.Subscribe(voice); bgms[id] = bgm;
-            }
-        _ = RefreshBgmsAsync();
-    }
     void OnUi(Action action)
     {
         if (shuttingDown || IsDisposed || !IsHandleCreated) return;
@@ -240,6 +220,7 @@ internal sealed class MainForm : Form
             $"talk {(currentRecipe.Talk != null && connected.Contains(currentRecipe.Talk.ChannelId) ? 1 : 0)} / listen {(currentRecipe.Listen ?? []).DistinctBy(r => r.ChannelId).Count(r => connected.Contains(r.ChannelId))} / bindings {currentRecipe.Bindings.DistinctBy(r => r.ChannelId).Count(r => connected.Contains(r.ChannelId))}";
         state.MediaReconnecting = app.Connected && connected.Count < voice.RoomCount;
         LiveShell.Sync(state, app, m => speakers.TryGetValue(m.ChannelId + "|" + m.Identity, out var sample) && sample.Until > DateTime.UtcNow ? sample.Peak : 0);
+        SyncBgmView();
         Invalidate();
     }
     async Task ApplyRecipeAsync(Recipe recipe, JoinResult session)
@@ -260,6 +241,7 @@ internal sealed class MainForm : Form
         if (!hit.Enabled || shuttingDown) return;
         try
         {
+            if (await ActivateBgmAsync(hit)) { SyncState(); return; }
             if (await adminActions.ActivateAsync(hit)) { SyncState(); return; }
             switch (hit.Action)
             {
@@ -267,6 +249,10 @@ internal sealed class MainForm : Form
                     if (await control.ConnectAsync(state.Fields["address"], state.Choices["auth"], state.Fields["callsign"], state.Fields["token"], state.Fields["username"], state.Fields["password"]))
                     {
                         state.Modals.Clear(); state.Page = "lobby";
+                        // Join carries the same audioCacheLimitMB as /api/server/info.
+                        localBgmCacheLimit = null;
+                        state.Sliders["cache"] = app.Session!.CacheLimitMb;
+                        await RefreshBgmsAsync();
                         audio.StartPlayback(); audio.StartCapture();
                         preferences.SaveSettings();
                     }
@@ -294,6 +280,7 @@ internal sealed class MainForm : Form
                 case "reconnect": this.control.Disconnect(); break;
                 case "click" when hit.Value == "save-settings":
                     preferences.SaveSettings();
+                    ApplyBgmCacheLimit();
                     audio.SetInputDevice(preferences.DeviceNumber("input")); audio.StopPlayback();
                     audio.OutputDeviceNumber = preferences.DeviceNumber("output");
                     foreach (var bgm in bgms.Values) bgm.ConfigureOutput(audio.OutputDeviceNumber);
@@ -301,7 +288,7 @@ internal sealed class MainForm : Form
                     ShowToast("设置已保存"); break;
                 case "click" when hit.Value == "cancel-settings":
                     preferences.Load(); preferences.Mapping.Switch += SwitchFromVr;
-                    preferences.LoadDevices(AudioService.InputDevices(), AudioService.OutputDevices()); ShowToast("已取消更改"); break;
+                    preferences.LoadDevices(AudioService.InputDevices(), AudioService.OutputDevices()); ApplyBgmCacheLimit(); ShowToast("已取消更改"); break;
                 case "click" when hit.Value == "tone":
                     if (!audio.PlayTestTone()) ShowToast("音频输出未就绪"); break;
                 case "temporary-menu": case "add-temporary": case "delete-temporary":
@@ -374,7 +361,7 @@ internal sealed class MainForm : Form
         {
             dragging = hit; Capture = true; state.Notify(hit.Label);
             if (hit.Action == "member-scroll") state.DragMembers(hit, e.Y / ScaleFactor);
-            else state.Drag(hit, e.X / ScaleFactor);
+            else { state.Drag(hit, e.X / ScaleFactor); if (hit.Value == "cache") ApplyBgmCacheLimit(); }
         }
         else { Capture = true; if (hit.Hold) Activate(hit); }
         Invalidate();
@@ -448,7 +435,7 @@ internal sealed class MainForm : Form
         {
             float step = (focused.Max - focused.Min) / 100;
             state.Sliders[focused.Value] = Math.Clamp(state.Sliders[focused.Value] + (keyData == Keys.Left ? -step : step), focused.Min, focused.Max);
-            state.Notify(focused.Label); if (focused.Value is "enter" or "exit" or "debounce") SaveMappingPreferences(); Invalidate(); return true;
+            state.Notify(focused.Label); if (focused.Value == "cache") ApplyBgmCacheLimit(); if (focused.Value is "enter" or "exit" or "debounce") SaveMappingPreferences(); Invalidate(); return true;
         }
         if (keyData == Keys.Enter && focused is not null)
         {

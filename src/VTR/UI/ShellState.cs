@@ -5,9 +5,22 @@ namespace VTR.UI;
 
 // Shared shell interaction state; demo fixtures live only in DemoState.
 
+public sealed record BgmTrackRow(string Id, string Name, string Duration, string Size, bool Cached);
+
 public class ShellState
 {
     public AppState? Live;
+    public List<BgmTrackRow> BgmTracks = [];
+    public int BgmScroll;
+    public string BgmChannel = "", BgmTrackName = "—", BgmBy = "—", BgmStatus = "无曲目", BgmCacheStatus = "缓存占用 —";
+    public long BgmRevision;
+    public float BgmProgress;
+    public bool BgmBusy, BgmUploading, BgmOffline;
+    public int BgmUploadPercent;
+    public bool BgmControlsVisible => Live != null && IsBroadcast && Listening;
+    public bool CanControlBgm => BgmControlsVisible && CanEnter && Live!.Connected && !Live.Busy && !BgmBusy;
+    public bool CanManageBgm => Live?.Session?.User?.IsAdmin == true && IsBroadcast && Live.Connected && !BgmBusy;
+
     public int MenuScroll;
     public int ChannelScroll, AdminChannelScroll, RoleScroll, RoleChannelScroll, RoleMemberScroll, EditRoleScroll;
     public bool NewRoleDraft;
@@ -110,7 +123,7 @@ public class ShellState
     {
         ["input"] = "系统默认麦克风", ["output"] = "系统默认扬声器", ["auth"] = "匿名", ["kind"] = "voice", ["access"] = "public", ["announce"] = "简称",
     };
-    public readonly Dictionary<string, bool> Switches = new() { ["listen"] = true, ["transmit"] = true, ["remember"] = true, ["auto"] = false, ["startup"] = false };
+    public readonly Dictionary<string, bool> Switches = new() { ["bgm-local"] = true, ["listen"] = true, ["transmit"] = true, ["remember"] = true, ["auto"] = false, ["startup"] = false };
     public readonly Dictionary<string, float> Sliders = new() { ["volume"] = 65, ["cache"] = 200, ["enter"] = .20f, ["exit"] = .28f, ["debounce"] = 80 };
     public string ErrorText = "", Punishment = "移出服务器";
     public string Member = "";

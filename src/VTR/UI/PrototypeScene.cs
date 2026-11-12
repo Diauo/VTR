@@ -17,6 +17,7 @@ public static class PrototypeScene
             default: Lobby(c, s, x, y, w); break;
         }
         if (s.Modal.Length > 0 || s.Live?.Reconnecting == true) Modal(c, s);
+        if (s.Live?.Reconnecting == true && s.BgmOffline) c.Label("离线继续播放", c.Width - 163, 6, 74, 28, 12, Scene.Danger);
         if (s.MenuKey.Length > 0 && s.Live?.Reconnecting != true) Menu(c, s);
         if (s.Toast.Length > 0 && DateTime.UtcNow < s.ToastUntil)
         {
@@ -39,8 +40,9 @@ public static class PrototypeScene
         c.Button((s.Live?.Session?.Callsign ?? s.Fields["callsign"]) + " · " + s.OwnRole, c.Width - 428, 5, 236, "modal", "login");
         if (s.Live == null) c.Dot(c.Width - 177, 20, s.SelfStatus == "发射中", s.SelfStatus != "已禁言");
         else c.Dot(c.Width - 177, 20, color: s.Live.Connected && !s.MediaReconnecting ? System.Drawing.Color.ForestGreen : Scene.Danger);
-        c.Button(s.Live == null ? "已连接" : s.Live.Reconnecting || s.MediaReconnecting ? "重连中" : s.Live.Connected ? "已连接" : "离线", c.Width - 165, 5, 76, "modal", "disconnect");
-        c.Label(s.Live == null ? "23ms" : "—", c.Width - 78, 6, 65, 28, 12);
+        c.Button(s.Live == null ? "已连接" : s.BgmOffline ? "" : s.Live.Reconnecting || s.MediaReconnecting ? "重连中" : s.Live.Connected ? "已连接" : "离线", c.Width - 165, 5, 76, "modal", "disconnect");
+        if (s.Live != null && s.BgmOffline) c.Label("离线继续播放", c.Width - 163, 6, 74, 28, 12, Scene.Danger);
+        else c.Label(s.Live == null ? "23ms" : "—", c.Width - 78, 6, 65, 28, 12);
         c.Line(0, 40, c.Width, 40);
         if (s.Page != "roles" || !s.Admin)
         {
@@ -109,7 +111,7 @@ public static class PrototypeScene
         c.Label("麦克风", mic, c.Height - 28, 44, 28, 12);
         for (int i = 0; i < 5; i++) c.Box(mic + 48 + i * 8, c.Height - 19, 5, 10, s.Live == null ? i < 3 ? Scene.Text : null : s.MicLevel is float level && i < level * 5 ? Scene.Text : null, Scene.Border);
         c.Label(s.Live == null ? "-18dB" : s.MicLevel is float peak ? (Math.Clamp(peak, 0, 1) * 60 - 60).ToString("0") + "dB" : "—", mic + 96, c.Height - 28, 64, 28, 12);
-        c.Label(s.Live == null ? "BGM " + s.Playback + " 01:23/03:40" : s.RoomStatus, bw * .45f, c.Height - 28, bw * .27f, 28, 12);
+        c.Label(s.Live == null ? "BGM " + s.Playback + " 01:23/03:40" : s.BgmStatus, bw * .45f, c.Height - 28, bw * .27f, 28, 12);
         if (s.Live == null) c.Label("缓存 42/200MB", bw * .72f, c.Height - 28, bw * .16f, 28, 12);
         else
         {
@@ -171,6 +173,7 @@ public static class PrototypeScene
     }
     static void Broadcast(Scene c, ShellState s, float x, float y, float w)
     {
+        if (s.Live != null) { LiveBroadcast(c, s, x, y, w); return; }
         Heading(c, "广播", x, y, w);
         c.Button(s.BroadcastBusy ? "停止广播" : "开始广播", x + w - 100, y, 100, "broadcast-busy");
         float left = w * .35f, right = x + left + 16, rw = w - left - 16;
@@ -206,6 +209,58 @@ public static class PrototypeScene
         c.Button("上传", x + w - 72, y + 362, 72, "modal", "upload"); c.Button("删除", x + w - 72, y + 404, 72, "click", "delete-track");
         c.Slider("音量", "volume", x, y + 486, w, 0, 100);
         c.Label(s.Live == null ? "缓存占用 42/200MB" : "缓存占用 —", x, y + 532, w - 142, 30, 12); c.Button("清理未使用", x + w - 136, y + 532, 136, "click", "clear-unused");
+    }
+    static void LiveBroadcast(Scene c, ShellState s, float x, float y, float w)
+    {
+        Heading(c, "广播", x, y, w);
+        c.Button(s.Listening ? "停止广播" : "开始广播", x + w - 100, y, 100, "broadcast-busy",
+            enabled: s.IsBroadcast && s.CanEnter && s.Live!.Connected && !s.Live.Busy);
+        float left = w * .35f, right = x + left + 16, rw = w - left - 16;
+        var members = s.Live!.Members.Where(m => m.Online && m.ChannelId == s.Selected).DistinctBy(m => m.Identity).ToArray();
+        c.Label("主动成员 (" + members.Length + ")", x, y + 48, left);
+        for (int i = 0; i < Math.Min(3, members.Length); i++)
+        {
+            c.Dot(x + 5, y + 96 + i * 34, s.MemberLevels.GetValueOrDefault(members[i].Identity) > .01f);
+            c.Label(members[i].Name, x + 20, y + 80 + i * 34, left - 20, 32);
+        }
+        c.Label("当前曲目 · revision " + s.BgmRevision, right, y + 48, rw, 24, 12);
+        c.Label(s.BgmTrackName, right, y + 80, rw);
+        c.Label("播放者 " + s.BgmBy, right, y + 104, rw, 12, 12);
+        c.Meter(right, y + 116, rw, s.BgmProgress);
+        c.Label(s.BgmStatus, right, y + 132, rw, 24, 12);
+        if (s.BgmControlsVisible)
+        {
+            string[] labels = ["播放", "暂停", "继续", "停止"], actions = ["play", "pause", "resume", "stop"];
+            float btn = (rw - 12) / 4;
+            for (int i = 0; i < 4; i++) c.Button(labels[i], right + i * (btn + 4), y + 164, btn, "bgm", actions[i], enabled: s.CanControlBgm);
+            c.Button("上一首", right, y + 206, (rw - 8) / 2, "click", "previous-track", enabled: s.CanControlBgm && s.BgmTracks.Count > 0);
+            c.Button("下一首", right + (rw + 8) / 2, y + 206, (rw - 8) / 2, "click", "next-track", enabled: s.CanControlBgm && s.BgmTracks.Count > 0);
+            c.Toggle("循环", "loop", right, y + 246, rw / 2, enabled: s.CanControlBgm);
+        }
+        else c.Label("需先进入广播频道", right, y + 164, rw, 30, 12);
+        c.Toggle("本地收听", "bgm-local", right + rw / 2, y + 246, rw / 2);
+        c.Line(x, y + 284, x + w, y + 284);
+        c.Label(s.BgmUploading ? $"曲库 · 上传 {s.BgmUploadPercent}%" : "曲库", x, y + 294, w, 30, 20);
+        float table = w - 80;
+        c.Label("名称", x + 8, y + 334, table * .43f, 24, 12); c.Label("时长", x + table * .43f, y + 334, table * .18f, 24, 12);
+        c.Label("大小", x + table * .61f, y + 334, table * .18f, 24, 12); c.Label("缓存状态", x + table * .79f, y + 334, table * .21f, 24, 12);
+        s.BgmScroll = Math.Clamp(s.BgmScroll, 0, Math.Max(0, s.BgmTracks.Count - 3));
+        if (s.BgmTracks.Count == 0) c.Label("曲库为空，管理员可上传音频文件", x, y + 362, table, 32, 12);
+        for (int row = 0; row < Math.Min(3, s.BgmTracks.Count - s.BgmScroll); row++)
+        {
+            var track = s.BgmTracks[s.BgmScroll + row]; float yy = y + 362 + row * 34;
+            var hit = c.Button("", x, yy, table, "track", track.Id, 32, selected: s.SelectedTrack == track.Id); hit.Label = track.Name;
+            c.Label(track.Name, x + 8, yy, table * .43f - 8, 32, 12); c.Label(track.Duration, x + table * .43f, yy, table * .18f, 32, 12);
+            c.Label(track.Size, x + table * .61f, yy, table * .18f, 32, 12); c.Label(track.Cached ? "已缓存" : "未缓存", x + table * .79f, yy, table * .21f, 32, 12);
+        }
+        if (s.Live.Session?.User?.IsAdmin == true)
+        {
+            c.Button("上传", x + w - 72, y + 362, 72, "modal", "upload", enabled: s.CanManageBgm);
+            c.Button("删除", x + w - 72, y + 404, 72, "click", "delete-track", enabled: s.CanManageBgm && s.SelectedTrack.Length > 0);
+        }
+        c.Slider("音量", "volume", x, y + 486, w, 0, 100);
+        c.Label(s.BgmCacheStatus, x, y + 532, w - 142, 30, 12);
+        c.Button("清理未使用", x + w - 136, y + 532, 136, "click", "clear-unused");
     }
     static void Vr(Scene c, ShellState s, float x, float y, float w)
     {
@@ -339,6 +394,7 @@ public static class PrototypeScene
         c.Button("测试音", x, y + 134, 92, "click", "tone"); c.Slider("音量", "volume", x, y + 180, w, 0, 100);
         c.Slider("缓存上限", "cache", x, y + 230, w, 50, 1000);
         c.Button("立即清理", x, y + 270, 112, "click", "clear-cache");
+        if (s.Live != null) c.Toggle("说话时降低 BGM 音量", "duck", x + 128, y + 270, w - 128);
         c.Toggle("记住密码", "remember", x, y + 328, w / 3); c.Toggle("自动登录", "auto", x + w / 3, y + 328, w / 3); c.Toggle("开机自启", "startup", x + w * 2 / 3, y + 328, w / 3);
         c.Line(x, y + 372, x + w, y + 372);
         c.Label("快捷键", x, y + 388, w, 28);

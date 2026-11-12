@@ -61,7 +61,8 @@ public sealed class LocalPreferences(AppConfig config, ShellState state)
     public void SaveSettings(string? path = null)
     {
         config.Input = DeviceNumber("input"); config.Output = DeviceNumber("output");
-        config.CacheLimitMb = (int)Math.Clamp(state.Sliders["cache"], 50, 1000);
+        config.CacheLimitMb = Math.Max(1, (int)state.Sliders["cache"]);
+        config.DuckingEnabled = state.Switches.GetValueOrDefault("duck");
         config.RememberLogin = state.Switches["remember"]; config.AutoLogin = state.Switches["auto"];
         SaveLogin(); config.Save(path);
     }
