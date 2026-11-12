@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import vtr_control as api
 from fastapi import HTTPException
+from starlette.requests import Request
 from test_penalty import PenaltyTests
 
 
@@ -122,6 +123,41 @@ class IdentityTests(unittest.TestCase):
         with api.tx() as c:
             self.assertEqual(len(api.user_devices_for(c, claim["userId"])), 1)
             self.assertEqual(len(api.user_devices_for(c, again["user"]["id"])), 1)
+
+    def test_username_is_unique_but_callsign_is_not(self):
+        a = self.claim(mac="02:00:00:00:C1:01", hwid="IDS-UNIQ-1", callsign="甲")
+        ja = api.join(api.JoinIn(mode="token", token=a["token"], callsign="甲"), self.request)
+        api.promote_account(api.PromoteIn(sid=ja["sid"], username="唯一的甲", password="secret123"),
+                            self.request)
+        # 另一个临时账号用同名转正 → 409，且保持临时身份
+        b = self.claim(mac="02:00:00:00:C1:02", hwid="IDS-UNIQ-2", callsign="唯一的甲")
+        jb = api.join(api.JoinIn(mode="token", token=b["token"], callsign="唯一的甲"), self.request)
+        with self.assertRaises(HTTPException) as e:
+            api.promote_account(api.PromoteIn(sid=jb["sid"], username="唯一的甲",
+                                              password="secret456"), self.request)
+        self.assertEqual(e.exception.status_code, 409)
+        with api.tx() as c:
+            self.assertEqual(c.execute("SELECT kind FROM users WHERE id=?",
+                                       (b["userId"],)).fetchone()["kind"], "temp")
+            self.assertTrue(api.username_taken(c, "唯一的甲"))
+            self.assertFalse(api.username_taken(c, "唯一的甲", a["userId"]))
+            self.assertFalse(api.username_taken(c, "随便一个临时呼号"))
+        # 原账号仍能正常登录；呼号重名不影响
+        back = api.join(api.JoinIn(mode="account", username="唯一的甲", password="secret123",
+                                   callsign="甲"), self.request)
+        self.assertEqual(back["user"]["id"], a["userId"])
+        other = api.join(api.JoinIn(mode="token", token=b["token"], callsign="甲"), self.request)
+        self.assertEqual(other["callsign"], "甲")
+        # 管理员后台建同名正式账号 → 409
+        admin = api.join(api.JoinIn(mode="account", username="admin", password="password"),
+                         self.request)
+        req = Request({'type': 'http', 'method': 'POST', 'path': '/api/admin/users',
+                       'headers': [(b'x-vtr-admin', admin["sid"].encode())],
+                       'client': ('127.0.0.1', 1234), 'scheme': 'http',
+                       'server': ('127.0.0.1', 49061), 'query_string': b''})
+        with self.assertRaises(HTTPException) as e2:
+            api.admin_create_user(api.UserCreateIn(name="唯一的甲"), req)
+        self.assertEqual(e2.exception.status_code, 409)
 
     def test_temp_user_cannot_be_admin(self):
         claim = self.claim()

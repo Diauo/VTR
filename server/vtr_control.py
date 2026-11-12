@@ -393,6 +393,12 @@ def issue_user_token(c: sqlite3.Connection, uid: str, expires_at: float | None) 
     return token
 
 
+def username_taken(c: sqlite3.Connection, name: str, exclude_user_id: str = "") -> bool:
+    """正式账号的用户名唯一（呼号不唯一）。临时用户的 name 只是建号标签，不参与占用。"""
+    return c.execute("SELECT 1 FROM users WHERE name=? AND kind='permanent' AND id<>?",
+                     (name, exclude_user_id)).fetchone() is not None
+
+
 def user_devices_for(c: sqlite3.Connection, user_id: str) -> list[str]:
     """账号关联过的全部指纹：生效中的 + 已退役的（管理员找回用）。"""
     return [r["fp_hash"] for r in c.execute(
@@ -1083,11 +1089,17 @@ def join(body: JoinIn, request: Request):
         else:
             if not body.username or not body.password:
                 raise HTTPException(400, "缺少用户名或密码")
-            user = c.execute("SELECT * FROM users WHERE name=? AND status='active'",
-                             (body.username,)).fetchone()
-            cred = c.execute("SELECT * FROM credentials WHERE user_id=? AND kind='password'",
-                             (user["id"],)).fetchone() if user else None
-            if not user or not cred or not check_password(body.password, cred["secret"]):
+            # 用户名唯一（建号/转正时保证）；这里仍逐个验密，兼容历史同名数据：
+            # 只有密码匹配的那一个账号会被选中，绝不会因为“第一条同名”而登错人。
+            user, cred = None, None
+            for row in c.execute("SELECT * FROM users WHERE name=? AND status='active' "
+                                 "AND kind='permanent'", (body.username,)).fetchall():
+                pw = c.execute("SELECT * FROM credentials WHERE user_id=? AND kind='password'",
+                               (row["id"],)).fetchone()
+                if pw and check_password(body.password, pw["secret"]):
+                    user, cred = row, pw
+                    break
+            if not user or not cred:
                 raise HTTPException(403, "用户名或密码错误")
             user_id, name = user["id"], user["name"]
             callsign = norm_callsign(body.callsign or name)
@@ -1203,6 +1215,8 @@ def promote_account(body: PromoteIn, request: Request):
         username = (body.username or "").strip()[:CALLSIGN_MAX]
         if not username or len(body.password or "") < 6:
             raise HTTPException(400, "用户名不能为空，密码至少 6 位")
+        if username_taken(c, username, user["id"]):
+            raise HTTPException(409, "该用户名已被占用，换一个再试")
         c.execute("UPDATE users SET kind='permanent', name=? WHERE id=?", (username, user["id"]))
         c.execute("INSERT OR REPLACE INTO credentials(user_id,kind,secret,created_at,expires_at) "
                   "VALUES(?,'password',?,?,NULL)", (user["id"], hash_password(body.password), now()))
@@ -2080,6 +2094,8 @@ def admin_create_user(body: UserCreateIn, request: Request):
         raise HTTPException(400, "缺少用户名")
     with tx() as c:
         c.execute("BEGIN IMMEDIATE")
+        if username_taken(c, name[:32]):
+            raise HTTPException(409, "该用户名已被占用，换一个再试")
         uid = new_id()
         c.execute("INSERT INTO users(id,name,status,created_at) VALUES(?,?, 'active', ?)",
                   (uid, name[:32], now()))
