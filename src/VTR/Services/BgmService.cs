@@ -274,6 +274,9 @@ public sealed class BgmService : IDisposable
     public Task PauseAsync(CancellationToken ct = default) => CommandAsync(new { action = "pause" }, ct);
     public Task ResumeAsync(CancellationToken ct = default) => CommandAsync(new { action = "resume" }, ct);
     public Task SetLoopAsync(bool loop, CancellationToken ct = default) => CommandAsync(new { action = "set-loop", loop }, ct);
+
+    /// <summary>拖动进度条：offsetMs 是绝对位置，播放中会重置计时基准，暂停中只移动光标。</summary>
+    public Task SeekAsync(int offsetMs, CancellationToken ct = default) => CommandAsync(new { action = "seek", offsetMs }, ct);
     async Task CommandAsync(object body, CancellationToken ct)
     {
         string id = ChannelId; int version = generation;

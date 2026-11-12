@@ -17,6 +17,7 @@ public sealed record ChannelRow
     public bool CanEnter { get; init; }
     public bool CanTransmit { get; init; }
     public string[] RoleIds { get; init; } = [];
+    public string[] Bindings { get; init; } = [];
     public ChannelPermissions Permissions { get; init; } = new(false, false, false);
     public ChannelInfo ToInfo() => new(Id, Name, Kind, Access, Priority, Permissions.Listen, CanTransmit, Permissions.Manage)
     { CanEnter = CanEnter, RoleIds = RoleIds, Online = Online, SoftLimit = SoftLimit, Description = Description };

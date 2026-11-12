@@ -5,6 +5,7 @@ public static class PrototypeScene
     static readonly string[] Channels = ["全体广播", "公共频道", "指挥频道"];
     public static void Draw(Scene c, ShellState s)
     {
+        if (IsMockPage(s.Page)) { Mock(c, s); return; }
         Shell(c, s);
         float x = 256, y = 56, w = c.Width - 532;
         switch (s.Page)
@@ -559,5 +560,225 @@ public static class PrototypeScene
         {
             var item = items[i]; c.Button(item.Text, x, y + i * 32, w, item.Action, item.Value, 32, item.Enabled);
         }
+    }
+
+    // ---------------- v1.5 大厅布局样张（仅渲染，不接交互） ----------------
+    public static bool IsMockPage(string page) => page is "lobby2" or "lobby2b" or "edit2" or "roles2";
+
+    static void Mock(Scene c, ShellState s)
+    {
+        MockShell(c, s);
+        if (s.Page == "roles2") { MockRoles(c, s); return; }
+        MockLobby(c, s, s.Page == "lobby2b");
+        if (s.Page == "edit2") MockEdit(c, s);
+    }
+
+    static void MockShell(Scene c, ShellState s)
+    {
+        c.Box(0, 0, c.Width, 44, Scene.Panel);
+        (string page, string name, float w)[] tabs = [("lobby2", "大厅", 62), ("vr", "VR", 62), ("settings", "设置", 62), ("roles", "权限管理", 92)];
+        float tx = 8;
+        foreach (var t in tabs)
+        {
+            c.Button(t.name, tx, 7, t.w, "click", "", 30, selected: t.page == "lobby2" ? s.Page.StartsWith("lobby", StringComparison.Ordinal) : s.Page == t.page);
+            tx += t.w + 6;
+        }
+        c.Button("指挥官 · 战帮领主", c.Width - 400, 7, 236, "click", "", 30);
+        c.Dot(c.Width - 148, 22, color: System.Drawing.Color.ForestGreen);
+        c.Label("已连接", c.Width - 136, 7, 72, 30, 12);
+        c.Label("—ms", c.Width - 60, 7, 46, 30, 12);
+        c.Line(0, 44, c.Width, 44);
+    }
+
+    static void MockLobby(Scene c, ShellState s, bool inBroadcast)
+    {
+        c.Line(280, 44, 280, c.Height - 28);
+        c.Line(c.Width - 260, 44, c.Width - 260, c.Height - 28);
+        MockChannels(c, s, inBroadcast);
+        MockRoster(c, s);
+        float x = 296, w = c.Width - 276 - x, y = 56;
+        float h1 = inBroadcast ? 250 : 152;
+        c.Box(x, y, w, h1, null, Scene.Border);
+        if (inBroadcast) MockBroadcastCard(c, x, y, w, h1); else MockVoiceCard(c, x, y, w, h1);
+        float y2 = y + h1 + 12;
+        c.Box(x, y2, w, 126, null, Scene.Border);
+        c.Label("VR 状态", x + 16, y2 + 10, w - 32, 24);
+        c.Label("SteamVR 已连接 · HMD 有效 · 左手 0.18m · 右手 0.34m", x + 16, y2 + 38, w - 32, 20, 12, Scene.Secondary);
+        c.Label("按键（只读）：发射=左手扳机 · 前切=右手握持 · 后切=未绑定", x + 16, y2 + 60, w - 32, 20, 12, Scene.Muted);
+        c.Button("VR 设置", x + w - 116, y2 + 86, 100, "click", "", 30);
+        float y3 = y2 + 126 + 12;
+        c.Box(x, y3, w, c.Height - 28 - y3 - 8, null, Scene.Border);
+        c.Label("音频", x + 16, y3 + 10, w - 32, 24);
+        c.Label("输入设备", x + 16, y3 + 44, 64, 22, 12, Scene.Secondary); c.Button("系统默认麦克风", x + 92, y3 + 40, w - 108, "click", "", 30);
+        c.Label("输出设备", x + 16, y3 + 82, 64, 22, 12, Scene.Secondary); c.Button("系统默认扬声器", x + 92, y3 + 78, w - 108, "click", "", 30);
+        c.Button("测试音", x + 16, y3 + 122, 88, "click", "", 30);
+        c.Button("按住测试麦克风", x + 112, y3 + 122, 128, "click", "", 30);
+        c.Meter(x + 252, y3 + 133, w - 384, .42f);
+        c.Label("回放 · 监听", x + w - 124, y3 + 122, 108, 30, 12, Scene.Muted);
+        c.Line(x + 16, y3 + 166, x + w - 16, y3 + 166);
+        c.Label("当前麦克风：系统默认（48kHz）", x + 16, y3 + 176, w - 180, 22, 12, Scene.Secondary);
+        c.Button("完整设置", x + w - 116, y3 + 172, 100, "click", "", 30);
+    }
+
+    static void MockVoiceCard(Scene c, float x, float y, float w, float h)
+    {
+        c.Label("红队", x + 16, y + 12, 220, 28, 20);
+        c.Label("voice · restricted · 2 / 80", x + 16, y + 44, w - 32, 20, 12, Scene.Muted);
+        c.Label("描述：任务协调与公共通话", x + 16, y + 68, w - 32, 20, 12, Scene.Secondary);
+        float bw = (w - 32 - 16) / 3;
+        c.Button("加入并发射", x + 16, y + h - 48, bw, "click", "", 32, active: true);
+        c.Button("加入收听", x + 24 + bw, y + h - 48, bw, "click", "", 32);
+        c.Button("退出", x + 32 + bw * 2, y + h - 48, bw, "click", "", 32, danger: true);
+    }
+
+    static void MockBroadcastCard(Scene c, float x, float y, float w, float h)
+    {
+        c.Label("全体广播", x + 16, y + 12, 220, 28, 20);
+        c.Label("broadcast · 独占 · 4 人（含订阅）", x + 16, y + 44, w - 32, 20, 12, Scene.Muted);
+        c.Label("红队 / 蓝队 绑定收听", x + 16, y + 68, w - 32, 20, 12, Scene.Secondary);
+        c.Label("开场进行曲", x + 16, y + 96, w - 200, 24);
+        c.Label("01:23 / 03:40", x + w - 132, y + 96, 116, 24, 12, Scene.Muted);
+        c.Box(x + 16, y + 126, w - 32, 4, Scene.Border, null);
+        c.Box(x + 16, y + 126, (w - 32) * .38f, 4, Scene.Text, null);
+        c.Box(x + 16 + (w - 32) * .38f - 4, y + 121, 8, 14, Scene.Text, null);
+        c.Button("上一首", x + 16, y + 150, 84, "click", "", 32);
+        c.Button("暂停", x + 108, y + 150, 68, "click", "", 32, active: true);
+        c.Button("下一首", x + 184, y + 150, 84, "click", "", 32);
+        c.Button("打开广播页", x + 16, y + 188, 140, "click", "", 32);
+        c.Button("退出", x + 164, y + 188, 84, "click", "", 32, danger: true);
+        c.Label("双击频道进入 · 播放列表在广播页", x + 16, y + 226, w - 32, 20, 12, Scene.Muted);
+    }
+
+    static void MockChannels(Scene c, ShellState s, bool inBroadcast)
+    {
+        float y = 56;
+        c.Label("广播频道", 16, y, 150, 24, 12);
+        c.Button("+", 244, y - 2, 24, "click", "", 24);
+        y += 30;
+        MockChannelRow(c, y, "全体广播", 4, true, inBroadcast, true, "[广播中]");
+        y += 36;
+        MockMemberRow(c, y, "栗子", "战帮领主", ""); y += 26;
+        MockMemberRow(c, y, "小黄", "荣誉卫队", ""); y += 26;
+        MockMemberRow(c, y, "小红", "荣誉卫队", ""); y += 26;
+        MockMemberRow(c, y, "小白", "荣誉卫队", "听"); y += 30;
+        c.Label("语音频道", 16, y, 150, 24, 12);
+        c.Button("+", 244, y - 2, 24, "click", "", 24);
+        y += 30;
+        MockChannelRow(c, y, "红队", 2, true, !inBroadcast, false, "[听/发]"); y += 36;
+        MockMemberRow(c, y, "小白", "荣誉卫队", "听"); y += 26;
+        MockMemberRow(c, y, "老李", "凡人辅助军", ""); y += 30;
+        MockChannelRow(c, y, "指挥", 1, false, false, false, ""); y += 36;
+        MockChannelRow(c, y, "蓝队", 0, false, false, false, ""); y += 44;
+        c.Label("听 = 通过绑定订阅收听（不进频道）", 16, c.Height - 100, 250, 20, 12, Scene.Muted);
+        c.Button("刷新", 16, c.Height - 70, 248, "click", "", 30);
+    }
+
+    static void MockChannelRow(Scene c, float y, string name, int count, bool expanded, bool selected, bool broadcast, string status)
+    {
+        var hit = c.Button("", 8, y, 264, "channel", name, 32, active: selected); hit.Label = name;
+        var color = selected ? Scene.Background : Scene.Text;
+        c.Label((expanded ? "▾ " : "▸ ") + name, 16, y, 150, 32, 14, color);
+        c.Label(count + " 人", 174, y, 40, 32, 12, color);
+        if (status.Length > 0) c.Label(status, 212, y, 56, 32, 12, color);
+    }
+
+    static void MockMemberRow(Scene c, float y, string name, string role, string suffix)
+    {
+        c.Dot(34, y + 13, true, true, Scene.Muted);
+        c.Label(name, 44, y, 74, 24, 12);
+        c.Label("[" + role + "]", 120, y, 108, 24, 12, Scene.Muted);
+        if (suffix.Length > 0) c.Label(suffix, 238, y, 30, 24, 12, Scene.Muted);
+    }
+
+    static void MockRoster(Scene c, ShellState s)
+    {
+        float rx = c.Width - 252;
+        c.Label("用户 (9)", rx, 56, 228, 24);
+        c.Label("在线 6 · 离线 3", rx, 80, 228, 20, 12, Scene.Muted);
+        (string name, string role, string line, bool online)[] rows =
+        [
+            ("指挥官", "战帮领主", "指挥", true), ("栗子", "荣誉卫队", "全体广播", true), ("小黄", "荣誉卫队", "全体广播", true),
+            ("小红", "荣誉卫队", "全体广播", true), ("小白", "荣誉卫队", "红队 · 收听广播", true), ("老李", "凡人辅助军", "红队", true),
+            ("阿强", "后勤辎重队", "离线", false), ("路人甲", "无身份", "离线", false), ("新兵", "无身份", "离线", false),
+        ];
+        for (int i = 0; i < rows.Length; i++)
+        {
+            float yy = 108 + i * 40;
+            c.Dot(rx + 8, yy + 12, rows[i].online, true, rows[i].online ? Scene.Text : Scene.Muted);
+            c.Label(rows[i].name, rx + 20, yy, 92, 20, 14, rows[i].online ? Scene.Text : Scene.Secondary);
+            c.Label("[" + rows[i].role + "]", rx + 116, yy, 112, 20, 12, Scene.Muted);
+            c.Label(rows[i].line, rx + 20, yy + 18, 200, 20, 12, rows[i].online ? Scene.Secondary : Scene.Muted);
+        }
+    }
+
+    static void MockEdit(Scene c, ShellState s)
+    {
+        c.Hits.Clear();
+        c.Box(0, 0, c.Width, c.Height - 28, System.Drawing.Color.FromArgb(225, 225, 225));
+        float w = 620, h = 460, x = (c.Width - w - 246) / 2, y = (c.Height - 28 - h) / 2;
+        c.Box(x, y, w, h, Scene.Background, Scene.Border);
+        c.Label("频道编辑", x + 20, y + 14, w - 40, 30, 20);
+        c.Button("关闭", x + w - 80, y + 14, 60, "click", "", 28);
+        c.Line(x + 20, y + 56, x + w - 20, y + 56);
+        c.Label("名称", x + 20, y + 70, 60, 22, 12, Scene.Secondary);
+        c.Box(x + 20, y + 94, w - 40, 32, Scene.Background, Scene.Border); c.Label("红队", x + 28, y + 94, w - 56, 32);
+        c.Label("类型", x + 20, y + 140, 60, 22, 12, Scene.Secondary);
+        c.Toggle("语音", "", x + 92, y + 138, 88, selected: true);
+        c.Toggle("广播", "", x + 186, y + 138, 88);
+        c.Label("描述", x + 20, y + 176, 60, 22, 12, Scene.Secondary);
+        c.Box(x + 20, y + 200, w - 40, 32, Scene.Background, Scene.Border); c.Label("任务协调与公共通话", x + 28, y + 200, w - 56, 32);
+        c.Label("软容量", x + 20, y + 246, 60, 22, 12, Scene.Secondary);
+        c.Box(x + 92, y + 242, 90, 32, Scene.Background, Scene.Border); c.Label("80", x + 100, y + 242, 74, 32);
+        c.Line(x + 20, y + 292, x + w - 20, y + 292);
+        c.Label("准入与收听", x + 20, y + 304, w - 40, 24, 12, Scene.Secondary);
+        c.Button("角色绑定", x + 20, y + 336, 132, "click", "", 32, active: true);
+        c.Button("广播绑定", x + 160, y + 336, 132, "click", "", 32);
+        c.Label("绑定结果在右侧面板勾选，确定后暂存，保存时提交", x + 20, y + 380, w - 40, 20, 12, Scene.Muted);
+        c.Button("保存", x + w - 196, y + h - 52, 84, "click", "", 32);
+        c.Button("取消", x + w - 104, y + h - 52, 84, "click", "", 32);
+        MockBindFlyout(c, x + w + 10, y, 236, h);
+    }
+
+    static void MockBindFlyout(Scene c, float x, float y, float w, float h)
+    {
+        c.Box(x, y, w, h, Scene.Background, Scene.Border);
+        c.Label("角色绑定", x + 16, y + 12, w - 32, 26, 14);
+        c.Label("勾选可进入该频道的角色", x + 16, y + 40, w - 32, 20, 12, Scene.Muted);
+        string[] roles = ["战帮领主", "荣誉卫队", "凡人辅助军", "后勤辎重队", "前线督导", "战地医护"];
+        for (int i = 0; i < roles.Length; i++)
+            c.Toggle(roles[i], "", x + 12, y + 72 + i * 34, w - 24, selected: i is 0 or 1);
+        c.Line(x + 16, y + h - 92, x + w - 16, y + h - 92);
+        c.Label("暂存，保存频道后生效", x + 16, y + h - 84, w - 32, 20, 12, Scene.Muted);
+        c.Button("确定", x + w - 100, y + h - 52, 84, "click", "", 32);
+    }
+
+    static void MockRoles(Scene c, ShellState s)
+    {
+        float x = 16, y = 56, w = c.Width - 32;
+        float center = x + 216, right = x + w - 260, cw = right - center - 16;
+        c.Line(x + 200, y, x + 200, c.Height - 44); c.Line(right - 12, y, right - 12, c.Height - 44);
+        c.Label("角色", x, y, 184, 30, 20);
+        string[] roles = ["战帮领主", "荣誉卫队", "凡人辅助军", "后勤辎重队", "前线督导", "战地医护"];
+        for (int i = 0; i < roles.Length; i++) c.Toggle(roles[i], "", x + 8, y + 52 + i * 40, 176, selected: i == 1, round: true);
+        c.Button("＋ 新建角色", x + 8, y + 52 + roles.Length * 40, 176, "click", "", 30);
+        c.Label("角色配置", center, y, cw, 30, 20);
+        c.Label("角色名", center, y + 44, cw, 22, 12, Scene.Secondary);
+        c.Box(center, y + 68, cw, 32, Scene.Background, Scene.Border); c.Label("荣誉卫队", center + 8, y + 68, cw - 16, 32);
+        c.Label("描述", center, y + 112, cw, 22, 12, Scene.Secondary);
+        c.Box(center, y + 136, cw, 32, Scene.Background, Scene.Border); c.Label("现场秩序与护送", center + 8, y + 136, cw - 16, 32);
+        c.Toggle("管理员权限", "", center, y + 182, cw);
+        c.Label("可进入频道 · 8 个 · 已显示 5", center, y + 222, cw - 20, 24, 12, Scene.Secondary);
+        c.Box(center, y + 250, cw, 176, null, Scene.Border);
+        string[] chans = ["全体广播", "红队", "蓝队", "指挥", "NPC调度", "荣誉卫队", "后勤保障", "训练场"];
+        for (int i = 0; i < 5; i++) c.Toggle(chans[i], "", center + 8, y + 258 + i * 32, cw - 20);
+        c.Box(center + cw - 10, y + 254, 8, 168, Scene.Panel, Scene.Border);
+        c.Box(center + cw - 10, y + 254, 8, 74, Scene.Text, null);
+        c.Label("↓ 滚动查看剩余 3 个", center, y + 434, cw, 20, 12, Scene.Secondary);
+        c.Button("保存", center, y + 466, 84, "click", "", 30);
+        c.Button("删除角色", center + 96, y + 466, 112, "click", "", 30, danger: true);
+        c.Label("所属本角色（3）", right, y, 240, 30, 20);
+        string[] members = ["栗子", "小黄", "小白"];
+        for (int i = 0; i < members.Length; i++) c.Toggle(members[i], "", right + 8, y + 52 + i * 36, 220, selected: i == 0, round: true);
+        c.Button("移除", right + 8, y + 176, 84, "click", "", 30);
     }
 }

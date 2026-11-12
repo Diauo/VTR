@@ -627,6 +627,7 @@ def visible_channels(c: sqlite3.Connection, user_id: str | None) -> list[dict]:
                     "tags": json.loads(ch["tags"] or "[]"), "description": ch["description"],
                     "softLimit": ch["soft_limit"], "online": counts.get(ch["id"], 0),
                     "permissions": p, "roleIds": channel_role_ids(c, ch["id"]),
+                    "bindings": json.loads(ch["bindings"] or "[]"),
                     "canEnter": p["listen"], "canTransmit": p["transmit"]})
     return out
 
@@ -1612,7 +1613,7 @@ def playback_set(cid: str, body: dict, sid: str):
             stamp = time.time()
             pb = playback_snapshot(c, cid, stamp)
             action = body.get("action") or ("play" if body.get("assetId") else "stop")
-            if (action not in ("play", "pause", "resume", "stop", "set-loop")
+            if (action not in ("play", "pause", "resume", "stop", "set-loop", "seek")
                     or action == "pause" and pb["status"] != "playing"
                     or action == "resume" and pb["status"] != "paused"
                     or action == "set-loop" and pb["status"] == "stopped"):
@@ -1632,6 +1633,15 @@ def playback_set(cid: str, body: dict, sid: str):
                     raise HTTPException(400, "播放偏移越界")
                 pb.update(status="playing", assetId=row["id"], startedAt=stamp, offsetMs=offset,
                           loop=bool(body.get("loop", False)), durationMs=duration)
+            elif action == "seek":
+                if pb["status"] == "stopped" or not pb["assetId"]:
+                    return JSONResponse(pb, status_code=409)
+                offset = body.get("offsetMs")
+                if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+                    raise HTTPException(400, "播放偏移越界")
+                if pb["durationMs"] is not None and offset >= pb["durationMs"]:
+                    raise HTTPException(400, "播放偏移越界")
+                pb.update(offsetMs=offset, startedAt=stamp if pb["status"] == "playing" else None)
             elif action == "stop":
                 pb.update(status="stopped", assetId=None, startedAt=None, offsetMs=0, loop=False, durationMs=None)
             elif action == "resume":

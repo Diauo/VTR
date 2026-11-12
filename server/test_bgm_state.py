@@ -62,6 +62,20 @@ class BgmStateTests(unittest.TestCase):
         api.init_db()  # idempotent migration/restart preserves revision
         self.assertEqual(self.command('play', assetId='track')['revision'], 5)
 
+    def test_seek_playing_and_paused(self):
+        p = self.command('play', assetId='track', offsetMs=1000)
+        moved = self.command('seek', offsetMs=5000)
+        self.assertEqual((moved['status'], moved['offsetMs'], moved['revision']), ('playing', 5000, 2))
+        with patch.object(api.time, 'time', return_value=moved['startedAt'] + 2):
+            self.assertEqual(self.command('pause')['offsetMs'], 7000)
+        with self.assertRaises(HTTPException):
+            self.command('seek', offsetMs=12000)
+        paused = self.command('seek', offsetMs=3000)
+        self.assertEqual((paused['status'], paused['offsetMs'], paused['startedAt']), ('paused', 3000, None))
+        self.command('stop')
+        self.assertEqual(self.command('seek', offsetMs=1000).status_code, 409)
+        self.assertEqual(p['durationMs'], 10000)
+
     def test_membership_including_admin(self):
         for session in (self.users[1], self.admin):
             with self.assertRaises(HTTPException) as error:

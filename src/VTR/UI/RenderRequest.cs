@@ -4,7 +4,7 @@ public sealed record RenderRequest(string Output, int Width, int Height, float S
 {
     public static RenderRequest Parse(string[] args)
     {
-        const string usage = "Usage: --render <png> <WxH> <scale> <demo|api> --screen <login|lobby|broadcast|vr|admin|roles|roles-delete|settings|account|confirm|upload|error|disconnect>";
+        const string usage = "Usage: --render <png> <WxH> <scale> <demo|api> --screen <login|lobby|broadcast|vr|admin|roles|roles-delete|settings|account|confirm|upload|error|disconnect|lobby2|lobby2b|edit2|roles2>";
         if (args.Length != 7 || args[0] != "--render" || args[4] is not ("demo" or "api") || args[5] != "--screen") throw new ArgumentException(usage);
         var wh = args[2].ToLowerInvariant().Split('x');
         if (wh.Length != 2 || !int.TryParse(wh[0], out int width) || !int.TryParse(wh[1], out int height) ||
