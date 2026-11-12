@@ -3,6 +3,7 @@
 
 覆盖指挥官 2026-11-07 拍板（含同日修正）：
 - 匿名可进入无限制频道（含只收广播），不能进有角色限制的频道
+- 全部频道始终可见，准入由 canEnter/canTransmit 标记；管理员可进所有频道
 - 绑定广播的接收不再校验广播频道的 listen（D02 回归：受限广播 + 公共频道）
 - 匿名封禁按 MAC + 主板/系统盘序列号组合指纹，两者都匹配才拒绝
 - BGM 播放控制要求主动加入广播频道
@@ -19,6 +20,7 @@ import urllib.error
 import urllib.request
 
 BASE = os.environ.get("VTR_BASE", "http://127.0.0.1:49061")
+assert BASE == "http://127.0.0.1:49061", "Use only the isolated test instance"
 ADMIN_PW = os.environ.get("VTR_ADMIN_PASSWORD", "test-admin-99")
 LK = "http://127.0.0.1:49031/livekit"
 RUN = str(int(time.time()))[-6:]
@@ -113,10 +115,11 @@ def new_user(name, token):
 
 vpub = new_channel(f"公共通话{RUN}", "voice", "public")
 vpub2 = new_channel(f"计数通话{RUN}", "voice", "public", soft_limit=3)
+v_restricted = new_channel(f"受限通话{RUN}", "voice", "restricted")
 b_restricted = new_channel(f"受限广播{RUN}", "broadcast", "restricted")
 b_public = new_channel(f"公共广播{RUN}", "broadcast", "public")
-check("建频道", all([vpub, vpub2, b_restricted, b_public]),
-      (vpub, vpub2, b_restricted, b_public))
+check("建频道", all([vpub, vpub2, v_restricted, b_restricted, b_public]),
+      (vpub, vpub2, v_restricted, b_restricted, b_public))
 st, _ = call(f"/api/admin/channels/{vpub}", {"bindings": [b_restricted]},
              method="PATCH", headers=ah)
 check("公共通话频道绑定受限广播", st == 200, st)
@@ -131,8 +134,52 @@ try:
     channels = {c["id"]: c for c in ja["channels"]}
     check("匿名频道列表显示角色准入",
           channels[vpub]["canEnter"] and channels[b_public]["canEnter"]
-          and not channels[b_restricted]["canEnter"],
+          and channels[vpub]["canTransmit"] and not channels[b_public]["canTransmit"]
+          and not channels[v_restricted]["canEnter"] and not channels[v_restricted]["canTransmit"]
+          and not channels[b_restricted]["canEnter"] and not channels[b_restricted]["canTransmit"],
           [c["name"] for c in ja["channels"]])
+
+    st, admin_state = call(f"/api/channels?sid={adm['sid']}")
+    admin_channels = {c["id"]: c for c in admin_state.get("channels", [])}
+    check("管理员列表包含所有频道且可进入",
+          st == 200 and set(admin_channels) == set(channels)
+          and all(c["canEnter"] for c in admin_channels.values())
+          and admin_channels[v_restricted]["canTransmit"]
+          and not admin_channels[b_restricted]["canTransmit"], admin_state)
+    st, listing = call(f"/api/channels?sid={anon_sid}")
+    listed = {c["id"]: c for c in listing.get("channels", [])}
+    check("匿名 /api/channels 与管理员显示同样多的频道",
+          st == 200 and set(listed) == set(admin_channels)
+          and len(listing.get("channels", [])) == len(admin_state["channels"]), listing)
+    check("匿名 /api/channels 保留受限频道并标记不可进入/发射",
+          all(cid in listed and listed[cid].get("canEnter") is False
+              and listed[cid].get("canTransmit") is False
+              for cid in (v_restricted, b_restricted)), listing)
+
+    st, memberships = call(f"/api/session/channels?sid={anon_sid}")
+    check("匿名 session/channels 初始只有空成员关系",
+          st == 200 and memberships.get("channels") == []
+          and memberships.get("txChannelId") is None and memberships.get("muted") is False,
+          memberships)
+
+    st, admin_voice = call("/api/session/select-channel", {"sid": adm["sid"], "channel_id": v_restricted})
+    check("管理员无需频道角色可进入受限通话频道",
+          st == 200 and admin_voice.get("txChannelId") == v_restricted
+          and claims(admin_voice["talk"]["token"])["video"]["canPublish"] is True,
+          (st, admin_voice))
+    call("/api/session/join-channel", {"sid": adm["sid"], "channel_id": vpub})
+    st, admin_bc = call("/api/session/select-channel", {"sid": adm["sid"], "channel_id": b_restricted})
+    check("管理员可进受限广播且保持独占只收",
+          st == 200 and admin_bc.get("exclusive") is True
+          and admin_bc.get("channels") == [b_restricted] and admin_bc.get("txChannelId") is None
+          and admin_bc.get("listen") == [] and admin_bc.get("bindings") == []
+          and admin_bc["talk"]["talkAllowed"] is False
+          and claims(admin_bc["talk"]["token"])["video"]["canPublish"] is False,
+          (st, admin_bc))
+    st, denied = call("/api/session/join-channel", {"sid": adm["sid"], "channel_id": v_restricted})
+    check("管理员仍受广播独占互斥限制",
+          st == 403 and denied.get("detail") == "广播频道独占，请先退出", (st, denied))
+    call("/api/session/leave-channel", {"sid": adm["sid"], "channel_id": b_restricted})
 
     st, rc = call("/api/session/select-channel", {"sid": anon_sid, "channel_id": vpub})
     check("匿名可进公共通话频道", st == 200 and rc["talk"]["channelId"] == vpub, (st, rc))
@@ -150,8 +197,11 @@ try:
     st, _ = call("/api/session/join-channel", {"sid": anon_sid, "channel_id": b_public})
     check("匿名可加入无限制广播频道", st == 200, st)
     call("/api/session/leave-channel", {"sid": anon_sid, "channel_id": b_public})
-    st, _ = call("/api/session/join-channel", {"sid": anon_sid, "channel_id": b_restricted})
-    check("匿名不能加入受限广播频道（403）", st == 403, st)
+    for cid in (v_restricted, b_restricted):
+        for endpoint in ("join-channel", "select-channel"):
+            st, denied = call(f"/api/session/{endpoint}", {"sid": anon_sid, "channel_id": cid})
+            check(f"匿名 {endpoint} 受限频道 {cid} 返回固定 403 原因",
+                  st == 403 and denied.get("detail") == "无权进入该频道", (st, denied))
     st, rc_bc = call("/api/session/select-channel", {"sid": anon_sid, "channel_id": b_public})
     check("匿名广播只收听", st == 200 and not rc_bc["talk"]["talkAllowed"], rc_bc)
     st, _ = call(f"/api/channels/{b_public}/playback?sid={anon_sid}", {"assetId": None})

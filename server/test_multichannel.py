@@ -121,7 +121,9 @@ ident = j.get("identity")
 try:
     # ------------------------------------------------------------ 基础模型
     st, s0 = call(f"/api/session/channels?sid={sid}")
-    check("初始无频道、无发射", st == 200 and s0["channels"] == [] and s0["txChannelId"] is None,
+    check("初始无已加入频道、无发射",
+          st == 200 and s0["channels"] == []
+          and s0["txChannelId"] is None,
           (st, s0))
 
     st, r1 = call("/api/session/join-channel", {"sid": sid, "channel_id": v1})
@@ -231,7 +233,8 @@ try:
     st, mv = call("/api/admin/move", {"sid": sid, "target": ident, "to_channel": v1}, headers=ah)
     st, s3 = call(f"/api/session/channels?sid={sid}")
     check("move 为独占移动",
-          mv.get("ok") and [x["id"] for x in s3["channels"]] == [v1] and s3["txChannelId"] == v1,
+          mv.get("ok") and [x["id"] for x in s3["channels"]] == [v1]
+          and s3["txChannelId"] == v1,
           (mv, s3))
 
     # replace=True 保留旧客户端的「切换」语义

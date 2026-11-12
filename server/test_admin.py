@@ -61,13 +61,15 @@ def main():
         ('POST', '/api/admin/grant', {}),
         ('DELETE', '/api/admin/channels/' + cid, None),
         ('POST', '/api/admin/users', dict(name='denied')),
+        ('PATCH', '/api/admin/users/' + user['id'], dict(is_admin=True)),
         ('POST', '/api/admin/grants?cid=' + cid, dict(user_id=user['id'], listen=True)),
         ('POST', '/api/admin/kick', dict(sid=ordinary['sid'], target=anon['identity'])),
         ('POST', '/api/admin/mute', dict(sid=ordinary['sid'], target=anon['identity'], channel_id=cid)),
         ('POST', '/api/admin/move', dict(sid=ordinary['sid'], target=anon['identity'], to_channel=cid)),
     ]
     from vtr_control import app
-    enumerated = {(method, path.split('?')[0].replace(cid, '{cid}')) for method, path, _ in routes}
+    enumerated = {(method, path.split('?')[0].replace(cid, '{cid}').replace(user['id'], '{uid}'))
+                  for method, path, _ in routes}
     actual = {(method, route.path) for route in app.routes if route.path.startswith('/api/admin/')
               and route.path != '/api/admin/login' for method in route.methods}
     check(actual == enumerated, 'every management route explicitly enumerated')

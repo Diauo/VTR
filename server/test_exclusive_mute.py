@@ -141,7 +141,7 @@ sid, ident = j.get("sid"), j.get("identity")
 try:
     # ------------------------------------------------------------ 普通频道操作模型
     s0 = state(sid)
-    check("初始空状态：无频道、无主频道、未禁言",
+    check("初始空状态：无已加入频道、无主频道、未禁言",
           s0.get("sid") == sid and s0["channels"] == [] and s0["txChannelId"] is None
           and s0["muted"] is False and s0["exclusive"] is False, s0)
 

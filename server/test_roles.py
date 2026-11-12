@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Batch 7: real ASGI routes, temporary SQLite, mocked LiveKit, no network."""
+"""Batch 7/7B/7C: real ASGI routes, temporary SQLite, mocked LiveKit, no network."""
 import asyncio
 import json
 import os
@@ -85,11 +85,10 @@ class RolesTests(unittest.TestCase):
         self.assertTrue(test_penalty.claims(out['talk']['token'])['canPublish'])
         self.assertEqual(self.users[0]['user']['roles'], [])
 
-    def test_restricted_channel_no_admin_bypass_and_live_grant_revoke(self):
+    def test_restricted_channel_live_grant_revoke_stays_visible(self):
         rid = self.role()
         cid = self.channel([rid])
         self.join_channel(cid, status=403)
-        self.join_channel(cid, session=self.admin, status=403)
         self.grant(rid)
         self.join_channel(cid)
         self.call('POST', '/api/session/select-channel', {'sid': self.users[0]['sid'], 'channel_id': cid})
@@ -98,10 +97,175 @@ class RolesTests(unittest.TestCase):
         state = self.call('GET', f'/api/session/channels?sid={self.users[0]["sid"]}')
         self.assertIsNone(state['txChannelId'])
         self.assertNotIn(cid, [ch['id'] for ch in state['channels']])
+        listing = self.call('GET', f'/api/channels?sid={self.users[0]["sid"]}')
+        channel = next(ch for ch in listing['channels'] if ch['id'] == cid)
+        self.assertFalse(channel['canEnter'])
+        self.assertFalse(channel['canTransmit'])
         self.assertIn(cid, [call.args[1].get('room') for call in api.lk_call.call_args_list
                             if call.args[0] == 'RemoveParticipant'])
         self.grant(rid)
         self.join_channel(cid)  # same session can regain access
+
+    def test_admin_enters_restricted_voice_without_channel_role(self):
+        rid = self.role()
+        cid = self.channel([rid])
+        self.join_channel(cid, session=self.admin)
+        out = self.call('POST', '/api/session/select-channel',
+                        {'sid': self.admin['sid'], 'channel_id': cid})
+        self.assertEqual(out['txChannelId'], cid)
+        self.assertTrue(out['talk']['talkAllowed'])
+        self.assertTrue(test_penalty.claims(out['talk']['token'])['canPublish'])
+        self.assertNotIn(rid, [r['id'] for r in self.call('GET', f'/api/session/roles?sid={self.admin["sid"]}')])
+
+    def test_create_admin_syncs_role_and_can_select_restricted_channel(self):
+        cid = self.channel([self.role()])
+        uid = self.call('POST', '/api/admin/users',
+                        dict(name='Created admin', password='password', is_admin=True))['id']
+        session = self.login('Created admin')
+        self.assertTrue(session['user']['isAdmin'])
+        self.assertEqual(len(session['user']['roles']), 1)
+        self.assertTrue(session['user']['roles'][0]['is_admin'])
+        with api.tx() as c:
+            self.assertEqual(c.execute('SELECT is_admin FROM users WHERE id=?', (uid,)).fetchone()[0], 1)
+        out = self.call('POST', '/api/session/select-channel', {'sid': session['sid'], 'channel_id': cid})
+        self.assertEqual(out['txChannelId'], cid)
+        self.assertTrue(test_penalty.claims(out['talk']['token'])['canPublish'])
+
+    def test_admin_flag_updates_preserve_roles_and_revoke_live_access(self):
+        ordinary = self.role()
+        self.grant(ordinary)
+        second_admin = self.role('Second admin', is_admin=True)
+        self.call('PATCH', '/api/admin/users/user', {'is_admin': True})
+        roles = self.call('GET', '/api/session/roles?sid=' + self.users[0]['sid'])
+        first_admin = next(r['id'] for r in roles if r['is_admin'])
+        self.assertNotEqual(first_admin, second_admin)
+        self.assertIn(ordinary, [r['id'] for r in roles])
+        self.grant(second_admin)
+        self.call('PATCH', '/api/admin/users/user', {'is_admin': True})
+        self.assertEqual(self.call('GET', '/api/session/roles?sid=' + self.users[0]['sid']),
+                         self.login('user')['user']['roles'])
+        # A role-only administrator already in a later role must not gain the first one.
+        self.call('DELETE', f'/api/roles/{first_admin}/members', {'user_ids': ['user']})
+        self.call('PATCH', '/api/admin/users/user', {'is_admin': True})
+        self.assertEqual({r['id'] for r in self.login('user')['user']['roles']}, {ordinary, second_admin})
+        self.grant(first_admin)
+        cid = self.channel([self.role('Restricted')])
+        self.call('POST', '/api/session/select-channel', {'sid': self.users[0]['sid'], 'channel_id': cid})
+        api.lk_call.reset_mock()
+        self.call('PATCH', '/api/admin/users/user', {'is_admin': False})
+        self.assertEqual([r['id'] for r in self.login('user')['user']['roles']], [ordinary])
+        self.call('GET', '/api/admin/state', session=self.users[0], status=403)
+        state = self.call('GET', '/api/session/channels?sid=' + self.users[0]['sid'])
+        self.assertNotIn(cid, [ch['id'] for ch in state['channels']])
+        self.assertIsNone(state['txChannelId'])
+        self.assertIn(cid, [call.args[1]['room'] for call in api.lk_call.call_args_list
+                           if call.args[0] == 'RemoveParticipant'])
+        with api.tx() as c:
+            self.assertEqual(c.execute("SELECT is_admin FROM users WHERE id='user'").fetchone()[0], 0)
+        self.call('PATCH', '/api/admin/users/missing', {'is_admin': True}, status=404)
+
+    def test_admin_flag_creates_role_when_none_exists(self):
+        for name in (None, 'Configured admin'):
+            with self.subTest(name=name), sqlite3.connect(':memory:') as c:
+                c.row_factory = sqlite3.Row
+                c.executescript(api.SCHEMA)
+                c.execute("INSERT INTO users(id,name,created_at) VALUES('user','User',0)")
+                if name:
+                    c.execute("INSERT INTO settings VALUES('admin_role_name',?)", (name,))
+                api.set_user_admin(c, 'user', True)
+                self.assertTrue(api.is_admin_user(c, 'user'))
+                self.assertEqual(api.roles_for(c, 'user')[0]['name'], name or '管理员')
+                api.set_user_admin(c, 'user', True)
+                self.assertEqual(c.execute('SELECT COUNT(*) FROM role_members').fetchone()[0], 1)
+                api.set_user_admin(c, 'user', False)
+                self.assertFalse(api.is_admin_user(c, 'user'))
+
+    def test_admin_restricted_broadcast_keeps_exclusivity_and_receive_only(self):
+        rid = self.role()
+        bid = self.channel([rid], kind='broadcast')
+        other_bid = self.channel([rid], kind='broadcast')
+        for endpoint in ('join-channel', 'select-channel'):
+            with self.subTest(endpoint=endpoint):
+                self.call('POST', '/api/session/select-channel',
+                          {'sid': self.admin['sid'], 'channel_id': self.cid})
+                self.join_channel('second', session=self.admin)
+                with api.tx() as c:
+                    old_rooms = api.media_rooms(c, self.admin['sid'])
+                api.lk_call.reset_mock()
+                out = self.call('POST', '/api/session/' + endpoint,
+                                {'sid': self.admin['sid'], 'channel_id': bid})
+                self.assertTrue(out['exclusive'])
+                self.assertEqual(out['channels'], [bid])
+                self.assertIsNone(out['txChannelId'])
+                self.assertEqual(out['listen'], [])
+                self.assertEqual(out['bindings'], [])
+                self.assertEqual(out['talk']['channelId'], bid)
+                self.assertFalse(out['talk']['talkAllowed'])
+                self.assertFalse(test_penalty.claims(out['talk']['token'])['canPublish'])
+                removed = {call.args[1]['room'] for call in api.lk_call.call_args_list
+                           if call.args[0] == 'RemoveParticipant'}
+                self.assertEqual(removed, old_rooms - {bid})
+                state = self.call('GET', f'/api/session/channels?sid={self.admin["sid"]}')
+                self.assertTrue(state['exclusive'])
+                self.assertEqual([ch['id'] for ch in state['channels']], [bid])
+                broadcast = next(ch for ch in state['channels'] if ch['id'] == bid)
+                self.assertTrue(broadcast['canEnter'])
+                self.assertFalse(broadcast['canTransmit'])
+                for cid in (self.cid, other_bid):
+                    denied = self.join_channel(cid, session=self.admin, status=403)
+                    self.assertEqual(denied['detail'], '广播频道独占，请先退出')
+                switched = self.call('POST', '/api/session/select-channel',
+                                     {'sid': self.admin['sid'], 'channel_id': other_bid})
+                self.assertEqual(switched['channels'], [other_bid])
+                self.assertTrue(switched['exclusive'])
+                switched = self.call('POST', '/api/session/select-channel',
+                                     {'sid': self.admin['sid'], 'channel_id': self.cid})
+                self.assertEqual(switched['channels'], [self.cid])
+                self.assertFalse(switched['exclusive'])
+
+    def test_channel_catalog_and_session_memberships_are_separate(self):
+        rid = self.role()
+        restricted = {self.channel([rid]), self.channel([rid], kind='broadcast')}
+        anon = api.join(api.JoinIn(mode='anon'), self.request)
+        with api.tx() as c:
+            expected = {ch['id'] for ch in c.execute('SELECT id FROM channels')}
+        for session in (self.admin, self.users[0], anon):
+            is_admin = session == self.admin
+            login = self.login('admin' if is_admin else 'user') if session['user'] else anon
+            state = self.call('GET', f'/api/channels?sid={session["sid"]}')
+            lists = [login['channels'], state['channels']]
+            for channels in lists:
+                with self.subTest(sid=session['sid'], channels=channels):
+                    self.assertEqual({ch['id'] for ch in channels}, expected)
+                    self.assertEqual(len(channels), len(expected))
+                    for ch in channels:
+                        allowed = is_admin or ch['id'] not in restricted
+                        self.assertIs(ch['canEnter'], allowed)
+                        self.assertIs(ch['canTransmit'], allowed and ch['kind'] == 'voice')
+            state = self.call('GET', f'/api/session/channels?sid={session["sid"]}')
+            self.assertFalse(state['exclusive'])
+            self.assertEqual([ch['id'] for ch in state['channels']], [self.cid] if session == self.users[0] else [])
+            for ch in state['channels']:
+                self.assertIsNotNone(ch['joinedAt'])
+                self.assertTrue(ch['canEnter'])
+                self.assertTrue(ch['canTransmit'])
+
+    def test_denied_select_and_join_have_fixed_reason_and_preserve_membership(self):
+        rid = self.role()
+        channels = [self.channel([rid]), self.channel([rid], kind='broadcast')]
+        anon = api.join(api.JoinIn(mode='anon'), self.request)
+        self.select(anon)
+        for session in (self.users[0], anon):
+            with api.tx() as c:
+                before = api.session_state(c, api.reload_session(c, session['sid']))
+            for cid in channels:
+                for endpoint in ('select-channel', 'join-channel'):
+                    with self.subTest(sid=session['sid'], cid=cid, endpoint=endpoint):
+                        denied = self.call('POST', '/api/session/' + endpoint,
+                                           {'sid': session['sid'], 'channel_id': cid}, status=403)
+                        self.assertEqual(denied, {'detail': '无权进入该频道'})
+                        with api.tx() as c:
+                            self.assertEqual(api.session_state(c, api.reload_session(c, session['sid'])), before)
 
     def test_multiple_roles_union(self):
         a, b = self.role('A'), self.role('B')
@@ -113,7 +277,8 @@ class RolesTests(unittest.TestCase):
         self.join_channel(second)
         state = self.call('GET', f'/api/session/channels?sid={self.users[0]["sid"]}')
         self.assertTrue({first, second} <= {ch['id'] for ch in state['channels']})
-        self.assertTrue(all(ch['canEnter'] and ch['canTransmit'] for ch in state['channels']))
+        self.assertTrue(all(ch['canEnter'] and ch['canTransmit'] for ch in state['channels']
+                            if ch['id'] in (first, second)))
 
     def test_last_admin_role_delete_and_demotion_protected(self):
         roles = self.call('GET', '/api/roles')
@@ -213,7 +378,9 @@ class RolesTests(unittest.TestCase):
                     ('POST', f'/api/roles/{rid}', {'name': 'Denied'}),
                     ('DELETE', f'/api/roles/{rid}', None),
                     ('POST', f'/api/roles/{rid}/members', {'user_ids': ['user']}),
-                    ('DELETE', f'/api/roles/{rid}/members', {'user_ids': ['user']})):
+                    ('DELETE', f'/api/roles/{rid}/members', {'user_ids': ['user']}),
+                    ('POST', '/api/admin/users', {'name': 'Denied', 'is_admin': True}),
+                    ('PATCH', '/api/admin/users/user', {'is_admin': True})):
                 self.call(method, path, body, session=session, status=403)
 
     def test_validation_is_atomic(self):

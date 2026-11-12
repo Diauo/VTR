@@ -12,7 +12,7 @@
 - 旧接口 /api/session/select-channel 语义 = 加入并设为主频道（收发）。
 
 v1.2.1 边界（指挥官 2026-11-07 最终拍板）：
-- 频道准入由角色决定，无角色限制的频道允许所有用户（含匿名）；广播频道只收听；
+- 频道准入由角色决定，管理员可进入所有频道，无角色限制的频道允许所有用户（含匿名）；广播频道只收听；
 - 绑定广播的接收由「所在频道绑定了它」推导，不再校验广播频道的 listen（D02）；
 - 匿名封禁按组合设备指纹（MAC + 主板/系统盘序列号）判定，两者都匹配才算同一设备（D24）；
 - 播放控制见设计 §6：必须是当前主动广播成员。
@@ -442,12 +442,32 @@ def is_admin_user(c: sqlite3.Connection, uid: str | None) -> bool:
                      "JOIN users u ON u.id=m.user_id WHERE u.id=? AND r.is_admin=1", (uid,)).fetchone() is not None
 
 
+def set_user_admin(c: sqlite3.Connection, uid: str, enabled: bool) -> None:
+    """Keep legacy flag writes and authoritative admin role membership in sync."""
+    c.execute("UPDATE users SET is_admin=? WHERE id=?", (int(enabled), uid))
+    if not enabled:
+        c.execute("DELETE FROM role_members WHERE user_id=? AND role_id IN "
+                  "(SELECT id FROM roles WHERE is_admin=1)", (uid,))
+    elif not is_admin_user(c, uid):
+        role = c.execute("SELECT id FROM roles WHERE is_admin=1 ORDER BY created_at,rowid LIMIT 1").fetchone()
+        if role:
+            rid = role["id"]
+        else:
+            setting = c.execute("SELECT v FROM settings WHERE k='admin_role_name'").fetchone()
+            rid = new_id()
+            c.execute("INSERT INTO roles(id,name,is_admin,created_at) VALUES(?,?,1,?)",
+                      (rid, setting["v"] if setting else "管理员", now()))
+        c.execute("INSERT OR IGNORE INTO role_members(role_id,user_id) VALUES(?,?)", (rid, uid))
+
+
 def channel_role_ids(c: sqlite3.Connection, cid: str) -> list[str]:
     return [r["role_id"] for r in c.execute(
         "SELECT role_id FROM channel_roles WHERE channel_id=? ORDER BY role_id", (cid,))]
 
 
 def can_enter_channel(c: sqlite3.Connection, s: sqlite3.Row, ch: sqlite3.Row) -> bool:
+    if is_admin_user(c, s["user_id"]):
+        return True
     allowed = set(channel_role_ids(c, ch["id"]))
     return not allowed or bool(user_roles(c, s["user_id"]) & allowed)
 
@@ -767,7 +787,7 @@ def build_recipe(c: sqlite3.Connection, s: sqlite3.Row) -> dict:
 
 
 def session_state(c: sqlite3.Connection, s: sqlite3.Row) -> dict:
-    """不带媒体凭证的成员关系视图（给客户端/管理端看状态）。"""
+    """当前会话的成员关系视图，不带媒体凭证。"""
     version = recipe_version(c, s)
     tx_id = s["tx_channel_id"]
     muted = is_muted(c, s)
@@ -795,6 +815,17 @@ class JoinIn(BaseModel):
     password: str | None = None
     device: str | None = None      # 客户端上报的 MAC（可选）；缺省时不能绑定设备
     hwid: str | None = None        # 主板或系统盘序列号（可选）；与 MAC 组成双指纹
+
+
+class UserAdminIn(BaseModel):
+    is_admin: bool
+
+
+class UserCreateIn(BaseModel):
+    name: str = ""
+    password: str | None = None
+    token: str | None = None
+    is_admin: bool = False
 
 
 class ChannelRefIn(BaseModel):
@@ -1069,7 +1100,7 @@ def leave_channel(body: ChannelRefIn):
 
 @app.get("/api/session/channels")
 def my_channels(sid: str):
-    """当前会话的频道成员关系与发射频道。"""
+    """只返回当前会话已加入的频道，以及发射频道和禁言状态。"""
     with tx() as c:
         return session_state(c, get_session(c, sid))
 
@@ -1692,22 +1723,36 @@ def admin_grant(request: Request):
 
 
 @app.post("/api/admin/users")
-def admin_create_user(body: dict, request: Request):
+def admin_create_user(body: UserCreateIn, request: Request):
     require_admin(request)
-    name = (body.get("name") or "").strip()
+    name = body.name.strip()
     if not name:
         raise HTTPException(400, "缺少用户名")
     with tx() as c:
+        c.execute("BEGIN IMMEDIATE")
         uid = new_id()
         c.execute("INSERT INTO users(id,name,status,created_at) VALUES(?,?, 'active', ?)",
                   (uid, name[:32], now()))
-        if body.get("password"):
+        set_user_admin(c, uid, body.is_admin)
+        if body.password:
             c.execute("INSERT INTO credentials(user_id,kind,secret,created_at) VALUES(?, 'password', ?, ?)",
-                      (uid, hash_password(body["password"]), now()))
-        if body.get("token"):
+                      (uid, hash_password(body.password), now()))
+        if body.token:
             c.execute("INSERT INTO credentials(user_id,kind,secret,created_at) VALUES(?, 'token', ?, ?)",
-                      (uid, hashlib.sha256(body["token"].encode()).hexdigest(), now()))
+                      (uid, hashlib.sha256(body.token.encode()).hexdigest(), now()))
         return {"id": uid}
+
+
+@app.patch("/api/admin/users/{uid}")
+def admin_update_user(uid: str, body: UserAdminIn, request: Request):
+    require_admin(request)
+    with tx() as c:
+        c.execute("BEGIN IMMEDIATE")
+        if not c.execute("SELECT 1 FROM users WHERE id=?", (uid,)).fetchone():
+            raise HTTPException(404, "用户不存在")
+        with role_access_change(c):
+            set_user_admin(c, uid, body.is_admin)
+        return {"ok": True, "id": uid}
 
 
 @app.post("/api/admin/login")
@@ -1854,18 +1899,16 @@ def main():
                 password = os.environ.get(args.password_env, "") if args.password_env else getpass.getpass("Password: ")
                 if not password:
                     parser.exit(1, "A non-empty password is required.\n")
-            c.execute("INSERT INTO users(id,name,created_at,is_admin) VALUES(?,?,?,1)", (uid, args.username, now()))
+            c.execute("INSERT INTO users(id,name,created_at) VALUES(?,?,?)", (uid, args.username, now()))
             if not args.token:
                 c.execute("INSERT INTO credentials VALUES(?,?,?,?)", (uid, "password", hash_password(password), now()))
-        else:
-            c.execute("UPDATE users SET is_admin=1 WHERE id=?", (uid,))
         if args.token:
             token = secrets.token_urlsafe(32)
             c.execute("INSERT OR REPLACE INTO credentials VALUES(?,?,?,?)", (uid, "token", hashlib.sha256(token.encode()).hexdigest(), now()))
             print("Token: " + token)
         rid = new_id()
         c.execute("INSERT INTO roles(id,name,is_admin,created_at) VALUES(?,?,1,?)", (rid, role_name, now()))
-        c.execute("INSERT INTO role_members VALUES(?,?)", (rid, uid))
+        set_user_admin(c, uid, True)
         c.execute("INSERT OR REPLACE INTO settings VALUES('admin_initialized','1')")
     print("Administrator initialized; sign in with the normal account.")
 
