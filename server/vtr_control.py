@@ -438,13 +438,25 @@ def roles_for(c: sqlite3.Connection, uid: str | None) -> list[dict]:
                                "JOIN users u ON u.id=m.user_id WHERE u.id=? ORDER BY r.name,r.id", (uid,))]
 
 
+def root_user_id(c: sqlite3.Connection) -> str | None:
+    """固定管理员：写进 settings，任何接口都不能取消它的管理员身份。"""
+    row = c.execute("SELECT v FROM settings WHERE k='root_user_id'").fetchone()
+    return row["v"] if row else None
+
+
 def is_admin_user(c: sqlite3.Connection, uid: str | None) -> bool:
+    if not uid:
+        return False
+    if root_user_id(c) == uid:
+        return True
     return c.execute("SELECT 1 FROM roles r JOIN role_members m ON m.role_id=r.id "
                      "JOIN users u ON u.id=m.user_id WHERE u.id=? AND r.is_admin=1", (uid,)).fetchone() is not None
 
 
 def set_user_admin(c: sqlite3.Connection, uid: str, enabled: bool) -> None:
     """Keep legacy flag writes and authoritative admin role membership in sync."""
+    if not enabled and root_user_id(c) == uid:
+        raise HTTPException(409, "固定管理员不能被取消管理员身份")
     c.execute("UPDATE users SET is_admin=? WHERE id=?", (int(enabled), uid))
     if not enabled:
         c.execute("DELETE FROM role_members WHERE user_id=? AND role_id IN "
@@ -1582,8 +1594,17 @@ def remove_role_members(rid: str, body: RoleMembersIn, request: Request):
     require_admin(request)
     with tx() as c:
         c.execute("BEGIN IMMEDIATE")
-        role_data(c, rid)
+        role = role_data(c, rid)
         users = checked_ids(c, "users", body.user_ids)
+        if role["is_admin"] and root_user_id(c) in users:
+            raise HTTPException(409, "固定管理员不可移出管理角色")
+        if role["is_admin"]:
+            placeholders = ",".join("?" for _ in users) or "''"
+            left = c.execute("SELECT COUNT(*) FROM role_members m JOIN roles r ON r.id=m.role_id "
+                             "WHERE r.is_admin=1 AND m.user_id NOT IN (" + placeholders + ")",
+                             users).fetchone()[0]
+            if left == 0 and not root_user_id(c):
+                raise HTTPException(409, "至少保留一名管理员，否则将无人能管理系统")
         with role_access_change(c):
             c.executemany("DELETE FROM role_members WHERE role_id=? AND user_id=?", [(rid, uid) for uid in users])
         return role_data(c, rid)
@@ -1922,8 +1943,31 @@ def main():
     init.add_argument("--token", action="store_true")
     init.add_argument("--role-name", default="管理员")
     init.add_argument("--password-env")
+    ensure = sub.add_parser("ensure-admin")
+    ensure.add_argument("username")
+    ensure.add_argument("--role-name")
     args = parser.parse_args()
     init_db(bootstrap_roles=False)
+    if args.command == "ensure-admin":
+        with tx() as c:
+            c.execute("BEGIN IMMEDIATE")
+            user = c.execute("SELECT * FROM users WHERE name=?", (args.username,)).fetchone()
+            if not user:
+                parser.exit(1, "No such user: " + args.username + "\n")
+            role = c.execute("SELECT * FROM roles WHERE is_admin=1 ORDER BY created_at LIMIT 1").fetchone()
+            if role is None:
+                name = (args.role_name or "管理员").strip() or "管理员"
+                rid = new_id()
+                c.execute("INSERT INTO roles(id,name,is_admin,created_at) VALUES(?,?,1,?)", (rid, name, now()))
+            else:
+                rid = role["id"]
+                if args.role_name:
+                    c.execute("UPDATE roles SET name=? WHERE id=?", (args.role_name.strip(), rid))
+            c.execute("INSERT OR IGNORE INTO role_members VALUES(?,?)", (rid, user["id"]))
+            c.execute("UPDATE users SET is_admin=1 WHERE id=?", (user["id"],))
+            c.execute("INSERT OR REPLACE INTO settings VALUES('root_user_id',?)", (user["id"],))
+            print("Fixed administrator: " + args.username + " -> role " + rid)
+        return
     with tx() as c:
         c.execute("BEGIN IMMEDIATE")
         if c.execute("SELECT 1 FROM roles").fetchone():
@@ -1949,6 +1993,7 @@ def main():
         rid = new_id()
         c.execute("INSERT INTO roles(id,name,is_admin,created_at) VALUES(?,?,1,?)", (rid, role_name, now()))
         set_user_admin(c, uid, True)
+        c.execute("INSERT OR REPLACE INTO settings VALUES('root_user_id',?)", (uid,))
         c.execute("INSERT OR REPLACE INTO settings VALUES('admin_initialized','1')")
     print("Administrator initialized; sign in with the normal account.")
 
