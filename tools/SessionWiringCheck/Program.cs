@@ -66,6 +66,18 @@ foreach (var mode in new[] { "匿名", "令牌", "账号" })
               .All(m => !m.Enabled && m.Text.Contains("无权进入该频道")), "Denied context actions aren't disabled with a reason");
     Check(shell.MenuItems.Any(m => m.Action == "edit-channel") && shell.MenuItems.Any(m => m.Action == "delete-channel"),
           "Admin channel actions missing from the flat context menu");
+    // 右栏全体用户：Ctrl 多选 + 右键菜单（禁言/踢出/授予身份）
+    shell.Roster.Clear();
+    shell.Roster.Add(new RosterRow("u1", "甲", "[荣誉卫队]", "在线", true, [], ["id1"], false));
+    shell.Roster.Add(new RosterRow("u2", "乙", "无身份", "离线", false, [], [], false));
+    shell.SelectUser("u1");
+    shell.SelectUser("u2", control: true);
+    Check(shell.SelectedUsers.Count == 2, "Ctrl multi-select on the roster failed");
+    shell.ContextMenu(new Hit { Action = "roster", Value = "u2" }, new(10, 10));
+    Check(shell.MenuItems.Any(m => m.Action == "grant-menu"), "Roster context menu lost the grant submenu");
+    Check(shell.MenuItems.Where(m => m.Action is "mute-user" or "kick-user").All(m => !m.Enabled),
+          "Offline users must not be mutable or kickable");
+    shell.CloseMenu(); shell.SelectedUsers.Clear(); shell.Roster.Clear();
     string toast = ""; controller.Toast += text => toast = text;
     int before = server.Requests.Count;
     foreach (string operation in new[] { "select", "join", "leave" }) await controller.ChangeChannelAsync(operation, "locked");

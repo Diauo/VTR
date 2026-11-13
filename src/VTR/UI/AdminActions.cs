@@ -7,8 +7,13 @@ public sealed class AdminActions(ShellState state, AppState app, SessionControll
 {
     public async Task<bool> ActivateAsync(Hit hit)
     {
-        bool command = hit.Action is "new-role" or "role" or "role-member" or "remove-role-member" or "save-role" or "delete-role" or "confirm-delete-role"
-            or "edit-role" or "new-channel" or "edit-channel" or "save-channel" or "grant-menu" or "grant-role" or "confirm-delete-channel"
+        // 纯界面草稿（开窗、勾选、菜单展开）不碰网络，直接交给本地状态机——
+        // 这些动作曾经被这里的 command 名单吞掉，表现就是「按钮是假的」。
+        if (hit.Action is "new-role" or "role" or "role-member" or "edit-role" or "delete-role" or "new-channel" or "edit-channel"
+            or "grant-menu" or "bind-panel" or "bind-ok" or "bind-role" or "bind-broadcast")
+        { state.Activate(hit); return true; }
+        bool command = hit.Action is "remove-role-member" or "save-role" or "confirm-delete-role" or "save-channel" or "grant-role"
+            or "grant-user" or "mute-user" or "unmute-user" or "kick-user" or "delete-channel" or "confirm-delete-channel"
             || hit.Action == "click" && hit.Value == "delete-channel";
         if (!command) return false;
         if (!hit.Enabled || !state.Admin || !app.Connected || app.Busy) return true;
@@ -50,6 +55,30 @@ public sealed class AdminActions(ShellState state, AppState app, SessionControll
                 if (await session.AdminAsync(async client =>
                     { if (revoke) await client.RevokeRoleAsync(role, users); else await client.GrantRoleAsync(role, users); }))
                 { LiveShell.Sync(state, app); toast(revoke ? "身份已移除" : "身份已授予"); }
+                break;
+            case "grant-user":
+                string grantRole = hit.Value;
+                var grantIds = state.SelectedUsers.ToArray();
+                if (grantIds.Length == 0 || app.Roles.All(r => r.Id != grantRole)) break;
+                bool revokeAll = app.Roles.First(r => r.Id == grantRole).Members is { } members && grantIds.All(members.Contains);
+                state.CloseMenu();
+                if (await session.AdminAsync(async client =>
+                    { if (revokeAll) await client.RevokeRoleAsync(grantRole, grantIds); else await client.GrantRoleAsync(grantRole, grantIds); }))
+                { LiveShell.Sync(state, app); toast(revokeAll ? "身份已移除" : "身份已授予"); }
+                break;
+            case "mute-user":
+            case "unmute-user":
+                bool muted = hit.Action == "mute-user";
+                var muteIds = state.SelectedUserRows.SelectMany(r => r.Identities).Distinct().ToArray();
+                if (muteIds.Length == 0) break;
+                if (await session.AdminAsync(async client => { foreach (string identity in muteIds) await client.MuteAsync(identity, "", muted); }))
+                { state.CloseMenu(); toast(muted ? "已禁言" : "已解除禁言"); }
+                break;
+            case "kick-user":
+                var kickIds = state.SelectedUserRows.SelectMany(r => r.Identities).Distinct().ToArray();
+                if (kickIds.Length == 0) break;
+                if (await session.AdminAsync(async client => { foreach (string identity in kickIds) await client.KickAsync(identity); }))
+                { state.SelectedUsers.Clear(); state.CloseMenu(); toast("已移出服务器"); }
                 break;
             case "save-channel":
                 if (string.IsNullOrWhiteSpace(state.Fields["channel-name"])) { toast("请输入频道名称"); break; }

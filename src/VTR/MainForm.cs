@@ -442,7 +442,7 @@ internal sealed partial class MainForm : Form
                     UpdatePtt(); break;
                 case "close" when state.Modal is "callsign" or "account": state.ErrorText = ""; state.Activate(hit); break;
                 case "page": case "modal": case "close": case "radio": case "dropdown": case "choose": case "toggle": case "hand":
-                case "member": case "admin-channel": case "temporary-scroll":
+                case "member": case "roster": case "admin-channel": case "temporary-scroll":
                     if (hit.Action == "close" && app.Session == null && state.Modal == "login") break;
                     state.Activate(hit, shift, controlKey);
                     if (hit.Action == "hand" || hit.Action == "toggle" && (hit.Value.StartsWith("map:") || hit.Value.StartsWith("temp:")) || hit.Action == "radio" && hit.Value.StartsWith("announce|"))
@@ -509,7 +509,7 @@ internal sealed partial class MainForm : Form
             if (hit.Action == "member-scroll") state.DragMembers(hit, e.Y / ScaleFactor);
             else if (hit.Action == "roster-scroll") state.RosterScroll = (int)MathF.Round(Math.Clamp((e.Y / ScaleFactor - hit.Bounds.Top) / hit.Bounds.Height, 0, 1) * hit.Max);
             else if (hit.Action == "roles-channel-scroll") state.RoleChannelScroll = (int)MathF.Round(Math.Clamp((e.Y / ScaleFactor - hit.Bounds.Top) / hit.Bounds.Height, 0, 1) * hit.Max);
-            else if (hit.Action == "bgm-seek") state.BgmProgress = Math.Clamp((e.X / ScaleFactor - hit.Bounds.Left) / hit.Bounds.Width, 0, 1);
+            else if (hit.Action == "bgm-seek") { state.Seeking = true; state.BgmProgress = Math.Clamp((e.X / ScaleFactor - hit.Bounds.Left) / hit.Bounds.Width, 0, 1); }
             else { state.Drag(hit, e.X / ScaleFactor); if (hit.Value == "cache") ApplyBgmCacheLimit(); }
         }
         else { Capture = true; if (hit.Hold) Activate(hit); }
@@ -526,13 +526,20 @@ internal sealed partial class MainForm : Form
             // 松开才提交，避免拖动过程反复打服务端。
             int duration = (int)Math.Max(1, state.BgmDurationMs);
             int offset = (int)Math.Clamp(state.BgmProgress * duration, 0, duration - 1);
-            _ = SelectedBgm?.SeekAsync(offset);
+            state.Seeking = false;
+            if (SelectedBgm is { } seeking) _ = SeekAndRefreshAsync(seeking, offset);
         }
         if (clicked is not null && !clicked.Hold && dragging is null && clicked.Bounds.Contains(e.X / ScaleFactor, e.Y / ScaleFactor)) Activate(clicked, (ModifierKeys & Keys.Shift) != 0, (ModifierKeys & Keys.Control) != 0);
         bool saveMapping = dragging?.Action == "slider" && dragging.Value is "enter" or "exit" or "debounce";
         ReleasePointer();
         if (saveMapping) SaveMappingPreferences();
         Invalidate();
+    }
+    async Task SeekAndRefreshAsync(BgmService bgm, int offset)
+    {
+        try { await bgm.SeekAsync(offset); }
+        catch (Exception ex) { ShowToast(SessionController.ErrorMessage(ex)); }
+        finally { SyncState(); Invalidate(); }
     }
     void SaveMappingPreferences()
     {

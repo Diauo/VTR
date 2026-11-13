@@ -32,7 +32,7 @@ public static class LiveShell
                 : user.Channels.Count == 0 ? "在线 · 未进频道"
                 : string.Join(" / ", user.Channels.Select(state.ChannelName));
             state.Roster.Add(new RosterRow(user.UserId, user.Name, tag, line, user.Online,
-                user.Roles.Select(r => r.Id).ToArray()));
+                user.Roles.Select(r => r.Id).ToArray(), user.Identities?.ToArray() ?? [], user.State == "muted"));
         }
         var roster = app.Members.Where(m => m.Online).ToList();
         // 名单已由 /api/presence 提供（含未加入频道的人），不再从媒体房补人。
@@ -58,6 +58,9 @@ public static class LiveShell
             if (selected.Contains(member.Identity)) state.SelectedMembers.Add(state.Members.Count - 1);
         }
         state.MemberAnchor = state.Members.FindIndex(m => m.Name == anchor);
+        // 选中按 user_id 保存，刷新时只丢掉已经不存在的人。
+        state.SelectedUsers.RemoveWhere(id => !state.Roster.Any(r => r.UserId == id));
+        state.UserAnchor = Math.Clamp(state.UserAnchor, -1, state.Roster.Count - 1);
         state.RoleLabels.Clear(); state.RoleAdmins.Clear(); state.RoleDescriptions.Clear(); state.RoleChannels.Clear();
         foreach (var role in app.Roles)
         {

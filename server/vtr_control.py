@@ -2085,8 +2085,22 @@ def admin_delete_channel(cid: str, request: Request):
         # 用户级禁言不随频道删除；person_mutes 没有 channel_id 维度
         c.execute("UPDATE sessions SET tx_channel_id=NULL, channel_id=NULL, tx_scopes='[]' "
                   "WHERE tx_channel_id=?", (cid,))
+        # 删广播频道连带清曲库：playback 与 audio 行、以及不再被任何频道引用的音频文件。
+        purged: list[str] = []
+        if ch["kind"] == "broadcast":
+            hashes = [r["hash"] for r in c.execute("SELECT hash FROM audio WHERE channel_id=?", (cid,))]
+            c.execute("DELETE FROM playback WHERE channel_id=?", (cid,))
+            c.execute("DELETE FROM audio WHERE channel_id=?", (cid,))
+            for h in set(hashes):
+                if not c.execute("SELECT 1 FROM audio WHERE hash=? LIMIT 1", (h,)).fetchone():
+                    purged.append(h)
+    for h in purged:
+        try:
+            os.remove(os.path.join(_audio_dir(), h))
+        except OSError:
+            pass
     lk_delete_room(cid)
-    return {"ok": True}
+    return {"ok": True, "purgedAudio": len(purged)}
 
 
 @app.post("/api/admin/grant")

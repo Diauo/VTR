@@ -104,9 +104,14 @@ internal sealed partial class MainForm
         var by = bgm?.Playback?.By;
         state.BgmBy = bgm?.Playback?.ByCallsign ?? app.Members.FirstOrDefault(m => m.Identity == by)?.Name
             ?? app.Administration?.Online.FirstOrDefault(s => s.Identity == by || s.UserId == by)?.Callsign ?? by ?? "—";
-        state.BgmProgress = bgm?.DurationSeconds > 0 ? (float)Math.Clamp(bgm.PositionSeconds / bgm.DurationSeconds, 0, 1) : 0;
         state.BgmDurationMs = (float)(bgm?.Playback?.DurationMs ?? 0);
-        state.BgmClock = BgmTime(bgm?.PositionSeconds ?? 0) + " / " + BgmTime(bgm?.DurationSeconds ?? 0);
+        // 拖动进度条期间不要让 500ms 轮询把指针位置拽回去。
+        if (!state.Seeking)
+        {
+            state.BgmProgress = bgm?.DurationSeconds > 0 ? (float)Math.Clamp(bgm.PositionSeconds / bgm.DurationSeconds, 0, 1) : 0;
+            state.BgmClock = BgmTime(bgm?.PositionSeconds ?? 0) + " / " + BgmTime(bgm?.DurationSeconds ?? 0);
+        }
+        else state.BgmClock = BgmTime(state.BgmProgress * (bgm?.DurationSeconds ?? 0)) + " / " + BgmTime(bgm?.DurationSeconds ?? 0);
         var heard = bgms.Values.FirstOrDefault(b => receivedBgms.Contains(b.ChannelId) && b.Playback?.Status == "playing")
             ?? bgms.Values.FirstOrDefault(b => receivedBgms.Contains(b.ChannelId));
         state.BgmStatus = PlaybackStatus(state.Page == "broadcast" ? bgm : heard);

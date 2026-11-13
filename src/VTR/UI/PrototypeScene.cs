@@ -249,16 +249,18 @@ public static class PrototypeScene
         float rx = c.Width - 252;
         int online = s.Roster.Count(r => r.Online);
         c.Label($"用户 ({s.Roster.Count})", rx, 52, 228, 24);
-        c.Label($"在线 {online} · 离线 {s.Roster.Count - online}", rx, 78, 228, 20, 12, Scene.Muted);
+        c.Label($"在线 {online} · 离线 {s.Roster.Count - online}" + (s.SelectedUsers.Count > 1 ? $" · 已选 {s.SelectedUsers.Count}" : ""),
+            rx, 78, 228, 20, 12, Scene.Muted);
         int visible = Math.Max(1, (int)((c.Height - 28 - 108) / 40));
         int max = Math.Max(0, s.Roster.Count - visible);
         s.RosterScroll = Math.Clamp(s.RosterScroll, 0, max);
         for (int i = s.RosterScroll; i < Math.Min(s.Roster.Count, s.RosterScroll + visible); i++)
         {
             var u = s.Roster[i]; float yy = 106 + (i - s.RosterScroll) * 40;
-            bool picked = s.SelectedMembers.Any(k => k < s.Members.Count && s.Members[k].Name == u.Name);
+            bool picked = s.SelectedUsers.Contains(u.UserId);
             if (picked) c.Box(rx, yy, 228, 40, Scene.Panel, null);
-            c.Hits.Add(new Hit { Bounds = new(rx, yy, 228, 40), Action = "member", Value = u.Name, Label = u.Name, Enabled = u.Online });
+            // 离线也可选：授予身份不需要在线；禁言/踢出由菜单按在线状态置灰。
+            c.Hits.Add(new Hit { Bounds = new(rx, yy, 228, 40), Action = "roster", Value = u.UserId, Label = u.Name, Enabled = true });
             c.Dot(rx + 8, yy + 12, u.Online, true, u.Online ? Scene.Text : Scene.Muted);
             c.Label(u.Name, rx + 20, yy, 112, 20, 14, u.Online ? Scene.Text : Scene.Secondary);
             c.Label(u.RoleTag, rx + 134, yy, 94, 20, 12, Scene.Muted);
@@ -751,8 +753,12 @@ public static class PrototypeScene
                 c.Button("取消", xx + ww - 92, y + h - 54, 92, "close");
                 break;
             case "channel-delete":
+                bool deletingBroadcast = s.Live?.Channels.FirstOrDefault(ch => ch.Id == s.PendingDeleteChannel)?.Kind == "broadcast"
+                    || s.Live == null && s.PendingDeleteChannel == "全体广播";
                 c.Label("删除频道「" + s.ChannelName(s.PendingDeleteChannel) + "」？", xx, y + 84, ww);
-                c.Label("频道内成员将退出该频道。", xx, y + 118, ww);
+                c.Label(deletingBroadcast ? "广播频道：曲库与已上传音频会一并删除，且不可恢复。" : "频道内成员将退出该频道。",
+                    xx, y + 118, ww, 28, 12, deletingBroadcast ? Scene.Danger : Scene.Text);
+                if (deletingBroadcast) c.Label("所有绑定该广播的频道会自动解除绑定。", xx, y + 150, ww, 22, 12, Scene.Muted);
                 c.Button("删除", xx + ww - 184, y + h - 54, 84, "confirm-delete-channel", danger: true);
                 c.Button("取消", xx + ww - 92, y + h - 54, 92, "close");
                 break;

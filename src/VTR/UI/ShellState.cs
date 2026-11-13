@@ -8,7 +8,8 @@ namespace VTR.UI;
 public sealed record BgmTrackRow(string Id, string Name, string Duration, string Size, bool Cached);
 
 /// <summary>右栏一行：全体用户，离线也列出。</summary>
-public sealed record RosterRow(string UserId, string Name, string RoleTag, string Line, bool Online, string[] RoleIds);
+public sealed record RosterRow(string UserId, string Name, string RoleTag, string Line, bool Online, string[] RoleIds,
+    string[] Identities, bool Muted);
 
 public class ShellState
 {
@@ -33,11 +34,36 @@ public class ShellState
     public readonly HashSet<string> Collapsed = [];
     public int RosterScroll;
     public readonly HashSet<string> EditBindings = [];
+    // 右栏选择按 user_id（呼号允许重名），离线用户也能选，便于授予身份。
+    public readonly HashSet<string> SelectedUsers = [];
+    public int UserAnchor = -1;
+    public IEnumerable<RosterRow> SelectedUserRows => Roster.Where(r => SelectedUsers.Contains(r.UserId));
+    public bool SelectedAllOnline => SelectedUsers.Count > 0 && SelectedUserRows.All(r => r.Online && r.Identities.Length > 0);
+    public void SelectUser(string userId, bool shift = false, bool control = false)
+    {
+        int index = Roster.FindIndex(r => r.UserId == userId);
+        if (index < 0) return;
+        if (shift && UserAnchor >= 0)
+        {
+            if (!control) SelectedUsers.Clear();
+            for (int i = Math.Min(UserAnchor, index); i <= Math.Max(UserAnchor, index); i++) SelectedUsers.Add(Roster[i].UserId);
+        }
+        else if (control)
+        {
+            if (!SelectedUsers.Add(userId)) SelectedUsers.Remove(userId);
+            UserAnchor = index;
+        }
+        else
+        {
+            SelectedUsers.Clear(); SelectedUsers.Add(userId); UserAnchor = index;
+        }
+    }
     public string BindPanel = "";
     public bool TreeMode => Live != null && Roster.Count > 0;
     public void ToggleCollapsed(string channelId) { if (!Collapsed.Remove(channelId)) Collapsed.Add(channelId); }
     public bool CollapsedChannel(string channelId) => Collapsed.Contains(channelId);
     public float BgmDurationMs;
+    public bool Seeking;
     public bool NewRoleDraft;
     public string PendingDeleteChannel = "";
     public readonly Dictionary<string, string> MemberLabels = new();
@@ -164,6 +190,7 @@ public class ShellState
             case "channel": Selected = value; if (value == "全体广播") Page = "broadcast"; break;
             case "admin-channel": AdminChannel = value; break;
             case "member": SelectMember(value, shift, control); break;
+            case "roster": SelectUser(value, shift, control); break;
             case "new-role":
                 string created = "role-" + Guid.NewGuid().ToString("N");
                 RoleLabels[created] = "新角色"; RoleDescriptions[created] = ""; RoleAdmins[created] = false; RoleChannels[created] = [];
@@ -205,7 +232,12 @@ public class ShellState
                 if (MenuKey == "grant") break;
                 ParentMenuItems = new(MenuItems); ParentMenuAt = MenuAt; MenuItems.Clear();
                 MenuKey = "grant";
-                foreach (string role in CatalogRoles) MenuItems.Add(((SelectedMembers.Count > 0 && SelectedMembers.All(i => MemberRoles.GetValueOrDefault(Members[i].Name)?.Contains(role) == true) ? "✓ " : "") + RoleLabel(role), "grant-role", role, Admin)); break;
+                if (SelectedUsers.Count > 0)
+                {
+                    foreach (string role in CatalogRoles)
+                        MenuItems.Add(((SelectedUserRows.All(r => r.RoleIds.Contains(role)) ? "✓ " : "") + RoleLabel(role), "grant-user", role, Admin));
+                }
+                else foreach (string role in CatalogRoles) MenuItems.Add(((SelectedMembers.Count > 0 && SelectedMembers.All(i => MemberRoles.GetValueOrDefault(Members[i].Name)?.Contains(role) == true) ? "✓ " : "") + RoleLabel(role), "grant-role", role, Admin)); break;
             case "grant-role":
                 if (!Admin) break;
                 foreach (int index in SelectedMembers) { string name = Members[index].Name; if (!MemberRoles.ContainsKey(name)) MemberRoles[name] = []; MemberRoles[name].Add(value); LastGrantedRole[name] = value; }
@@ -279,6 +311,21 @@ public class ShellState
     }
     public void ContextMenu(Hit h, PointF at)
     {
+        if (h.Action == "roster")
+        {
+            CloseMenu(); MenuAt = at; MenuKey = "roster";
+            if (!SelectedUsers.Contains(h.Value)) SelectUser(h.Value);
+            var row = Roster.FirstOrDefault(r => r.UserId == h.Value);
+            Member = row?.Name ?? h.Label;
+            if (Admin)
+            {
+                MenuItems.Add(("授予身份 ▸", "grant-menu", "", true));
+                MenuItems.Add(("禁言", "mute-user", "", SelectedAllOnline));
+                MenuItems.Add(("解除禁言", "unmute-user", "", SelectedAllOnline));
+                MenuItems.Add(("移出服务器（24 小时）", "kick-user", "", SelectedAllOnline));
+            }
+            return;
+        }
         if (h.Action is not ("member" or "channel")) return;
         CloseMenu(); MenuAt = at; MenuKey = h.Action;
         if (Live != null)

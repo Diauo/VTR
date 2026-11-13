@@ -36,6 +36,14 @@ shell.Fields["role-name"] = "重命名"; shell.Fields["role-description"] = "保
 await Click("save-role"); await session.RefreshNowAsync(); await Click("role", rid);
 Check(shell.Fields["role-name"] == "重命名" && shell.Fields["role-description"] == "保存描述" && shell.Switches["role-channel:" + channelId], "Role update did not persist");
 // 同名但不同账号：名单按账号一行（同一账号的多开已合并）
+// 频道编辑窗口的绑定按钮必须是真动作（曾经被 command 名单吞掉，看起来像假按钮）。
+shell.AdminChannel = channelId;
+await Click("edit-channel"); Check(shell.Modal == "edit", "Edit channel did not open the editor");
+await Click("bind-panel", "roles"); Check(shell.BindPanel == "roles", "Role binding panel did not open");
+string bindRole = app.Roles.First(r => r.Id != shell.SelectedRole).Id;
+await Click("bind-role", bindRole); Check(shell.EditRoles.Contains(bindRole), "Role binding checkbox did not stick");
+await Click("bind-ok"); Check(shell.BindPanel == "", "Role binding panel did not close");
+shell.Activate(new Hit { Action = "close", Enabled = true }); Check(shell.Modal == "", "Editor did not close");
 var identities = shell.Members.Where(m => shell.MemberLabel(m.Name) == "同名成员").Select(m => m.Name).ToArray();
 Check(identities.Length == 2, "Presence roster should keep distinct accounts, not sessions");
 shell.SelectMember(identities[0]); shell.SelectMember(identities[1], control: true);
