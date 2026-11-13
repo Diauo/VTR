@@ -68,6 +68,7 @@ def main():
         ('POST', '/api/admin/kick', dict(sid=ordinary['sid'], target=anon['identity'])),
         ('POST', '/api/admin/mute', dict(sid=ordinary['sid'], target=anon['identity'], channel_id=cid)),
         ('POST', '/api/admin/move', dict(sid=ordinary['sid'], target=anon['identity'], to_channel=cid)),
+        ('POST', '/api/admin/channel-order', dict(sid='', kind='voice', ids=[])),
     ]
     from vtr_control import app
     enumerated = {(method, path.split('?')[0].replace(cid, '{cid}').replace(user['id'], '{uid}'))

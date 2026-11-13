@@ -179,6 +179,7 @@ public static class PrototypeScene
     static void LiveTree(Scene c, ShellState s)
     {
         float top = 52, bottom = c.Height - 28;
+        s.ChannelRects.Clear();
         var broadcasts = s.Live!.Channels.Where(ch => ch.Kind == "broadcast").ToArray();
         var voices = s.Live.Channels.Where(ch => ch.Kind != "broadcast").ToArray();
         float total = 30 + 30;
@@ -206,6 +207,7 @@ public static class PrototypeScene
                 bool selected = s.Selected == ch.Id;
                 if (y + 32 >= 44 && y <= bottom)
                 {
+                    s.ChannelRects.Add((ch.Id, ch.Kind, y, y + 32));
                     var hit = c.Button("", 8, y, 264, "channel", ch.Id, 32, active: selected); hit.Label = ch.Name;
                     var color = !ch.CanEnter ? Scene.Muted : selected ? Scene.Background : Scene.Text;
                     c.Label(s.CollapsedChannel(ch.Id) ? "▸" : "▾", 14, y, 14, 32, 12, color);
@@ -240,6 +242,17 @@ public static class PrototypeScene
             float track = bottom - top - 26, thumb = Math.Max(24, track * (bottom - top - 26) / total);
             c.Box(270, top, 8, track, Scene.Panel, Scene.Border);
             c.Box(270, top + (track - thumb) * s.ChannelScroll / max, 8, thumb, Scene.Text, null);
+        }
+        if (s.ChannelDragging)
+        {
+            var rects = s.ChannelRects.Where(r => r.Kind == s.DragKind).ToArray();
+            if (rects.Length > 0)
+            {
+                float line = s.DragIndex <= 0 ? rects[0].Top
+                    : s.DragIndex >= rects.Length ? rects[^1].Bottom
+                    : rects[s.DragIndex].Top;
+                c.Box(12, line - 1, 252, 2, Scene.Text, null);
+            }
         }
         c.Label("听 N = 通过绑定频道收听，不算加入该频道", 16, c.Height - 96, 260, 18, 12, Scene.Muted);
         c.Button("刷新", 16, c.Height - 70, 248, "click", "refresh");

@@ -34,7 +34,8 @@ internal sealed partial class MainForm : Form
     readonly ToolTip statusTip = new();
     readonly System.Windows.Forms.Timer frame = new() { Interval = 40 };
     List<Hit> hits = [];
-    Hit? pointer, dragging;
+    Hit? pointer, dragging, channelPress;
+    Point channelPressAt;
     TextBox? editor;
     Font? editorFont;
     bool releasing;
@@ -160,6 +161,19 @@ internal sealed partial class MainForm : Form
         };
         MouseMove += (_, e) =>
         {
+            if (channelPress is { } press && e.Button == MouseButtons.Left)
+            {
+                if (!state.ChannelDragging && Math.Abs(e.X - channelPressAt.X) + Math.Abs(e.Y - channelPressAt.Y) > 8)
+                {
+                    string? kind = app.Channels.FirstOrDefault(c => c.Id == press.Value)?.Kind;
+                    if (kind != null) { state.ChannelDragging = true; state.DragChannel = press.Value; state.DragKind = kind; }
+                }
+                if (state.ChannelDragging)
+                {
+                    state.DragIndex = DropIndex(e.Y / ScaleFactor, state.DragKind, state.DragChannel);
+                    Invalidate(); return;
+                }
+            }
             if (dragging is not null)
             {
                 if (dragging.Action == "member-scroll") state.DragMembers(dragging, e.Y / ScaleFactor);
@@ -178,7 +192,11 @@ internal sealed partial class MainForm : Form
         MouseLeave += (_, _) => { state.Hover = ""; Invalidate(); };
         MouseCaptureChanged += (_, _) =>
         {
-            if (!Capture && !releasing) { sideMouseHeld = buttonHeld = false; ptt.ReleaseSource(PttSource.MOUSE); ReleasePointer(); UpdatePtt(); }
+            if (!Capture && !releasing)
+            {
+                sideMouseHeld = buttonHeld = false; ptt.ReleaseSource(PttSource.MOUSE); ReleasePointer(); UpdatePtt();
+                state.ChannelDragging = false; state.DragChannel = ""; state.DragKind = ""; state.DragIndex = -1; channelPress = null;
+            }
         };
         Deactivate += (_, _) =>
         {
@@ -384,6 +402,17 @@ internal sealed partial class MainForm : Form
                 case "join-tx": await SelectAsync(state.Selected); break;
                 case "join-listen": ptt.ReleaseForRouteChange("频道变更，请释放 PTT"); state.CloseMenu(); await this.control.ChangeChannelAsync("join", state.Selected); break;
                 case "leave": ptt.ReleaseForRouteChange("离开频道，请释放 PTT"); state.CloseMenu(); await this.control.ChangeChannelAsync("leave", state.Selected); break;
+                case "channel-up":
+                case "channel-down":
+                    var ordered = app.Channels.FirstOrDefault(c => c.Id == hit.Value);
+                    if (ordered == null || !state.Admin) break;
+                    var order = app.Channels.Where(c => c.Kind == ordered.Kind).Select(c => c.Id).ToList();
+                    int at = order.IndexOf(hit.Value), to = at + (hit.Action == "channel-up" ? -1 : 1);
+                    if (at < 0 || to < 0 || to >= order.Count) break;
+                    (order[at], order[to]) = (order[to], order[at]);
+                    state.CloseMenu();
+                    await ReorderAsync(ordered.Kind, order);
+                    break;
                 case "switch-channel":
                     var channels = app.Channels.Where(c => c.Kind != "broadcast" && c.CanEnter && c.CanTransmit && app.Listening.Contains(c.Id)).ToArray();
                     if (channels.Length > 0) { int i = Array.FindIndex(channels, c => c.Id == app.TxChannelId); await SelectAsync(channels[(i + (hit.Value == "next" ? 1 : channels.Length - 1) + channels.Length) % channels.Length].Id); }
@@ -488,6 +517,9 @@ internal sealed partial class MainForm : Form
         }
         FinishEdit(); Focus();
         var hit = At(e.Location);
+        if (e.Button == MouseButtons.Left && hit?.Action == "channel" && state.Admin && state.TreeMode)
+        { channelPress = hit; channelPressAt = e.Location; state.ChannelDragging = false; state.DragIndex = -1; }
+        else if (e.Button == MouseButtons.Left) channelPress = null;
         if (e.Button == MouseButtons.Right)
         {
             if (hit is not null) state.ContextMenu(hit, new(e.X / ScaleFactor, e.Y / ScaleFactor));
@@ -502,7 +534,7 @@ internal sealed partial class MainForm : Form
         }
         if (hit is null) { state.Focus = ""; Invalidate(); return; }
         // 频道行左侧三角：只折叠/展开，不改变选中。
-        if (hit.Action == "channel" && e.X / ScaleFactor < 30) { state.ToggleCollapsed(hit.Value); Invalidate(); return; }
+        if (hit.Action == "channel" && e.X / ScaleFactor < 30) { channelPress = null; state.ToggleCollapsed(hit.Value); Invalidate(); return; }
         pointer = hit; state.Focus = hit.Key; state.Pressed = hit.Key;
         if (hit.Action == "mic-test") { audio.MonitorMic = true; state.Notify("测试麦克风"); Capture = true; Invalidate(); return; }
         if (hit.Action == "field") { state.Notify(hit.Label); Edit(hit); pointer = null; state.Pressed = ""; }
@@ -522,6 +554,17 @@ internal sealed partial class MainForm : Form
     {
         if (e.Button is MouseButtons.XButton1 or MouseButtons.XButton2) { sideMouseHeld = false; releasing = true; Capture = false; releasing = false; UpdatePtt(); return; }
         if (e.Button != MouseButtons.Left) return;
+        if (state.ChannelDragging)
+        {
+            string kind = state.DragKind, moved = state.DragChannel;
+            var ids = app.Channels.Where(c => c.Kind == kind).Select(c => c.Id).ToList();
+            ids.Remove(moved);
+            ids.Insert(Math.Clamp(state.DragIndex, 0, ids.Count), moved);
+            state.ChannelDragging = false; state.DragChannel = ""; state.DragKind = ""; state.DragIndex = -1;
+            channelPress = null; ReleasePointer();
+            _ = ReorderAsync(kind, ids);
+            Invalidate(); return;
+        }
         var clicked = pointer;
         if (clicked?.Action == "mic-test") { audio.MonitorMic = false; ReleasePointer(); Invalidate(); return; }
         if (dragging?.Action == "bgm-seek")
@@ -538,6 +581,21 @@ internal sealed partial class MainForm : Form
         if (saveMapping) SaveMappingPreferences();
         Invalidate();
     }
+    int DropIndex(float y, string kind, string dragId)
+    {
+        var rows = state.ChannelRects.Where(r => r.Kind == kind && r.Id != dragId).ToArray();
+        int index = 0;
+        foreach (var row in rows) if (y > (row.Top + row.Bottom) / 2) index++;
+        return index;
+    }
+
+    async Task ReorderAsync(string kind, List<string> ids)
+    {
+        if (!state.Admin || !app.Connected) return;
+        if (await control.AdminAsync(c => c.ReorderChannelsAsync(kind, ids.ToArray())))
+        { await control.RefreshNowAsync(); ShowToast("频道顺序已保存"); }
+    }
+
     async Task SeekAndRefreshAsync(BgmService bgm, int offset)
     {
         try { await bgm.SeekAsync(offset); }

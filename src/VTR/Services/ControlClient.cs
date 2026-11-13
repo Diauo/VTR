@@ -319,6 +319,12 @@ public sealed class ControlClient : IDisposable
     private sealed record RoomDto(string Name, List<MemberDto> Members);
     private sealed record MemberDto(string Identity, string? Name, bool Muted, bool? Online, string[]? RoleIds);
 
+    public async Task ReorderChannelsAsync(string kind, string[] ids, CancellationToken ct = default)
+    {
+        if (Sid is null) throw new ApiException("尚未加入服务器");
+        await PostAsync<JsonElement>("/api/admin/channel-order", new { sid = Sid, kind, ids }, ct);
+    }
+
     public async Task KickAsync(string identity, int hours = 24, string reason = "", CancellationToken ct = default)
     {
         if (Sid is null) throw new ApiException("尚未加入服务器");

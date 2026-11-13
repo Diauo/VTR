@@ -35,6 +35,11 @@ public class ShellState
     public int RosterScroll;
     public readonly HashSet<string> EditBindings = [];
     // 右栏选择按 user_id（呼号允许重名），离线用户也能选，便于授予身份。
+    // 频道拖拽排序（仅管理员）：行矩形由 LiveTree 每帧写入，插入位由指针 Y 计算。
+    public readonly List<(string Id, string Kind, float Top, float Bottom)> ChannelRects = [];
+    public bool ChannelDragging;
+    public string DragChannel = "", DragKind = "";
+    public int DragIndex = -1;
     public readonly HashSet<string> SelectedUsers = [];
     public int UserAnchor = -1;
     public IEnumerable<RosterRow> SelectedUserRows => Roster.Where(r => SelectedUsers.Contains(r.UserId));
@@ -349,6 +354,8 @@ public class ShellState
             MenuItems.Add(("退出" + (allowed ? "" : " · 无权进入该频道"), "leave", h.Value, allowed && Listening));
             if (Admin && channel != null)
             {
+                MenuItems.Add(("上移", "channel-up", h.Value, true));
+                MenuItems.Add(("下移", "channel-down", h.Value, true));
                 MenuItems.Add(("编辑频道", "edit-channel", h.Value, true));
                 MenuItems.Add(("删除频道", "delete-channel", h.Value, true));
             }

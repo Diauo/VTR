@@ -2103,6 +2103,27 @@ def admin_delete_channel(cid: str, request: Request):
     return {"ok": True, "purgedAudio": len(purged)}
 
 
+class ChannelOrderIn(BaseModel):
+    sid: str
+    kind: str
+    ids: list[str]
+
+
+@app.post("/api/admin/channel-order")
+def reorder_channels(body: ChannelOrderIn, request: Request):
+    """按 kind 重排频道：ids 必须覆盖该类型全部频道，顺序即优先级（降序）。"""
+    require_admin(request, body.sid)
+    if body.kind not in ("voice", "broadcast"):
+        raise HTTPException(400, "未知频道类型")
+    with tx() as c:
+        known = [r["id"] for r in c.execute("SELECT id FROM channels WHERE kind=?", (body.kind,))]
+        if len(body.ids) != len(set(body.ids)) or set(body.ids) != set(known):
+            raise HTTPException(400, "频道列表不完整或包含其它类型的频道")
+        for index, cid in enumerate(body.ids):
+            c.execute("UPDATE channels SET priority=? WHERE id=?", (1000 - index * 10, cid))
+    return {"ok": True}
+
+
 @app.post("/api/admin/grant")
 @app.post("/api/admin/grants")
 def admin_grant(request: Request):
