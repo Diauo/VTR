@@ -1,4 +1,5 @@
 using System.Globalization;
+using Valve.VR;
 using VTR.UI;
 using VTR.Services;
 namespace VTR;
@@ -7,6 +8,25 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == "--configcheck")
+        {
+            var cfg = VTR.Config.AppConfig.Load();
+            cfg.Save();
+            Console.WriteLine("CFGCHECK " + Path.Combine(AppContext.BaseDirectory, "data", "vtr.cfg"));
+            Console.WriteLine("CFGCHECK callsign=" + (cfg.Callsign.Length == 0 ? "<empty>" : cfg.Callsign));
+            return;
+        }
+        if (args.Length > 0 && args[0] == "--vrcheck")
+        {
+            try
+            {
+                VrInputService.PreloadNative();
+                Console.WriteLine("VRCHECK base=" + AppContext.BaseDirectory);
+                Console.WriteLine($"VRCHECK runtime={OpenVR.IsRuntimeInstalled()} hmd={OpenVR.IsHmdPresent()}");
+            }
+            catch (Exception ex) { Console.WriteLine("VRCHECK FAIL " + ex.GetType().Name + ": " + ex.Message); }
+            return;
+        }
         if (args.Length > 0 && args[0] == "--selftest")
         {
             if (args.Length != 3)

@@ -107,6 +107,19 @@ tar czf /var/lib/vtr/audio-backup-$(date +%F).tar.gz /var/lib/vtr/audio
 | 配置丢失/损坏 | `vtr.cfg` 损坏时客户端用默认值启动不阻塞；重新设置即可，凭据不受影响（在 DPAPI） |
 | 呼号重名 | 服务端自动加后缀区分，无需处理 |
 
+## 客户端分发形态（1.5.3 起）
+
+```
+<安装目录>\
+  VTR.exe             唯一需要双击的文件；运行时全部在 exe 内
+  data\vtr.cfg        配置（首次启动/保存设置后生成；旧的 exe 旁 vtr.cfg 会自动搬进来）
+  logs\vtr-client.log 运行日志（出错排查先看这里）
+```
+
+- 单文件自包含（`PublishSingleFile` + 原生库自解压），首次启动会解压到 `%TEMP%\.net\VTR\<hash>`，之后复用。
+- 诊断：`VTR.exe --vrcheck`（OpenVR 是否可加载/头显是否在）、`VTR.exe --configcheck`（配置路径与呼号）。
+- 默认呼号为空：首次启动弹「设置呼号」，未填写时点连接会再次弹窗，不会用任何占位呼号。
+
 ## LiveKit 部署现状
 
 实际版本与配置以部署记录为准。必需核对项：服务端 API Key/Secret、客户端可达 WSS、媒体端口及实际 ICE 范围/Mux 与 NAT/防火墙、TURN。历史公网地址与旧测试记录不证明当前可用。

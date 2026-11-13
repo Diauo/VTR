@@ -12,7 +12,7 @@ public sealed class LocalPreferences(AppConfig config, ShellState state)
 
     public void Load()
     {
-        state.Fields["address"] = config.ServerApi; state.Fields["callsign"] = config.Callsign.Length > 0 ? config.Callsign : "指挥官";
+        state.Fields["address"] = config.ServerApi; state.Fields["callsign"] = config.Callsign;
         state.Choices["auth"] = new[] { "匿名", "令牌", "账号" }[Math.Clamp(config.AuthMode, 0, 2)];
         if (config.AuthMode == 1) state.Fields["token"] = config.AuthSecret;
         if (config.AuthMode == 2)

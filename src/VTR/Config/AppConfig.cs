@@ -55,7 +55,29 @@ public sealed class AppConfig
     public int Input { get; set; } = -1;
     public int Output { get; set; } = -1;
 
-    private static string FilePath => Path.Combine(AppContext.BaseDirectory, "vtr.cfg");
+    // 分发目录只留 VTR.exe：配置进 data/，首次运行自动创建；老版本的 vtr.cfg 会被迁移进来。
+    private static string DataDir
+    {
+        get
+        {
+            string dir = Path.Combine(AppContext.BaseDirectory, "data");
+            Directory.CreateDirectory(dir);
+            return dir;
+        }
+    }
+    private static string FilePath
+    {
+        get
+        {
+            try { return Path.Combine(DataDir, "vtr.cfg"); }
+            catch (Exception)
+            {
+                string fallback = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VTR", "data");
+                Directory.CreateDirectory(fallback);
+                return Path.Combine(fallback, "vtr.cfg");
+            }
+        }
+    }
 
     public static AppConfig Load(string? path = null)
     {
@@ -63,6 +85,12 @@ public sealed class AppConfig
         try
         {
             path ??= FilePath;
+            // 1.5.2 及以前把 vtr.cfg 放在 exe 同目录：首次按新布局启动时顺手搬进 data/。
+            if (path == FilePath && !File.Exists(path))
+            {
+                string legacy = Path.Combine(AppContext.BaseDirectory, "vtr.cfg");
+                if (File.Exists(legacy)) { try { File.Move(legacy, path, true); } catch (Exception) { } }
+            }
             if (!File.Exists(path)) return cfg;
             foreach (var raw in File.ReadAllLines(path, Encoding.UTF8))
             {

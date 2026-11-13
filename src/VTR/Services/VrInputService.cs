@@ -13,6 +13,27 @@ namespace VTR.Services;
 /// </summary>
 public sealed class VrInputService : IDisposable
 {
+    static VrInputService() => PreloadNative();
+
+    /// <summary>分发布局里 openvr_api.dll 放在 data/（单文件 exe 不会把它放在同目录）；先按路径加载，DllImport 会复用同名模块。</summary>
+    public static void PreloadNative()
+    {
+        foreach (string candidate in new[]
+                 {
+                     Path.Combine(AppContext.BaseDirectory, "data", "openvr_api.dll"),
+                     Path.Combine(AppContext.BaseDirectory, "openvr_api.dll"),
+                 })
+        {
+            try
+            {
+                if (!File.Exists(candidate)) continue;
+                NativeLibrary.Load(candidate);
+                return;
+            }
+            catch (Exception) { }
+        }
+    }
+
     private const int PollIntervalMs = 10;   // PoC: 10ms 采样，便于后续统计首字延迟
     private const int MaxDevices = 64;       // k_unMaxTrackedDeviceCount
 

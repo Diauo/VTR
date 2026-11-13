@@ -9,6 +9,20 @@ internal static class Log
     public static void Crash(Exception? error) => Write("CRASH", error?.GetType().Name ?? "Unknown");
     static void Write(string level, string message)
     {
-        try { lock (Gate) File.AppendAllText(Path.Combine(Path.GetTempPath(), "vtr-client.log"), $"{DateTimeOffset.Now:O} {level} {message}{Environment.NewLine}"); } catch { }
+        try
+        {
+            lock (Gate)
+            {
+                string dir;
+                try { dir = Path.Combine(AppContext.BaseDirectory, "logs"); Directory.CreateDirectory(dir); }
+                catch (Exception)
+                {
+                    dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VTR", "logs");
+                    Directory.CreateDirectory(dir);
+                }
+                File.AppendAllText(Path.Combine(dir, "vtr-client.log"), $"{DateTimeOffset.Now:O} {level} {message}{Environment.NewLine}");
+            }
+        }
+        catch { }
     }
 }

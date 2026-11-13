@@ -8,9 +8,14 @@
     <LangVersion>latest</LangVersion>
     <RootNamespace>VTR</RootNamespace>
     <AssemblyName>VTR</AssemblyName>
-    <Version>1.5.2</Version>
-    <FileVersion>1.5.2</FileVersion>
-    <AssemblyVersion>1.5.2</AssemblyVersion>
+    <Version>1.5.3</Version>
+    <FileVersion>1.5.3</FileVersion>
+    <AssemblyVersion>1.5.3</AssemblyVersion>
+    <!-- 分发形态：根目录只留 VTR.exe，其余运行时内容由单文件宿主自解压；
+         openvr_api.dll 例外，放在 data/ 由 VrInputService 显式加载。 -->
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>false</EnableCompressionInSingleFile>
     <Platforms>x64</Platforms>
     <PlatformTarget>x64</PlatformTarget>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>

@@ -359,6 +359,8 @@ internal sealed partial class MainForm : Form
             switch (hit.Action)
             {
                 case "connect":
+                    if (CallsignError(state.Fields["callsign"].Trim()) is { } callsignProblem)
+                    { state.ErrorText = callsignProblem; state.Open("callsign"); break; }
                     if (await control.ConnectAsync(state.Fields["address"], state.Choices["auth"], state.Fields["callsign"], state.Fields["token"], state.Fields["username"], state.Fields["password"]))
                     {
                         state.Modals.Clear(); state.Page = "lobby";
@@ -433,6 +435,7 @@ internal sealed partial class MainForm : Form
                     string? problem = CallsignError(name);
                     if (problem != null) { state.ErrorText = problem; break; }
                     config.Callsign = name; config.Save();
+                    state.Fields["callsign"] = name;
                     state.ErrorText = ""; state.CloseModal();
                     break;
                 case "ptt": buttonHeld = true; UpdatePtt(); break;
