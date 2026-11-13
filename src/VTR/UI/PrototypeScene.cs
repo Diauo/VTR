@@ -155,25 +155,25 @@ public static class PrototypeScene
     }
 
     // ---------------- v1.5 实时三栏（左树 / 中卡片 / 右全体用户） ----------------
-    static List<(string Name, string Role, bool Sub, string Identity)> Audience(ShellState s, VTR.Services.ChannelRow ch)
+    // 只有真正进入频道的才算成员；通过绑定频道被动收听的人单列成「听 N」，不占席位、不出现在成员行。
+    static List<(string Name, string Role, string Identity)> Audience(ShellState s, VTR.Services.ChannelRow ch)
     {
-        var rows = new List<(string Name, string Role, bool Sub, string Identity)>();
-        var users = s.Live?.Presence ?? [];
+        var rows = new List<(string Name, string Role, string Identity)>();
         var seen = new HashSet<string>();
-        foreach (var u in users.Where(u => u.Online && u.Channels.Contains(ch.Id)))
+        foreach (var u in (s.Live?.Presence ?? []).Where(u => u.Online && u.Channels.Contains(ch.Id)))
         {
             if (!seen.Add(u.UserId)) continue;
-            rows.Add((u.Name, u.Roles.Length > 0 ? u.Roles[0].Name : "无身份", false, u.Identities.FirstOrDefault() ?? ""));
+            rows.Add((u.Name, u.Roles.Length > 0 ? u.Roles[0].Name : "无身份", u.Identities.FirstOrDefault() ?? ""));
         }
-        if (ch.Kind == "broadcast")
-            foreach (var u in users.Where(u => u.Online && !seen.Contains(u.UserId)))
-            {
-                bool heard = u.Channels.Any(cid =>
-                    s.Live!.Channels.FirstOrDefault(x => x.Id == cid)?.Bindings.Contains(ch.Id) == true);
-                if (heard) rows.Add((u.Name, u.Roles.Length > 0 ? u.Roles[0].Name : "无身份", true,
-                    u.Identities.FirstOrDefault() ?? ""));
-            }
         return rows;
+    }
+
+    static int Listeners(ShellState s, VTR.Services.ChannelRow ch)
+    {
+        if (ch.Kind != "broadcast" || s.Live == null) return 0;
+        var joined = s.Live.Presence.Where(u => u.Online && u.Channels.Contains(ch.Id)).Select(u => u.UserId).ToHashSet();
+        return s.Live.Presence.Count(u => u.Online && !joined.Contains(u.UserId) && u.Channels.Any(cid =>
+            s.Live.Channels.FirstOrDefault(x => x.Id == cid)?.Bindings.Contains(ch.Id) == true));
     }
 
     static void LiveTree(Scene c, ShellState s)
@@ -202,6 +202,7 @@ public static class PrototypeScene
             foreach (var ch in group)
             {
                 var aud = Audience(s, ch);
+                int listeners = Listeners(s, ch);
                 bool selected = s.Selected == ch.Id;
                 if (y + 32 >= 44 && y <= bottom)
                 {
@@ -209,12 +210,13 @@ public static class PrototypeScene
                     var color = !ch.CanEnter ? Scene.Muted : selected ? Scene.Background : Scene.Text;
                     c.Label(s.CollapsedChannel(ch.Id) ? "▸" : "▾", 14, y, 14, 32, 12, color);
                     c.Label(ch.Name, 30, y, 132, 32, 14, color);
-                    c.Label(aud.Count + " 人", 166, y, 40, 32, 12, color);
-                    string status = !ch.CanEnter ? "[锁]"
-                        : ch.Kind == "broadcast" ? (s.Live.Listening.Contains(ch.Id) ? "[广播中]" : "[独占]")
-                        : s.Live.TxChannelId == ch.Id ? "[发]"
-                        : s.Live.Listening.Contains(ch.Id) ? "[听]" : "";
-                    if (status.Length > 0) c.Label(status, 206, y, 62, 32, 12, color);
+                    c.Label(aud.Count + " 人", 148, y, 34, 32, 12, color);
+                    string status = !ch.CanEnter ? "锁"
+                        : ch.Kind == "broadcast" ? (s.Live.Listening.Contains(ch.Id) ? "广播中" : "独占")
+                        : s.Live.TxChannelId == ch.Id ? "发"
+                        : s.Live.Listening.Contains(ch.Id) ? "听" : "";
+                    if (status.Length > 0) c.Label(status, 184, y, 46, 32, 12, color);
+                    if (listeners > 0) c.Label("听 " + listeners, 232, y, 36, 32, 12, Scene.Muted);
                 }
                 y += 36;
                 if (s.CollapsedChannel(ch.Id)) continue;
@@ -227,7 +229,6 @@ public static class PrototypeScene
                         c.Dot(34, y + 13, level > .01f || self && s.Talking, true, self && s.Emergency ? Scene.Danger : Scene.Muted);
                         c.Label(member.Name, 44, y, 84, 24, 12, Scene.Secondary);
                         c.Label("[" + member.Role + "]", 128, y, 102, 24, 12, Scene.Muted);
-                        if (member.Sub) c.Label("听", 238, y, 26, 24, 12, Scene.Muted);
                     }
                     y += 26;
                 }
@@ -240,7 +241,7 @@ public static class PrototypeScene
             c.Box(270, top, 8, track, Scene.Panel, Scene.Border);
             c.Box(270, top + (track - thumb) * s.ChannelScroll / max, 8, thumb, Scene.Text, null);
         }
-        c.Label("听 = 通过绑定订阅收听（不进频道）", 16, c.Height - 96, 250, 18, 12, Scene.Muted);
+        c.Label("听 N = 通过绑定频道收听，不算加入该频道", 16, c.Height - 96, 260, 18, 12, Scene.Muted);
         c.Button("刷新", 16, c.Height - 70, 248, "click", "refresh");
     }
 

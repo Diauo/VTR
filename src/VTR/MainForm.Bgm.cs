@@ -191,7 +191,7 @@ internal sealed partial class MainForm
             case "track": state.SelectedTrack = hit.Value; return true;
             case "broadcast-busy":
                 if (!state.IsBroadcast) return true;
-                ptt.ForceOff("广播频道变更，请释放 PTT");
+                ptt.ReleaseForRouteChange("广播频道变更，请释放 PTT");
                 await control.ChangeChannelAsync(state.Listening ? "leave" : "join", state.Selected);
                 lastBgmHttp = DateTime.MinValue; await RefreshBgmsAsync(); return true;
             case "modal" when hit.Value == "upload": await UploadBgmAsync(); return true;

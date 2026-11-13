@@ -206,6 +206,15 @@ public sealed class PttController
         return false;
     }
 
+    /// <summary>切换频道/配方时调用：正在发射才真打断，待机时静默复位，不留下「请释放 PTT」的假安全态。</summary>
+    public void ReleaseForRouteChange(string reason)
+    {
+        if (IsOn) { ForceOff(reason); return; }
+        if (State == PttState.SAFE_OFF) return;
+        _arming = _distanceOn = false;
+        SetState(PttState.IDLE, "待机");
+    }
+
     /// <summary>强制关闭（断连、退出、异常时调用）。</summary>
     public void ForceOff(string reason)
     {

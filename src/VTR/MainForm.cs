@@ -122,8 +122,8 @@ internal sealed partial class MainForm : Form
             // 双击＝进入：语音频道加入并发射；广播频道进入广播（独占）。
             var channel = app.Channels.FirstOrDefault(c => c.Id == hit.Value);
             if (channel == null || !channel.CanEnter) { ShowToast("无权进入该频道"); return; }
-            if (channel.Kind == "broadcast") { ptt.ForceOff("进入广播，请释放 PTT"); await control.ChangeChannelAsync("join", channel.Id); SyncState(); }
-            else await SelectAsync(channel.Id);
+            // 广播之间切换走 select（服务端负责独占清场），join 在已有广播时会被 403。
+            await SelectAsync(channel.Id);
         };
         MouseWheel += (_, e) =>
         {
@@ -338,14 +338,14 @@ internal sealed partial class MainForm : Form
     {
         // 借用期间的配方切换是预期内的发射目标转移，不强制释键；
         // 权限/媒体资格仍由安全块兜底。
-        if (!tempBorrowing) ptt.ForceOff("频道配方更新，请释放 PTT");
+        if (!tempBorrowing) ptt.ReleaseForRouteChange("频道配方更新，请释放 PTT");
         currentRecipe = recipe;
         await voice.ApplyRecipeAsync(recipe.Rooms(), session.Identity, session.ServerWs);
         SyncBgms(recipe);
     }
     async Task SelectAsync(string id)
     {
-        ptt.ForceOff("切换频道，请释放 PTT");
+        ptt.ReleaseForRouteChange("切换频道，请释放 PTT");
         await control.ChangeChannelAsync("select", id);
         SyncState();
     }
@@ -380,8 +380,8 @@ internal sealed partial class MainForm : Form
                     else { state.Selected = hit.Value; }
                     break;
                 case "join-tx": await SelectAsync(state.Selected); break;
-                case "join-listen": ptt.ForceOff("频道变更，请释放 PTT"); state.CloseMenu(); await this.control.ChangeChannelAsync("join", state.Selected); break;
-                case "leave": ptt.ForceOff("离开频道，请释放 PTT"); state.CloseMenu(); await this.control.ChangeChannelAsync("leave", state.Selected); break;
+                case "join-listen": ptt.ReleaseForRouteChange("频道变更，请释放 PTT"); state.CloseMenu(); await this.control.ChangeChannelAsync("join", state.Selected); break;
+                case "leave": ptt.ReleaseForRouteChange("离开频道，请释放 PTT"); state.CloseMenu(); await this.control.ChangeChannelAsync("leave", state.Selected); break;
                 case "switch-channel":
                     var channels = app.Channels.Where(c => c.Kind != "broadcast" && c.CanEnter && c.CanTransmit && app.Listening.Contains(c.Id)).ToArray();
                     if (channels.Length > 0) { int i = Array.FindIndex(channels, c => c.Id == app.TxChannelId); await SelectAsync(channels[(i + (hit.Value == "next" ? 1 : channels.Length - 1) + channels.Length) % channels.Length].Id); }

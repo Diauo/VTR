@@ -171,17 +171,17 @@ public class ShellState
     public string Member = "";
     public void Notify(string label)
     {
-        Toast = "已点击：" + label;
-        ToastUntil = DateTime.UtcNow.AddSeconds(2);
+        // 原型期的“已点击：X”调试提示已移除；真实动作各自弹结果提示。
     }
     public void Open(string modal) { CloseMenu(); Focus = ""; Talking = false; Modals.Add(modal); }
     public void CloseModal() { if (Modals.Count > 0) Modals.RemoveAt(Modals.Count - 1); CloseMenu(); Focus = ""; }
     public void CloseMenu() { MenuScroll = 0; MenuKey = ""; MenuItems.Clear(); ParentMenuItems.Clear(); }
     public void Escape() { if (Modal.Length > 0) CloseModal(); }
+    public string LastAction = "";
     public void Activate(Hit h, bool shift = false, bool control = false)
     {
         if (!h.Enabled) return;
-        Notify(h.Label);
+        LastAction = h.Action + "|" + h.Value;
         if (h.Action is not ("dropdown" or "grant-menu")) CloseMenu();
         string value = h.Value;
         switch (h.Action)

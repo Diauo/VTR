@@ -49,7 +49,7 @@ foreach (var mode in new[] { "匿名", "令牌", "账号" })
     {
         PrototypeScene.Draw(scene, shell);
         Check(scene.Hits.Count(h => h.Action == "channel") == 4 && scene.Hits.Single(h => h.Action == "channel" && h.Value == "locked").Enabled, "Denied row must remain hit-testable for toast");
-        Check(canvas.Labels.Contains(("受限频道", Scene.Muted)) && canvas.Labels.Contains(("[锁]", Scene.Muted)), "Denied row isn't grey/locked");
+        Check(canvas.Labels.Contains(("受限频道", Scene.Muted)) && canvas.Labels.Contains(("锁", Scene.Muted)), "Denied row isn't grey/locked");
         Check(canvas.Labels.Any(l => l.Text == "真实呼号 · 值班管理员"), "Top identity does not use join result");
     }
     shell.PttSafeOff = true; shell.PttStatus = "SAFE_OFF · 设备丢失";

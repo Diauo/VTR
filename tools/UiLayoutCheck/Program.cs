@@ -14,7 +14,7 @@ Hit Find(DemoState s, string action, string value = "") => Draw(s).First(h => h.
 void Click(DemoState s, string action, string value = "")
 {
     var hit = Find(s, action, value); s.Activate(hit);
-    Require(s.Toast == "已点击：" + hit.Label && s.ToastUntil > DateTime.UtcNow, "Missing click toast: " + action);
+    Require(s.LastAction.Length > 0, "Unresponsive click: " + action);
 }
 foreach (var (width, height, scale) in new[] { (1120, 760, 1f), (1680, 1140, 1.5f), (960, 700, 1f), (1440, 1050, 1.5f) })
 foreach (string screen in DemoState.Screens.Concat(new[] { "edit" }))
@@ -29,7 +29,7 @@ foreach (bool admin in new[] { true, false })
     {
         var copy = screen == "edit" ? DemoState.Fixture("lobby") : DemoState.Fixture(screen);
         if (screen == "edit") copy.Open("edit");
-        copy.Activate(hit); Require(copy.Toast == "已点击：" + hit.Label, "Unresponsive button: " + hit.Label);
+        copy.Activate(hit); Require(copy.LastAction.Length > 0, "Unresponsive button: " + hit.Label);
     }
 }
 // Regression coverage for the second prototype correction pass.
