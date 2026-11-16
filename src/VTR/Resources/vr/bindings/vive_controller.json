@@ -1,0 +1,55 @@
+{
+  "bindings": {
+    "/actions/radio": {
+      "sources": [
+        {
+          "path": "/user/hand/left/input/trigger",
+          "mode": "trigger",
+          "inputs": {
+            "click": {
+              "output": "/actions/radio/in/TriggerLeft"
+            },
+            "pull": {
+              "output": "/actions/radio/in/TriggerLeftValue"
+            }
+          }
+        },
+        {
+          "path": "/user/hand/left/input/grip",
+          "mode": "button",
+          "inputs": {
+            "click": {
+              "output": "/actions/radio/in/GripLeft"
+            }
+          }
+        },
+        {
+          "path": "/user/hand/right/input/trigger",
+          "mode": "trigger",
+          "inputs": {
+            "click": {
+              "output": "/actions/radio/in/TriggerRight"
+            },
+            "pull": {
+              "output": "/actions/radio/in/TriggerRightValue"
+            }
+          }
+        },
+        {
+          "path": "/user/hand/right/input/grip",
+          "mode": "button",
+          "inputs": {
+            "click": {
+              "output": "/actions/radio/in/GripRight"
+            }
+          }
+        }
+      ]
+    }
+  },
+  "controller_type": "vive_controller",
+  "description": "",
+  "name": "VTR Vive Default",
+  "options": {},
+  "simulated_actions": []
+}

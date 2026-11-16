@@ -1,0 +1,23 @@
+{
+  "source": "builtin",
+  "applications": [
+    {
+      "app_key": "vtr.rz99.tacticalradio",
+      "launch_type": "binary",
+      "binary_path_windows": "../../VTR.exe",
+      "arguments": "",
+      "action_manifest_path": "action_manifest.json",
+      "is_dashboard_overlay": false,
+      "strings": {
+        "en_us": {
+          "name": "VTR Tactical Radio",
+          "description": "Tactical radio client for VRChat roleplay units (LiveKit voice, VR PTT)"
+        },
+        "zh_cn": {
+          "name": "VTR 战术无线电",
+          "description": "VRChat 军推社团用的战术无线电客户端（LiveKit 语音、VR 按键 PTT）"
+        }
+      }
+    }
+  ]
+}

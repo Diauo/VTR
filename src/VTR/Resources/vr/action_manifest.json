@@ -1,0 +1,98 @@
+{
+  "default_bindings": [
+    {
+      "controller_type": "pico_controller",
+      "binding_url": "bindings/pico_controller.json"
+    },
+    {
+      "controller_type": "oculus_touch",
+      "binding_url": "bindings/oculus_touch.json"
+    },
+    {
+      "controller_type": "knuckles",
+      "binding_url": "bindings/knuckles.json"
+    },
+    {
+      "controller_type": "vive_controller",
+      "binding_url": "bindings/vive_controller.json"
+    },
+    {
+      "controller_type": "holographic_controller",
+      "binding_url": "bindings/holographic_controller.json"
+    }
+  ],
+  "actions": [
+    {
+      "name": "/actions/radio/in/TriggerLeft",
+      "requirement": "optional",
+      "type": "boolean"
+    },
+    {
+      "name": "/actions/radio/in/TriggerRight",
+      "requirement": "optional",
+      "type": "boolean"
+    },
+    {
+      "name": "/actions/radio/in/GripLeft",
+      "requirement": "optional",
+      "type": "boolean"
+    },
+    {
+      "name": "/actions/radio/in/GripRight",
+      "requirement": "optional",
+      "type": "boolean"
+    },
+    {
+      "name": "/actions/radio/in/TriggerLeftValue",
+      "requirement": "optional",
+      "type": "vector1"
+    },
+    {
+      "name": "/actions/radio/in/TriggerRightValue",
+      "requirement": "optional",
+      "type": "vector1"
+    },
+    {
+      "name": "/actions/radio/in/GripLeftValue",
+      "requirement": "optional",
+      "type": "vector1"
+    },
+    {
+      "name": "/actions/radio/in/GripRightValue",
+      "requirement": "optional",
+      "type": "vector1"
+    }
+  ],
+  "action_sets": [
+    {
+      "name": "/actions/radio",
+      "usage": "leftright"
+    }
+  ],
+  "localization": [
+    {
+      "language_tag": "en_US",
+      "/actions/radio": "Tactical Radio",
+      "/actions/radio/in/TriggerLeft": "Left Trigger",
+      "/actions/radio/in/TriggerRight": "Right Trigger",
+      "/actions/radio/in/GripLeft": "Left Grip",
+      "/actions/radio/in/GripRight": "Right Grip",
+      "/actions/radio/in/TriggerLeftValue": "Left Trigger Pull",
+      "/actions/radio/in/TriggerRightValue": "Right Trigger Pull",
+      "/actions/radio/in/GripLeftValue": "Left Grip Squeeze",
+      "/actions/radio/in/GripRightValue": "Right Grip Squeeze"
+    },
+    {
+      "language_tag": "zh_CN",
+      "/actions/radio": "战术无线电",
+      "/actions/radio/in/TriggerLeft": "左手扳机",
+      "/actions/radio/in/TriggerRight": "右手扳机",
+      "/actions/radio/in/GripLeft": "左手握持",
+      "/actions/radio/in/GripRight": "右手握持",
+      "/actions/radio/in/TriggerLeftValue": "左手扳机行程",
+      "/actions/radio/in/TriggerRightValue": "右手扳机行程",
+      "/actions/radio/in/GripLeftValue": "左手握持力度",
+      "/actions/radio/in/GripRightValue": "右手握持力度"
+    }
+  ]
+}

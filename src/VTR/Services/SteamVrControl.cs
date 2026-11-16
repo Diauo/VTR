@@ -3,9 +3,13 @@ using System.Diagnostics;
 namespace VTR.Services;
 
 /// <summary>
-/// 重启 SteamVR。<b>只允许由用户明确点击触发</b> —— 它会中断当前 VR 会话。
-/// 2026-11-03 的故障（SteamVR_Namespace 卡在 CLOSING，新客户端一律 121）
-/// 客户端修不了，只能重启 SteamVR；但重启动作要做得干净，别再把运行时打成半死状态。
+/// 重启 SteamVR。<b>当前没有任何调用方，且不应恢复调用。</b>
+///
+/// 2026-11-16 指挥官明确要求：SteamVR 以管理员启动是他自己的选择（有原因），
+/// VTR 不得重启用户的 SteamVR。遇到提权不匹配时，正确做法是让 VTR 自己提权
+/// （见 <see cref="Elevation.RestartElevated"/>），而不是去动 SteamVR。
+///
+/// 保留此类仅作为诊断/人工排障的参考实现；若将来确有必要，必须先获得指挥官批准。
 /// </summary>
 public static class SteamVrControl
 {

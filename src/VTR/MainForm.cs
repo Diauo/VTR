@@ -261,12 +261,17 @@ internal sealed partial class MainForm : Form
         state.VrStatus = raw.Status; state.VrReady = raw.HmdValid;
         state.LeftDistance = float.IsFinite(raw.LeftDist) ? raw.LeftDist : null;
         state.RightDistance = float.IsFinite(raw.RightDist) ? raw.RightDist : null;
-        state.VrDebug = $"L {DistanceText(state.LeftDistance)} R {DistanceText(state.RightDistance)} · 命中：{preferences.Mapping.HitFunction} · PTT {(ptt.IsOn ? "发射中" : "待机")}";
+        state.VrDebug = $"L {DistanceText(state.LeftDistance)} R {DistanceText(state.RightDistance)} · 按键：{vr.KeySourceLabel} · 命中：{preferences.Mapping.HitFunction} · PTT {(ptt.IsOn ? "发射中" : "待机")}";
         state.VrDebugTarget = preferences.Mapping.HitFunction == "无" ? "→ 无命中"
             : $"→ {preferences.Mapping.HitFunction}（{(app.TxChannelId is string tx ? state.ChannelName(tx) : "无发射目标")}）";
         state.VrUnavailable = !vr.IsInitialized;
-        state.VrHint = vr.NeedsSteamVrRestart ? "请重启 SteamVR 后点重试"
-            : vr.LastError.Length == 0 ? "正在自动重试（每 5 秒）"
+        state.VrNeedsElevation = vr.NeedsElevation;
+        state.VrHint = vr.NeedsElevation ? "点下方按钮以管理员身份重启 VTR（不会动 SteamVR）"
+            : vr.NeedsSteamVrRestart ? "SteamVR 命名空间不可用，请手动重启 SteamVR 后点重试"
+            : vr.LastError.Length == 0 ? (vr.ActionInputError.Length > 0
+                ? "按键回落 legacy（可能读不到扳机）：" + vr.ActionInputError
+                : vr.RegistrationNote.Length > 0 ? vr.RegistrationNote
+                : "正在自动重试（每 5 秒）")
             : vr.LastError.Contains("121") ? vr.LastError + "（请先检查 VDXR 运行时与提权）"
             : vr.LastError;
         if (!vr.IsInitialized && DateTime.UtcNow - lastVrRetry >= TimeSpan.FromSeconds(5))
@@ -468,6 +473,16 @@ internal sealed partial class MainForm : Form
                     state.ErrorText = ""; state.CloseModal();
                     break;
                 case "ptt": buttonHeld = true; UpdatePtt(); break;
+                case "vr-elevate":
+                    // 只重启 VTR 自己（UAC 提升），不碰 SteamVR —— 指挥官的 SteamVR 提权是有原因的。
+                    if (Elevation.RestartElevated(m => Log.Info(m)))
+                    {
+                        // 新实例已拉起，旧实例立即退出，避免两个进程抢同一个 OpenVR 会话。
+                        shuttingDown = true;
+                        BeginInvoke(Close);
+                    }
+                    else ShowToast("未获得管理员权限，VR 按键仍不可用");
+                    break;
                 case "emergency":
                     state.Emergency = !state.Emergency;
                     if (state.Emergency) ptt.ForceOff("manual"); else ptt.ClearEmergency();
@@ -495,7 +510,10 @@ internal sealed partial class MainForm : Form
         config.WindowWidth = Math.Max(960, (int)Math.Round(ClientSize.Width / ScaleFactor));
         config.WindowHeight = Math.Max(700, (int)Math.Round(ClientSize.Height / ScaleFactor));
         try { config.Save(); } catch (Exception ex) { Log.Error("保存窗口尺寸失败：" + ex.GetType().Name); }
-        try { vr.Dispose(); audio.Dispose(); StopBgms(); await control.DisposeAsync(); await voice.DisposeAsync(); }
+        // VR 收尾要等 Shutdown 走完（最长 8 s），放到后台线程等，主窗口不能冻住。
+        // 这是防「退出后 SteamVR 命名空间卡 CLOSING、下次全报 121」的关键一步。
+        try { await Task.Run(() => vr.Dispose()); } catch (Exception ex) { Log.Error("VR 收尾失败：" + ex.GetType().Name); }
+        try { audio.Dispose(); StopBgms(); await control.DisposeAsync(); await voice.DisposeAsync(); }
         catch (Exception ex) { Log.Error("关闭失败：" + ex.GetType().Name); }
         cleanedUp = true; Close();
     }

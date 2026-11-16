@@ -37,6 +37,29 @@ public sealed class VrInputService : IDisposable
     private const int PollIntervalMs = 10;   // PoC: 10ms 采样，便于后续统计首字延迟
     private const int MaxDevices = 64;       // k_unMaxTrackedDeviceCount
 
+    /// <summary>随包发布、位于 &lt;base&gt;\data\vr\ 下的动作清单与 SteamVR 应用清单。</summary>
+    public static string ManifestDirectory => Path.Combine(AppContext.BaseDirectory, "data", "vr");
+    public static string ActionManifestPath => Path.Combine(ManifestDirectory, "action_manifest.json");
+    public static string ApplicationManifestPath => Path.Combine(ManifestDirectory, "vtr.vrmanifest");
+
+    private volatile VrActionInput? _actions;
+
+    /// <summary>按键来源：true = SteamVR 动作层（着色器景），false = legacy 位掩码（回退）。</summary>
+    public bool UsingActionInput => _actions?.Ready == true;
+
+    /// <summary>动作层若失败，这里给出原因；空串表示正常。</summary>
+    public string ActionInputError => _actions?.Error ?? ActionInputErrorReported;
+
+    private volatile string ActionInputErrorReported = "";
+
+    /// <summary>按键来源的短标签，直接显示在 VR 调试行上。</summary>
+    public string KeySourceLabel => !_initialized ? "—"
+        : _actions?.Ready == true ? (_actions.Error.Length > 0 ? "动作层(异常)" : "动作层")
+        : "legacy";
+
+    /// <summary>注册/清单的一次性说明，供 VR 页显示（空串表示无需提示）。</summary>
+    public string RegistrationNote { get; private set; } = "";
+
     private readonly object _gate = new();
     private Thread? _thread;
     private volatile bool _running;
@@ -55,6 +78,13 @@ public sealed class VrInputService : IDisposable
 
     /// <summary>权限不足（保留字段；实测管理员运行 VTR 也救不了卡死状态）。</summary>
     public bool NeedsElevation { get; private set; }
+
+    /// <summary>
+    /// 当前进程不在 SteamVR 所在的交互式会话里（典型：从 SSH / 计划任务 / 服务拉起）。
+    /// 这种情况下即使 SteamVR 状态完好、进程已提权，也拿不到头显数据，
+    /// 表现为 124 Internal 或 121 —— 必须让用户在桌面会话里双击运行。
+    /// </summary>
+    public bool NeedsInteractiveSession { get; private set; }
 
     private int _backoffMs = 1000;
     private int _failStreak;
@@ -91,6 +121,26 @@ public sealed class VrInputService : IDisposable
         _thread = null;
     }
 
+    /// <summary>
+    /// 退出前调用：给 VR 线程更长的收尾窗口，尽量让 VR_Shutdown 干净完成。
+    ///
+    /// 2026-11-03 事故的机制是 VTR 进程先死、vrserver 记 "broken from the other end"，
+    /// 命名空间入口残留成 CLOSING，此后任何新客户端一律 121，只能重启 SteamVR。
+    /// 进程退出前把 Shutdown 走到位，是客户端唯一能做的防御。
+    /// </summary>
+    public bool StopAndWait(TimeSpan timeout)
+    {
+        _running = false;
+        bool joined = false;
+        try { joined = _thread?.Join(timeout) ?? true; } catch { }
+        if (!joined)
+        {
+            Log.Warn($"VR 线程 {timeout.TotalSeconds:F0}s 内未完成 Shutdown（SteamVR 可能残留 CLOSING 入口）");
+        }
+        _thread = null;
+        return joined;
+    }
+
     private bool TryInit()
     {
         try
@@ -105,16 +155,25 @@ public sealed class VrInputService : IDisposable
                 // 121 = Init_NoServerForBackgroundApp，两种成因：
                 //   a) SteamVR 进程在，但命名管道 SteamVR_Namespace 已消失 → SteamVR 卡死/半启动；
                 //   b) 管道在，但 OpenProcess(vrserver) 被拒(5) → 权限/完整性级别不匹配。
+                // 124 = Init_Internal：命名空间握手已通过，但在会话内部失败，
+                //   实测最常见的是「本进程与 vrserver 不在同一个交互式会话」
+                //   （从 SSH / 计划任务 / 服务拉起时必然发生，与是否提权无关）。
                 bool vrRunning = SteamVrRunning();
                 bool pipeAlive = NamespacePipeAlive();
                 bool noServer = err == EVRInitError.Init_NoServerForBackgroundApp && vrRunning;
+                NeedsInteractiveSession = err == EVRInitError.Init_Internal;
                 NeedsSteamVrRestart = noServer && !pipeAlive;
-                NeedsElevation = noServer && pipeAlive;
-                LastError = NeedsSteamVrRestart
-                    ? "SteamVR 进程在跑，但命名管道已消失（SteamVR 卡死/半启动）"
+                // 121 + 管道可用，最可能是「SteamVR 提权了、VTR 没有」。
+                // 直接去问 vrserver 能不能打开，比从错误码猜准得多。
+                NeedsElevation = err == EVRInitError.Init_NoServerForBackgroundApp
+                                 && pipeAlive && Elevation.VrServerOutOfReach();
+                LastError = NeedsInteractiveSession
+                    ? "不在 SteamVR 所在的桌面会话里（从远程/后台启动无法读取头显）"
                     : NeedsElevation
-                        ? "SteamVR 在跑，但 VTR 打不开 vrserver（权限不足）"
-                        : $"OpenVR 初始化失败: {err} ({OpenVR.GetStringForHmdError(err)})";
+                        ? "SteamVR 以管理员身份运行，VTR 权限不足（打不开 vrserver）"
+                        : NeedsSteamVrRestart
+                            ? "SteamVR 进程在跑，但命名管道已消失（SteamVR 卡死/半启动）"
+                            : $"OpenVR 初始化失败: {err} ({OpenVR.GetStringForHmdError(err)})";
                 return false;
             }
             NeedsElevation = false;
@@ -135,6 +194,25 @@ public sealed class VrInputService : IDisposable
                 _initialized = true;
             }
             LastError = "";
+
+            // 初始化成功后、在同一 VR 线程上完成应用注册与动作层建立。
+            // 顺序有讲究：先注册（让 SteamVR 认这个 app_key），再 SetActionManifestPath，
+            // 这样动作清单归属于已注册的应用，绑定才有地方保存。
+            RegistrationNote = VrApplicationRegistrar.EnsureRegistered(ApplicationManifestPath, Log.Info) ?? "";
+            _actions = VrActionInput.TryCreate(ActionManifestPath, out string actionError);
+            if (_actions is null)
+            {
+                // 动作层建不起来不是致命错误：位姿照读，按键回落 legacy。
+                // 但必须把原因说出来，否则用户只会看到「按键没反应」。
+                ActionInputErrorReported = actionError;
+                Log.Warn("VR 动作层不可用，按键回落 legacy: " + actionError);
+            }
+            else
+            {
+                ActionInputErrorReported = "";
+                Log.Info("VR 动作层已就绪（8 个动作，/actions/radio）");
+            }
+
             Log.Info($"OpenVR 已就绪（后台模式），接口 {OpenVR.IVRSystem_Version}");
             return true;
         }
@@ -229,8 +307,21 @@ public sealed class VrInputService : IDisposable
                 uint li = sys.GetTrackedDeviceIndexForControllerRole(ETrackedControllerRole.LeftHand);
                 uint ri = sys.GetTrackedDeviceIndexForControllerRole(ETrackedControllerRole.RightHand);
 
-                float lDist = Dist(sys, poses, li, hmdOk, hmd, out bool lTrig, out bool lGrip, out float lAxis);
-                float rDist = Dist(sys, poses, ri, hmdOk, hmd, out bool rTrig, out bool rGrip, out float rAxis);
+                // 按键：动作层优先。SteamVR 现在的按键只保证映射到「动作」上，
+                // legacy 位掩码在 pico_controller / oculus_touch 上不可靠（实测扳机、握持恒为 0）。
+                bool lTrig = false, rTrig = false, lGrip = false, rGrip = false;
+                float lAxis = 0f, rAxis = 0f;
+                bool actionOk = _actions?.Ready == true && _actions.UpdateState();
+                if (actionOk)
+                {
+                    var h = _actions!.Read();
+                    lTrig = h.TriggerLeft; rTrig = h.TriggerRight;
+                    lGrip = h.GripLeft; rGrip = h.GripRight;
+                    lAxis = h.TriggerLeftValue; rAxis = h.TriggerRightValue;
+                }
+
+                float lDist = Dist(sys, poses, li, hmdOk, hmd, actionOk, ref lTrig, ref lGrip, ref lAxis);
+                float rDist = Dist(sys, poses, ri, hmdOk, hmd, actionOk, ref rTrig, ref rGrip, ref rAxis);
 
                 string status = !hmdOk
                     ? "HMD 姿态无效"
@@ -261,9 +352,8 @@ public sealed class VrInputService : IDisposable
     }
 
     private static float Dist(CVRSystem sys, TrackedDevicePose_t[] poses, uint idx,
-        bool hmdOk, Vec3 hmd, out bool trigger, out bool grip, out float axis)
+        bool hmdOk, Vec3 hmd, bool actionOk, ref bool trigger, ref bool grip, ref float axis)
     {
-        trigger = false; grip = false; axis = 0f;
         if (idx == 0 || idx >= MaxDevices) return float.NaN;
         var p = poses[idx];
         if (!p.bDeviceIsConnected) return float.NaN;
@@ -271,6 +361,10 @@ public sealed class VrInputService : IDisposable
         // 按键在"姿态暂时无效"时也要读 —— 遮挡/瞬断时扳机仍应可用
         var pos = Pos(p.mDeviceToAbsoluteTracking);
         float d = (p.bPoseIsValid && hmdOk) ? Vec3.Distance(pos, hmd) : float.NaN;
+
+        // 动作层已经给出按键时不再读 legacy：两条路混读会让「哪个是真值」说不清，
+        // 也掩盖了动作层到底有没有生效。
+        if (actionOk) return d;
 
         try
         {
@@ -392,9 +486,11 @@ public sealed class VrInputService : IDisposable
 
     public void Dispose()
     {
-        // 只停线程。VR_Shutdown 由工作线程在退出循环时唯一调用一次。
-        Stop();
+        // 退出路径用更长的窗口等 Shutdown 完成：进程直接消失会把 SteamVR 命名空间入口
+        // 留在 CLOSING，之后所有新客户端都拿 121（2026-11-03 事故）。
+        StopAndWait(TimeSpan.FromSeconds(8));
         lock (_gate) { _system = null; _initialized = false; }
+        _actions = null;
     }
 
     private readonly struct Vec3

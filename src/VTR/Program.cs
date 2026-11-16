@@ -27,6 +27,14 @@ internal static class Program
             catch (Exception ex) { Console.WriteLine("VRCHECK FAIL " + ex.GetType().Name + ": " + ex.Message); }
             return;
         }
+        if (args.Length > 0 && args[0] == "--vrinputcheck")
+        {
+            // 现场诊断：动作清单在不在、SteamVR 认不认、按键能不能读出来。
+            // 这是「手柄按键没反应」时唯一能远程取证的手段。
+            int rc = VrInputCheck.Run(verbose: true);
+            Environment.ExitCode = rc;
+            return;
+        }
         if (args.Length > 0 && args[0] == "--selftest")
         {
             if (args.Length != 3)

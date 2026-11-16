@@ -79,6 +79,8 @@ public class ShellState
     public float? MicLevel;
     public string PttStatus = "IDLE", RoomStatus = "talk 0 / listen 0 / bindings 0", VrStatus = "等待 SteamVR";
     public bool PttSafeOff, MediaReconnecting, VrReady, VrUnavailable;
+    /// <summary>SteamVR 提权而 VTR 没有：此时 VR 页给「以管理员重启 VTR」按钮。</summary>
+    public bool VrNeedsElevation;
     public string VrHint = "", VrDebug = "L — R — · 命中：无 · PTT 待机", VrDebugTarget = "→ 无命中";
     public float? LeftDistance, RightDistance;
     public readonly Dictionary<string, float> MemberLevels = new();

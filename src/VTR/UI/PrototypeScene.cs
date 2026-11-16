@@ -530,8 +530,12 @@ public static class PrototypeScene
             // 只盖灰字提示，不清空命中区域：其余配置仍可编辑。
             float bottom = c.Height - 28;
             c.Box(x, y, w, bottom - y, System.Drawing.Color.FromArgb(160, 235, 235, 235));
-            c.Label("SteamVR 未运行，VR 输入不可用", x, y + (bottom - y) / 2 - 26, w, 30, 16, Scene.Muted);
-            c.Label(s.VrHint, x, y + (bottom - y) / 2 + 8, w, 24, 12, Scene.Muted);
+            c.Label("SteamVR 未运行，VR 输入不可用", x, y + (bottom - y) / 2 - 58, w, 30, 16, Scene.Muted);
+            c.Label(s.VrHint, x, y + (bottom - y) / 2 - 24, w, 24, 12, Scene.Muted);
+            // 提权不匹配时给一个自己解决的入口：VTR 提权重启，绝不去动 SteamVR。
+            // 点一下 = UAC 确认后以管理员重开 VTR；用户取消就什么也不发生。
+            if (s.VrNeedsElevation)
+                c.Button("以管理员重启 VTR", x + w * .5f - 90, y + (bottom - y) / 2 + 8, 180, "vr-elevate", h: 30);
         }
     }
     static void MappingHeader(Scene c, float x, float y, float w, string title)
