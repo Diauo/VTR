@@ -117,7 +117,11 @@ tar czf /var/lib/vtr/audio-backup-$(date +%F).tar.gz /var/lib/vtr/audio
 ```
 
 - 单文件自包含（`PublishSingleFile` + 原生库自解压），首次启动会解压到 `%TEMP%\.net\VTR\<hash>`，之后复用。
-- 诊断：`VTR.exe --vrcheck`（OpenVR 是否可加载/头显是否在）、`VTR.exe --configcheck`（配置路径与呼号）。
+- 诊断：`VTR.exe --vrcheck`（OpenVR 是否可加载/头显是否在）、`VTR.exe --vrinputcheck`
+  （动作清单、SteamVR 注册、控制器 profile、实时按键位；手柄按键没反应时先跑这个）、
+  `VTR.exe --configcheck`（配置路径与呼号）。实机验证步骤见 `docs/VR-INPUT-VERIFY.md`。
+  **这些诊断要在桌面会话里跑**：经 SSH 或计划任务启动的进程不在 SteamVR 的会话内，
+  会得到 124，与真实故障无关。
 - 默认呼号为空：首次启动弹「设置呼号」，未填写时点连接会再次弹窗，不会用任何占位呼号。
 
 ## LiveKit 部署现状
