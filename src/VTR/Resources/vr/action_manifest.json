@@ -25,42 +25,32 @@
     {
       "name": "/actions/radio/in/TriggerLeft",
       "requirement": "optional",
-      "type": "boolean"
+      "type": "vector1"
     },
     {
       "name": "/actions/radio/in/TriggerRight",
       "requirement": "optional",
-      "type": "boolean"
+      "type": "vector1"
     },
     {
       "name": "/actions/radio/in/GripLeft",
       "requirement": "optional",
-      "type": "boolean"
+      "type": "vector1"
     },
     {
       "name": "/actions/radio/in/GripRight",
       "requirement": "optional",
+      "type": "vector1"
+    },
+    {
+      "name": "/actions/radio/in/GripLeftPressed",
+      "requirement": "optional",
       "type": "boolean"
     },
     {
-      "name": "/actions/radio/in/TriggerLeftValue",
+      "name": "/actions/radio/in/GripRightPressed",
       "requirement": "optional",
-      "type": "vector1"
-    },
-    {
-      "name": "/actions/radio/in/TriggerRightValue",
-      "requirement": "optional",
-      "type": "vector1"
-    },
-    {
-      "name": "/actions/radio/in/GripLeftValue",
-      "requirement": "optional",
-      "type": "vector1"
-    },
-    {
-      "name": "/actions/radio/in/GripRightValue",
-      "requirement": "optional",
-      "type": "vector1"
+      "type": "boolean"
     }
   ],
   "action_sets": [
@@ -77,10 +67,8 @@
       "/actions/radio/in/TriggerRight": "Right Trigger",
       "/actions/radio/in/GripLeft": "Left Grip",
       "/actions/radio/in/GripRight": "Right Grip",
-      "/actions/radio/in/TriggerLeftValue": "Left Trigger Pull",
-      "/actions/radio/in/TriggerRightValue": "Right Trigger Pull",
-      "/actions/radio/in/GripLeftValue": "Left Grip Squeeze",
-      "/actions/radio/in/GripRightValue": "Right Grip Squeeze"
+      "/actions/radio/in/GripLeftPressed": "Left Grip (button)",
+      "/actions/radio/in/GripRightPressed": "Right Grip (button)"
     },
     {
       "language_tag": "zh_CN",
@@ -89,10 +77,8 @@
       "/actions/radio/in/TriggerRight": "右手扳机",
       "/actions/radio/in/GripLeft": "左手握持",
       "/actions/radio/in/GripRight": "右手握持",
-      "/actions/radio/in/TriggerLeftValue": "左手扳机行程",
-      "/actions/radio/in/TriggerRightValue": "右手扳机行程",
-      "/actions/radio/in/GripLeftValue": "左手握持力度",
-      "/actions/radio/in/GripRightValue": "右手握持力度"
+      "/actions/radio/in/GripLeftPressed": "左手握持（按钮）",
+      "/actions/radio/in/GripRightPressed": "右手握持（按钮）"
     }
   ]
 }

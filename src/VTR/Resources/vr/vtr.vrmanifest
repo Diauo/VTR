@@ -7,6 +7,7 @@
       "binary_path_windows": "../../VTR.exe",
       "arguments": "",
       "action_manifest_path": "action_manifest.json",
+      "image_path": "vtr_app.png",
       "is_dashboard_overlay": false,
       "strings": {
         "en_us": {

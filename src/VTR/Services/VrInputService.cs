@@ -122,11 +122,16 @@ public sealed class VrInputService : IDisposable
     }
 
     /// <summary>
-    /// 退出前调用：给 VR 线程更长的收尾窗口，尽量让 VR_Shutdown 干净完成。
+    /// 退出前调用：给 VR 线程收尾窗口。
     ///
     /// 2026-11-03 事故的机制是 VTR 进程先死、vrserver 记 "broken from the other end"，
-    /// 命名空间入口残留成 CLOSING，此后任何新客户端一律 121，只能重启 SteamVR。
-    /// 进程退出前把 Shutdown 走到位，是客户端唯一能做的防御。
+    /// 命名空间入口残留成 CLOSING，此后任何新客户端一律 121。
+    ///
+    /// 但 2026-11-17 实测发现：SteamVR 提权而 VTR 未提权时，VR_Shutdown 是**阻塞不返回**的
+    /// （日志里 18:31:15 调 Shutdown，18:31:46 才超时，30 秒以上）。它是 native 调用，
+    /// 没有取消手段。所以这里只能给一个有限窗口，超时就放弃等待：
+    /// 卡住用户退出比残留 CLOSING 更糟，而提权不匹配本身就注定下次连不上——
+    /// 该修的是权限，不是靠拖长等待掩盖。
     /// </summary>
     public bool StopAndWait(TimeSpan timeout)
     {
@@ -135,7 +140,9 @@ public sealed class VrInputService : IDisposable
         try { joined = _thread?.Join(timeout) ?? true; } catch { }
         if (!joined)
         {
-            Log.Warn($"VR 线程 {timeout.TotalSeconds:F0}s 内未完成 Shutdown（SteamVR 可能残留 CLOSING 入口）");
+            // 不二次 Shutdown（并发关闭会把管道半关）；只记录，进程退出时 OS 回收。
+            Log.Warn($"VR 线程 {timeout.TotalSeconds:F0}s 内未完成 Shutdown"
+                     + (NeedsElevation ? "（权限不匹配时属已知现象，重启 VTR 为准）" : ""));
         }
         _thread = null;
         return joined;
@@ -343,7 +350,10 @@ public sealed class VrInputService : IDisposable
             Thread.Sleep(PollIntervalMs);
         }
 
-        // 线程退出前的唯一一次收尾
+        // 线程退出前的唯一一次收尾。
+        // 注意：提权不匹配（SteamVR 管理员、VTR 普通）时 VR_Shutdown 可能长时间不返回，
+        // 实测超过 30s。它是 native 阻塞调用，没有取消手段，所以只在「本线程确实建立过
+        // 会话」时调用，且失败也只是记录——进程退出时 OS 会回收句柄，比卡住用户强。
         if (ready)
         {
             try { OpenVR.ShutdownInternal(); } catch { }

@@ -4,8 +4,19 @@
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
     <security>
       <requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">
-        <!-- VTR 不需要管理员权限：OpenVR 后台应用与音频采集均在用户会话内完成 -->
-        <requestedExecutionLevel level="asInvoker" uiAccess="false" />
+        <!-- VTR 必须与 SteamVR 同级提权。
+             理由（2026-11-17 实机取证）：SteamVR 以管理员运行时 vrserver 是 High 完整性，
+             而普通权限的 VTR 调 OpenProcess(vrserver) 得到"拒绝访问(5)"，
+             vrclient 把它报成 121 / 124，表现就是"第二次启动初始化失败"。
+             这不是偶发，是必然：Medium 进程永远打不开 High 进程。
+             实测日志：
+               Unable to open process id=5700 from pipe SteamVR_Namespace
+               after connecting because 拒绝访问。 (5)
+
+             代价：每次启动弹一次 UAC。这是与 SteamVR 同级的唯一可靠做法，
+             也是 OVR Advanced Settings 等常驻 VR 工具的常态。
+             若指挥官日后把 SteamVR 改回普通启动，可降回 asInvoker。 -->
+        <requestedExecutionLevel level="requireAdministrator" uiAccess="false" />
       </requestedPrivileges>
     </security>
   </trustInfo>

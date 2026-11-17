@@ -24,6 +24,7 @@ internal static class VrInputCheck
                           + " exists=" + File.Exists(VrInputService.ActionManifestPath));
         Console.WriteLine("INPUTCHECK appManifest=" + VrInputService.ApplicationManifestPath
                           + " exists=" + File.Exists(VrInputService.ApplicationManifestPath));
+        Console.WriteLine($"INPUTCHECK elevated={Elevation.IsElevated} vrserverOutOfReach={Elevation.VrServerOutOfReach()}");
         Console.WriteLine($"INPUTCHECK steamvrRunning={VrServerRunning()} namespace={VrInputService.ProbeNamespace()}");
 
         var error = EVRInitError.None;
@@ -53,6 +54,10 @@ internal static class VrInputCheck
                         EVRApplicationProperty.WorkingDirectory_String, buffer, 1024, ref propError);
                     Console.WriteLine("INPUTCHECK workingDir=" + (propError == EVRApplicationError.None ? buffer.ToString() : "<" + propError + ">"));
                 }
+                var keyBuf = new System.Text.StringBuilder(256);
+                var keyErr = applications.GetApplicationKeyByProcessId((uint)Environment.ProcessId, keyBuf, 256);
+                Console.WriteLine("INPUTCHECK myAppKey="
+                    + (keyErr == EVRApplicationError.None ? keyBuf.ToString() : "<" + keyErr + ">"));
             }
 
             var system = OpenVR.System;
@@ -72,23 +77,26 @@ internal static class VrInputCheck
             Console.WriteLine("INPUTCHECK actions=ready");
 
             Console.WriteLine();
-            Console.WriteLine("按住扳机/握持，观察下面的位是否变化（Ctrl+C 退出）：");
-            Console.WriteLine("  T=扳机 G=握持  a=动作来源  L/R=左右手  数值为扳机行程");
+            Console.WriteLine("按住扳机 / 握持，观察下面数值（约 10 秒）：");
+            Console.WriteLine("  T/G=是否判定为按下   v=扳机行程");
             for (int i = 0; i < 200; i++)
             {
                 actions.UpdateState();
                 var h = actions.Read();
-                Console.Write($"\r  L T{(h.TriggerLeft ? '1' : '0')} G{(h.GripLeft ? '1' : '0')} v={h.TriggerLeftValue:0.00}   "
-                              + $"R T{(h.TriggerRight ? '1' : '0')} G{(h.GripRight ? '1' : '0')} v={h.TriggerRightValue:0.00}   ");
+                Console.Write($"\r  L T{(h.TriggerLeft ? '1' : '0')} G{(h.GripLeft ? '1' : '0')} v={h.TriggerLeftValue:0.000}  |  "
+                              + $"R T{(h.TriggerRight ? '1' : '0')} G{(h.GripRight ? '1' : '0')} v={h.TriggerRightValue:0.000}   ");
                 Thread.Sleep(50);
-                if (i == 40 && !h.TriggerLeft && !h.TriggerRight && !h.GripLeft && !h.GripRight)
-                {
-                    Console.WriteLine();
-                    Console.WriteLine("INPUTCHECK NOTE 2 秒内两侧都无按键。若确实按着扳机，说明该手柄 profile 的动作没绑上：");
-                    Console.WriteLine("INPUTCHECK NOTE 到 SteamVR → 设置 → 控制器 → 管理控制器绑定 里选 VTR，重新指定一次扳机。");
-                }
             }
             Console.WriteLine();
+
+            if (!actions.AnyInputSeen)
+            {
+                Console.WriteLine("INPUTCHECK RESULT 全程没有任何输入值。");
+                Console.WriteLine("INPUTCHECK HINT 若确实按着扳机，说明该手柄的默认绑定没被采用：");
+                Console.WriteLine("INPUTCHECK HINT SteamVR → 设置 → 控制器 → 管理控制器绑定 → 选 VTR → 手动指定扳机/握持。");
+                return 6;
+            }
+            Console.WriteLine("INPUTCHECK RESULT 收到输入，动作层工作正常。");
             Console.WriteLine("INPUTCHECK DONE");
             return 0;
         }

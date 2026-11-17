@@ -7,61 +7,69 @@ namespace VTR.Services;
 /// <summary>
 /// SteamVR 动作层（IVRInput）：读手柄按键的现行方式。
 ///
-/// 为什么不继续用 GetControllerStateWithPose：OpenVR 头文件把它标为
-/// "deprecated in favor of the new IVRInput system"。legacy 路径读的是原始按钮位掩码
-/// （1&lt;&lt;2 握持、1&lt;&lt;33 扳机），而 SteamVR 现在只保证按键映射到「动作」上——
-/// Quest/PICO 这类设备走 oculus_touch / pico_controller profile 时，原始位不再可靠。
-/// 症状正是本项目实测到的：距离（位姿）正常，扳机/握持永远为 0。
+/// 为什么不用 GetControllerStateWithPose：OpenVR 头文件明确标它
+/// "deprecated in favor of the new IVRInput system"，且原始位掩码
+/// （1&lt;&lt;2 握持、1&lt;&lt;33 扳机）在新 controller profile 下不再可靠。
 ///
-/// OVR Advanced Settings 用的就是这条路：action_manifest.json + 每设备默认绑定
-/// + SetActionManifestPath + UpdateActionState + GetDigitalActionData。
+/// 为什么扳机/握持都按 vector1 处理：实测 pico_controller（Quest 3 走 Steam Link）
+/// 的 input_source 是
+///     /input/trigger  type=trigger  click=None  value=True
+///     /input/grip     type=trigger  click=None  value=True
+/// ——它根本没有 click 输入。绑 boolean 动作到 click 上会被 SteamVR 静默忽略，
+/// 这就是「按了键程序不知道」的直接原因。只有 Vive/WMR 的握持是真正的 button，
+/// 所以单独留了 GripPressed boolean 动作给它们。
 ///
 /// 生命周期约束：本类只能在 VrInputService 的 VR 线程上创建/使用/释放——
-/// IVRInput 的句柄跟着 VR_Init 的会话走，跨线程调用会读到已失效的 FnTable。
+/// IVRInput 句柄跟着 VR_Init 的会话走，跨线程调用会读到失效的 FnTable。
 /// </summary>
 internal sealed class VrActionInput
 {
     const string SetPath = "/actions/radio";
+
+    // 模拟量（扳机/有行程的握持）
     const string ActionTriggerLeft = "/actions/radio/in/TriggerLeft";
     const string ActionTriggerRight = "/actions/radio/in/TriggerRight";
     const string ActionGripLeft = "/actions/radio/in/GripLeft";
     const string ActionGripRight = "/actions/radio/in/GripRight";
-    const string ActionTriggerLeftValue = "/actions/radio/in/TriggerLeftValue";
-    const string ActionTriggerRightValue = "/actions/radio/in/TriggerRightValue";
-    const string ActionGripLeftValue = "/actions/radio/in/GripLeftValue";
-    const string ActionGripRightValue = "/actions/radio/in/GripRightValue";
+    // 纯按钮（Vive / WMR 的握持）
+    const string ActionGripLeftPressed = "/actions/radio/in/GripLeftPressed";
+    const string ActionGripRightPressed = "/actions/radio/in/GripRightPressed";
 
-    // 这些阈值在 SteamVR 绑定界面里被用户改动后依然成立：动作本身是语义化的。
-    const float AnalogPressThreshold = 0.55f;   // 扳机行程当作按下的门槛
-    const float GripPressThreshold = 0.35f;     // 握持行程当作按下的门槛（比扳机早触发更顺手）
+    const float TriggerPressThreshold = 0.55f;
+    const float GripPressThreshold = 0.35f;
 
     readonly CVRInput _input;
-    readonly ulong _set;
     readonly ulong _triggerLeft, _triggerRight, _gripLeft, _gripRight;
-    readonly ulong _triggerLeftValue, _triggerRightValue, _gripLeftValue, _gripRightValue;
+    readonly ulong _gripLeftPressed, _gripRightPressed;
     readonly VRActiveActionSet_t[] _active;
     readonly int _setSize = Marshal.SizeOf<VRActiveActionSet_t>();
 
     public bool Ready { get; private set; }
-    /// <summary>失败原因（已去重，可直接展示）。空串表示没有故障。</summary>
+    /// <summary>运行期失败原因（已去重）。空串表示正常。</summary>
     public string Error { get; private set; } = "";
-    /// <summary>动作清单是否被 SteamVR 接受；false 时调用方应回落到 legacy 读取。</summary>
-    public bool ManifestAccepted { get; private set; }
+    /// <summary>是否有动作收到过非零值，用于区分「绑错」与「没按」。</summary>
+    public bool AnyInputSeen { get; private set; }
 
-    VrActionInput(CVRInput input, ulong set, ulong tl, ulong tr, ulong gl, ulong gr,
-        ulong tlv, ulong trv, ulong glv, ulong grv)
+    VrActionInput(CVRInput input, ulong set,
+        ulong tl, ulong tr, ulong gl, ulong gr, ulong glp, ulong grp)
     {
         _input = input;
-        _set = set;
         _triggerLeft = tl; _triggerRight = tr; _gripLeft = gl; _gripRight = gr;
-        _triggerLeftValue = tlv; _triggerRightValue = trv;
-        _gripLeftValue = glv; _gripRightValue = grv;
-        _active = new[] { new VRActiveActionSet_t { ulActionSet = set, ulRestrictedToDevice = OpenVR.k_ulInvalidInputValueHandle, nPriority = 0 } };
+        _gripLeftPressed = glp; _gripRightPressed = grp;
+        _active = new[]
+        {
+            new VRActiveActionSet_t
+            {
+                ulActionSet = set,
+                ulRestrictedToDevice = OpenVR.k_ulInvalidInputValueHandle,
+                nPriority = 0,
+            }
+        };
     }
 
     /// <summary>
     /// 建立动作层。manifestPath 必须指向随包发布的 action_manifest.json 绝对路径。
-    /// 任一步失败都返回 null 并把原因写进 error，调用方回落 legacy（而不是整块失效）。
+    /// 只有「动作集 + 扳机」是必需的；握持动作缺失只降级不失败（例如只有扳机的设备）。
     /// </summary>
     public static VrActionInput? TryCreate(string manifestPath, out string error)
     {
@@ -70,18 +78,11 @@ internal sealed class VrActionInput
         {
             var input = OpenVR.Input;
             if (input is null) { error = "SteamVR 未提供 IVRInput 接口"; return null; }
-
-            if (!File.Exists(manifestPath))
-            {
-                error = $"找不到动作清单 {manifestPath}";
-                return null;
-            }
+            if (!File.Exists(manifestPath)) { error = $"找不到动作清单 {manifestPath}"; return null; }
 
             var manifestError = input.SetActionManifestPath(manifestPath);
             if (manifestError != EVRInputError.None)
             {
-                // MismatchedActionManifest = Steam 合作伙伴后台另有一份清单，会覆盖本地；
-                // 对非上架应用不会发生，但如实报告，别假装成功。
                 error = "动作清单被拒绝: " + manifestError;
                 return null;
             }
@@ -90,18 +91,18 @@ internal sealed class VrActionInput
             var e = input.GetActionSetHandle(SetPath, ref set);
             if (e != EVRInputError.None || set == 0) { error = $"取动作集失败: {e}"; return null; }
 
-            ulong tl = 0, tr = 0, gl = 0, gr = 0, tlv = 0, trv = 0, glv = 0, grv = 0;
+            ulong tl = 0, tr = 0;
             if (!Handle(input, ActionTriggerLeft, ref tl, out error)) return null;
             if (!Handle(input, ActionTriggerRight, ref tr, out error)) return null;
-            if (!Handle(input, ActionGripLeft, ref gl, out error)) return null;
-            if (!Handle(input, ActionGripRight, ref gr, out error)) return null;
-            if (!Handle(input, ActionTriggerLeftValue, ref tlv, out error)) return null;
-            if (!Handle(input, ActionTriggerRightValue, ref trv, out error)) return null;
-            if (!Handle(input, ActionGripLeftValue, ref glv, out error)) return null;
-            if (!Handle(input, ActionGripRightValue, ref grv, out error)) return null;
 
-            return new VrActionInput(input, set, tl, tr, gl, gr, tlv, trv, glv, grv)
-            { Ready = true, ManifestAccepted = true };
+            // 握持/按钮动作允许缺失：拿不到就当「该设备没有这个输入」。
+            ulong gl = 0, gr = 0, glp = 0, grp = 0;
+            Optional(input, ActionGripLeft, ref gl);
+            Optional(input, ActionGripRight, ref gr);
+            Optional(input, ActionGripLeftPressed, ref glp);
+            Optional(input, ActionGripRightPressed, ref grp);
+
+            return new VrActionInput(input, set, tl, tr, gl, gr, glp, grp) { Ready = true };
         }
         catch (Exception ex)
         {
@@ -122,47 +123,49 @@ internal sealed class VrActionInput
         return true;
     }
 
-    /// <summary>每次采样前必须调用，否则动作状态不刷新（SteamVR 要求每帧一次）。</summary>
+    static void Optional(CVRInput input, string name, ref ulong handle)
+    {
+        try { if (input.GetActionHandle(name, ref handle) != EVRInputError.None) handle = 0; }
+        catch { handle = 0; }
+    }
+
+    /// <summary>每次采样前必须调用，否则动作状态不刷新（SteamVR 要求每次读取前更新）。</summary>
     public bool UpdateState()
     {
         if (!Ready) return false;
         try
         {
             var e = _input.UpdateActionState(_active, (uint)_setSize);
-            if (e != EVRInputError.None)
-            {
-                // NoActiveActionSet 在 SteamVR 正在退出/切换场景应用时是常态，不算硬故障。
-                if (e != EVRInputError.NoActiveActionSet) SetError("更新动作状态失败: " + e);
-                return e == EVRInputError.NoActiveActionSet;
-            }
-            ClearError();
-            return true;
+            if (e == EVRInputError.None) { ClearError(); return true; }
+            // NoActiveActionSet 在 SteamVR 退出/切场景时是常态，不算硬故障。
+            if (e != EVRInputError.NoActiveActionSet) SetError("更新动作状态失败: " + e);
+            return false;
         }
         catch (Exception ex) { SetError("更新动作状态异常: " + ex.Message); return false; }
     }
 
     /// <summary>
     /// 读取双手按键。bActive=false 表示该动作当前没有绑定来源（或设备不在），
-    /// 这时必须当作「没按下」，不能沿用上一帧。
+    /// 必须当作「没按下」，不能沿用上一帧——否则 PTT 会粘住。
     /// </summary>
     public Hands Read()
     {
-        bool tl = Digital(_triggerLeft);
-        bool tr = Digital(_triggerRight);
-        bool gl = Digital(_gripLeft);
-        bool gr = Digital(_gripRight);
+        float tlv = Analog(_triggerLeft);
+        float trv = Analog(_triggerRight);
+        float glv = Analog(_gripLeft);
+        float grv = Analog(_gripRight);
 
-        float tlv = Analog(_triggerLeftValue);
-        float trv = Analog(_triggerRightValue);
-        float glv = Analog(_gripLeftValue);
-        float grv = Analog(_gripRightValue);
+        // 纯按钮握持：只有值的设备这里是 false，靠上面的行程判定。
+        bool glp = Digital(_gripLeftPressed);
+        bool grp = Digital(_gripRightPressed);
 
-        // 行程越过门槛同样算按下：部分设备 click 位不随行程更新，
-        // 两个来源取或，才不会出现「按住扳机没反应」。
-        tl |= tlv >= AnalogPressThreshold;
-        tr |= trv >= AnalogPressThreshold;
-        gl |= glv >= GripPressThreshold;
-        gr |= grv >= GripPressThreshold;
+        bool tl = tlv >= TriggerPressThreshold;
+        bool tr = trv >= TriggerPressThreshold;
+        bool gl = glv >= GripPressThreshold || glp;
+        bool gr = grv >= GripPressThreshold || grp;
+
+        if (tl || tr || gl || gr || tlv > 0.05f || trv > 0.05f || glv > 0.05f || grv > 0.05f)
+            AnyInputSeen = true;
 
         return new Hands(tl, tr, gl, gr, tlv, trv);
     }

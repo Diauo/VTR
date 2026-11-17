@@ -49,10 +49,23 @@ internal static class VrApplicationRegistrar
                     EVRApplicationProperty.WorkingDirectory_String, buffer, 1024, ref propError);
                 var currentDir = propError == EVRApplicationError.None ? buffer.ToString() : "";
                 var wantDir = Path.GetDirectoryName(Path.GetFullPath(manifestPath)) ?? "";
-                if (PathsEqual(currentDir, wantDir)) return null;
-
-                log($"VTR 已注册但目录不符（{currentDir} → {wantDir}），重装清单");
-                try { applications.RemoveApplicationManifest(manifestPath); } catch { }
+                if (!PathsEqual(currentDir, wantDir))
+                {
+                    log($"VTR 已注册但目录不符（{currentDir} → {wantDir}），重装清单");
+                    try { applications.RemoveApplicationManifest(manifestPath); } catch { }
+                }
+                else
+                {
+                    // 已安装且目录正确：清单不用重装，但进程仍必须认领一次。
+                    // 认领是「本次会话」的事，每次启动都要做，和清单是否已安装无关。
+                    var claim = applications.IdentifyApplication(0, AppKey);
+                    log(claim == EVRApplicationError.None
+                        ? "已把当前进程认领为 " + AppKey
+                        : "认领进程到 app key 失败: " + claim);
+                    return claim == EVRApplicationError.None
+                        ? null
+                        : "进程认领失败: " + claim;
+                }
             }
 
             var error = applications.AddApplicationManifest(manifestPath, false);
@@ -64,6 +77,20 @@ internal static class VrApplicationRegistrar
             }
 
             log("已注册为 SteamVR 应用: " + AppKey);
+
+            // 注册只是「清单进了库」，还要把这个正在跑的进程认领给这个 key。
+            // 不做这一步，SteamVR 会给进程一个自动生成的名字：
+            //   "Not looking for a good app key because Steam didn't start this app"
+            //   "App key after connect message: system.generated.vtr.exe"
+            // 那样它就不会用我们的 default_bindings —— 表现就是「按了键没反应、库里也没有图标」。
+            // 官方语义：unProcessId 传 0 = 调用者自己（见 openvr.h: IVRApplications::IdentifyApplication）。
+            var identify = applications.IdentifyApplication(0, AppKey);
+            if (identify != EVRApplicationError.None)
+            {
+                log("认领进程到 app key 失败: " + identify);
+                return "已注册，但进程认领失败: " + identify;
+            }
+            log("已把当前进程认领为 " + AppKey);
             return "已注册为 SteamVR 应用";
         }
         catch (Exception ex)

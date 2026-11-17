@@ -6,32 +6,36 @@
           "path": "/user/hand/left/input/trigger",
           "mode": "trigger",
           "inputs": {
-            "click": { "output": "/actions/radio/in/TriggerLeft" },
-            "pull": { "output": "/actions/radio/in/TriggerLeftValue" }
-          }
-        },
-        {
-          "path": "/user/hand/right/input/trigger",
-          "mode": "trigger",
-          "inputs": {
-            "click": { "output": "/actions/radio/in/TriggerRight" },
-            "pull": { "output": "/actions/radio/in/TriggerRightValue" }
+            "pull": {
+              "output": "/actions/radio/in/TriggerLeft"
+            }
           }
         },
         {
           "path": "/user/hand/left/input/grip",
           "mode": "trigger",
           "inputs": {
-            "click": { "output": "/actions/radio/in/GripLeft" },
-            "pull": { "output": "/actions/radio/in/GripLeftValue" }
+            "pull": {
+              "output": "/actions/radio/in/GripLeft"
+            }
+          }
+        },
+        {
+          "path": "/user/hand/right/input/trigger",
+          "mode": "trigger",
+          "inputs": {
+            "pull": {
+              "output": "/actions/radio/in/TriggerRight"
+            }
           }
         },
         {
           "path": "/user/hand/right/input/grip",
           "mode": "trigger",
           "inputs": {
-            "click": { "output": "/actions/radio/in/GripRight" },
-            "pull": { "output": "/actions/radio/in/GripRightValue" }
+            "pull": {
+              "output": "/actions/radio/in/GripRight"
+            }
           }
         }
       ]
