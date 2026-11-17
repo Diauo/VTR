@@ -1,98 +1,123 @@
-# VR 按键修复 · 实机验证步骤
+# VR 输入排查手册（VTR 1.5.5）
 
-版本：VTR 1.5.4 + vr-input 分支（commit `369180c`）
-部署位置：`D:\Program\VTR-vrinput2\`
+三条实测故障的根因与判定方法，全部来自 `Steam\logs\vrclient_VTR.txt` 原始日志，不是推测。
 
----
-
-## 先说明这一版改了什么
-
-两个独立问题，分开处理：
-
-| 问题 | 原因 | 修法 |
-|---|---|---|
-| 手柄按键读不到 | 走的是 OpenVR 已废弃的 legacy 按钮位掩码；你的 Quest 3 走 `pico_controller` profile，它的 grip 是 trigger 类型（只有行程、没有 click 位） | 改用 SteamVR 动作层（IVRInput），照 OVR Advanced Settings 的做法 |
-| 偶尔 121 / 拿不到管道 | SteamVR 以管理员身份运行，而 VTR 是普通权限，`OpenProcess(vrserver)` 被拒 | VTR 提供「以管理员重启 VTR」按钮，**不动 SteamVR** |
-
-注册成 SteamVR 正式应用（`vtr.rz99.tacticalradio`）后，按键绑定才有归属，
-可以在 SteamVR 的绑定界面里给 VTR 单独改键，不和 VRChat 抢同一套。
+部署位置：`D:\Program\VTR\`
 
 ---
 
-## 验证步骤（三步，约三分钟）
-
-### 第一步：诊断器（不开 VTR 主界面）
-
-在桌面会话里双击命令行跑（**不要经 SSH**，SSH 会话读不到 VR）：
+## 一条命令看全部
 
 ```
-Win+R  →  cmd  →  回车
-cd /d D:\Program\VTR-vrinput2
+cd /d D:\Program\VTR
 VTR.exe --vrinputcheck
 ```
 
-期望看到：
+依次打印：清单是否存在 → 提权状态 → 能否打开 vrserver → SteamVR 认成谁 →
+控制器 profile → 10 秒实时按键值。
+
+**最该看的是 `myAppKey`：**
 
 ```
-INPUTCHECK actionManifest=...\data\vr\action_manifest.json exists=True
-INPUTCHECK appManifest=...\data\vr\vtr.vrmanifest exists=True
-INPUTCHECK steamvrRunning=True namespace=可连接
-INPUTCHECK registered=已注册为 SteamVR 应用
-INPUTCHECK appInstalled=True key=vtr.rz99.tacticalradio
-INPUTCHECK controllers left=idx=N type=pico_controller right=idx=M type=pico_controller
-INPUTCHECK actions=ready
-按住扳机/握持，观察下面的位是否变化（Ctrl+C 退出）：
-  L T0 G0 v=0.00   R T0 G0 v=0.00
+myAppKey=vtr.rz99.tacticalradio      ← 正常
+myAppKey=system.generated.vtr.exe    ← 进程没认领，绑定不生效
 ```
-
-**这时按住扳机或握持**，字母应变成 `T1` / `G1`，`v=` 数值应跟着变化。
-
-### 第二步：如果位不变
-
-说明该手柄的默认绑定没绑上。到 SteamVR 里指定一次（只需一次，之后会记住）：
-
-```
-SteamVR → 设置（齿轮）→ 控制器 → 管理控制器绑定
-→ 找到 "VTR Tactical Radio"
-→ 给左手/右手分别指定：扳机 → TriggerLeft/TriggerRight，握持 → GripLeft/GripRight
-```
-
-设完再跑一次 `--vrinputcheck` 确认位会变。
-
-### 第三步：主程序
-
-```
-D:\Program\VTR-vrinput2\VTR.exe
-```
-
-进 VR 页，底部那行会显示 **按键：动作层**。
-
-- 若显示 **按键：legacy** → 动作层没建起来，把 `--vrinputcheck` 的输出发给 99
-- 若提示「SteamVR 以管理员身份运行，VTR 权限不足」，页面上会出现 **「以管理员重启 VTR」** 按钮，点它，UAC 确认即可。**不会重启或关闭 SteamVR。**
 
 ---
 
-## 需要回传给 99 的信息
+## 故障一：按键完全没反应
 
-任一步不符合预期，把这几个发过来就够定位：
+两个独立原因，都真实出现过。
 
-1. `VTR.exe --vrinputcheck` 的完整输出
-2. VR 页底部那两行（`按键：…` 和 `→ …`）
-3. 若是 121/124，`C:\Program Files (x86)\Steam\logs\vrclient_VTR.exe.txt` 里最后 20 行
+### 1a 进程没有认领 app key
+
+日志特征：
+
+```
+Not looking for a good app key because Steam didn't start this app
+App key after connect message:system.generated.vtr.exe
+```
+
+只注册清单不够。运行中的进程必须认领一次 key，否则 SteamVR 不加载它的
+`default_bindings`，动作永远收不到值。
+修法：`IdentifyApplication(0, AppKey)`——每次启动都要做，这是会话级状态。
+
+### 1b 绑了设备根本不存在的输入
+
+`pico_controller`（Quest 走 Steam Link）的 profile 实际是：
+
+```
+/input/trigger   type=trigger   click=None   value=True
+/input/grip      type=trigger   click=None   value=True
+```
+
+**没有 click 输入。** 把 boolean 动作绑到 `click` 上会被 SteamVR 静默丢弃，不报错。
+修法：扳机/握持声明为 `vector1` 并绑 `pull`，用行程阈值判定。
+只有 Vive / WMR 的握持真的是 button，这两类保留 `GripLeftPressed/GripRightPressed`。
+
+**判定**：诊断器报 `RESULT 全程没有任何输入值` = 绑定没生效，不是按键坏了。
 
 ---
 
-## 99 自己已经验过的部分（不占用你时间）
+## 故障二：第二次启动初始化失败
+
+日志特征：
 
 ```
-dotnet build                         0 error 0 warning
-dotnet publish (单文件)               data\vr\ 正确落在 exe 旁，5 套绑定 + 清单齐全
-绑定自洽校验                          每个 binding 引用的动作都在 manifest 声明，无遗漏
-tools/AudioWiringCheck               PASS 60
-tools/ClientStateCheck               PASS 41
-tools/UiLayoutCheck                  PASS 151805 (failures=0)
---render vr 页 1680x1140@1.5         内容纵向 8→1126，底部留白 14 行，无溢出/裁切
+Unable to open process id=5700 from pipe SteamVR_Namespace
+after connecting because 拒绝访问。 (5)
+Not starting vrserver for VRApplication_Background application.
 ```
 
-**没验的：** 动作层在真实 SteamVR 上能否建立、`pico_controller` 绑定是否被接受、
-按键位是否真的跳动 —— 这些必须有头显才能证明，99 的构建机没有 VR 环境。
+**不是 SteamVR 卡死，是权限不同级。** SteamVR 以管理员运行时 vrserver 是 High 完整性，
+普通权限的 VTR 是 Medium —— Medium 永远打不开 High 进程，重试多少次都一样。
+
+修法：`app.manifest` 声明 `requireAdministrator`，两边同级，双击时弹一次 UAC。
+
+**不要用重启 SteamVR 解决这个**——SteamVR 以管理员启动是用户的选择，有他自己的原因。
+
+---
+
+## 故障三：SteamVR 里看不到 VTR
+
+两个条件都要满足：
+
+1. `myAppKey` 是 `vtr.rz99.tacticalradio`（见 1a）
+2. `.vrmanifest` 里有 `image_path`——没有图标，应用库里就是空白项
+
+---
+
+## 退出时的已知现象（不是故障）
+
+```
+WARN VR 线程 8s 内未完成 Shutdown
+```
+
+权限不同级时 `VR_Shutdown` 会阻塞不返回（实测 30 秒以上），没有取消手段。
+VTR 给有限等待后放弃，进程退出由 OS 回收句柄。
+**该修的是权限，不是把这个超时拖长。**
+
+---
+
+## 自检清单
+
+| 检查项 | 期望值 |
+|---|---|
+| `elevated` | `True` |
+| `vrserverOutOfReach` | `False` |
+| `namespace` | `可连接` |
+| `myAppKey` | `vtr.rz99.tacticalradio` |
+| `controllers` | `type=pico_controller` |
+| `RESULT` | `收到输入，动作层工作正常` |
+
+---
+
+## 手动补绑（自动绑定没生效时）
+
+```
+SteamVR → 设置（齿轮）→ 控制器 → 管理控制器绑定 → 选 VTR Tactical Radio
+左手：扳机 → TriggerLeft，握持 → GripLeft
+右手：扳机 → TriggerRight，握持 → GripRight
+```
+
+只需设一次，之后 SteamVR 会记住。
