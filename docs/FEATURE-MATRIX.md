@@ -52,10 +52,10 @@
 
 | 功能 | v1.3.1 交互/状态要求 | 当前代码证据与状态 | 代码位置 |
 |---|---|---|---|
-| 四槽映射 | 无键/扳机/握持/组合×无/PTT/上一/下一；左右手独立开关 | 四功能映射（含临时频道借用）已实现并持久化 | `src/VTR/Services/InputMapping.cs`、`src/VTR/UI/LocalPreferences.cs` |
+| 四槽映射 | 无键/扳机/握持/摇杆×无/PTT/上一/下一，可组合（同时按下才命中）；左右手独立开关 | 四功能映射（含临时频道借用）已实现并持久化，摇杆按下为第三输入来源 | `src/VTR/Services/InputMapping.cs`、`src/VTR/UI/LocalPreferences.cs` |
 | 距离门控 | 进入/退出迟滞，追踪无效关麦 | 已实现 | `src/VTR/Services/PttController.cs` |
 | 手动优先与安全 | 手动优先手势，紧急静音最高；焦点只影响键鼠来源 | 已实现 | `src/VTR/Services/PttController.cs` |
-| 切台播报 | 关闭/提示音/简称/全名/提示音+简称；本地简称覆盖 | 播报档位与简称已持久化 | `src/VTR/MainForm.cs`、`src/VTR/Config/AppConfig.cs` |
+| 切台播报 | 关闭/提示音/简称/全名/提示音+简称；本地简称覆盖，未配时按「去掉频道/广播后缀」推导 | 播报档位与简称已持久化，换台即朗读（SAPI，仅本机扬声器） | `src/VTR/Services/ChannelAnnouncement.cs`、`src/VTR/Services/ChannelFeedback.cs`、`src/VTR/MainForm.cs`、`src/VTR/Config/AppConfig.cs` |
 | 实时测试/错误 | 显示本机追踪、距离与当前识别；未装SteamVR/失追解释清楚 | VR 状态与 121 提示已接 | `src/VTR/MainForm.cs`、`src/VTR/Services/SteamVrControl.cs` |
 
 ## UI-05 · 频道创建与编辑
