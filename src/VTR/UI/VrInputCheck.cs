@@ -87,13 +87,13 @@ internal static class VrInputCheck
 
             Console.WriteLine();
             Console.WriteLine("按住扳机 / 握持，观察下面数值（约 10 秒）：");
-            Console.WriteLine("  T/G=是否判定为按下   v=扳机行程");
+            Console.WriteLine("  T=扳机 G=握持 S=摇杆按下   v=扳机行程");
             for (int i = 0; i < 200; i++)
             {
                 actions.UpdateState();
                 var h = actions.Read();
-                Console.Write($"\r  L T{(h.TriggerLeft ? '1' : '0')} G{(h.GripLeft ? '1' : '0')} v={h.TriggerLeftValue:0.000}  |  "
-                              + $"R T{(h.TriggerRight ? '1' : '0')} G{(h.GripRight ? '1' : '0')} v={h.TriggerRightValue:0.000}   ");
+                Console.Write($"\r  L T{(h.TriggerLeft ? '1' : '0')} G{(h.GripLeft ? '1' : '0')} S{(h.StickLeft ? '1' : '0')} v={h.TriggerLeftValue:0.000}  |  "
+                              + $"R T{(h.TriggerRight ? '1' : '0')} G{(h.GripRight ? '1' : '0')} S{(h.StickRight ? '1' : '0')} v={h.TriggerRightValue:0.000}   ");
                 Thread.Sleep(50);
             }
             Console.WriteLine();

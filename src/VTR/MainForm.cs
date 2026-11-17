@@ -11,6 +11,7 @@ internal sealed partial class MainForm : Form
     readonly ControlClient client = new();
     readonly SessionController control;
     readonly AppConfig config = AppConfig.Load();
+    readonly ChannelFeedback feedback = new();
     readonly LocalPreferences preferences;
     readonly AdminActions adminActions;
     readonly RoomVoice voice = new();
@@ -371,6 +372,24 @@ internal sealed partial class MainForm : Form
         ptt.ReleaseForRouteChange("切换频道，请释放 PTT");
         await control.ChangeChannelAsync("select", id);
         SyncState();
+        AnnounceChannel(id);
+    }
+
+    /// <summary>
+    /// 换台播报。鼠标点列表、键盘切换、VR 握持/摇杆切换都会走到这里。
+    ///
+    /// 模式来自设置页「切台播报」：0 关 / 1 提示音 / 2 简称 / 3 全名 / 4 提示音+简称。
+    /// 只走本机扬声器（SAPI），绝不进麦克风帧——播报内容不能被队友听到。
+    /// </summary>
+    void AnnounceChannel(string id)
+    {
+        try
+        {
+            string full = state.ChannelName(id);
+            feedback.Play(config.Feedback,
+                ChannelAnnouncement.ShortName(id, full, config.ShortNames), full);
+        }
+        catch (Exception ex) { Log.Warn("换台播报失败：" + ex.GetType().Name); }
     }
     async void Activate(Hit hit, bool shift = false, bool controlKey = false)
     {

@@ -34,6 +34,9 @@ internal sealed class VrActionInput
     // 纯按钮（Vive / WMR 的握持）
     const string ActionGripLeftPressed = "/actions/radio/in/GripLeftPressed";
     const string ActionGripRightPressed = "/actions/radio/in/GripRightPressed";
+    // 摇杆按下（pico/oculus 的 /input/joystick 有 click=true）
+    const string ActionStickLeft = "/actions/radio/in/StickPressLeft";
+    const string ActionStickRight = "/actions/radio/in/StickPressRight";
 
     const float TriggerPressThreshold = 0.55f;
     const float GripPressThreshold = 0.35f;
@@ -41,6 +44,7 @@ internal sealed class VrActionInput
     readonly CVRInput _input;
     readonly ulong _triggerLeft, _triggerRight, _gripLeft, _gripRight;
     readonly ulong _gripLeftPressed, _gripRightPressed;
+    readonly ulong _stickLeft, _stickRight;
     readonly VRActiveActionSet_t[] _active;
     readonly int _setSize = Marshal.SizeOf<VRActiveActionSet_t>();
 
@@ -51,11 +55,13 @@ internal sealed class VrActionInput
     public bool AnyInputSeen { get; private set; }
 
     VrActionInput(CVRInput input, ulong set,
-        ulong tl, ulong tr, ulong gl, ulong gr, ulong glp, ulong grp)
+        ulong tl, ulong tr, ulong gl, ulong gr, ulong glp, ulong grp,
+        ulong sl, ulong sr)
     {
         _input = input;
         _triggerLeft = tl; _triggerRight = tr; _gripLeft = gl; _gripRight = gr;
         _gripLeftPressed = glp; _gripRightPressed = grp;
+        _stickLeft = sl; _stickRight = sr;
         _active = new[]
         {
             new VRActiveActionSet_t
@@ -96,13 +102,15 @@ internal sealed class VrActionInput
             if (!Handle(input, ActionTriggerRight, ref tr, out error)) return null;
 
             // 握持/按钮动作允许缺失：拿不到就当「该设备没有这个输入」。
-            ulong gl = 0, gr = 0, glp = 0, grp = 0;
+            ulong gl = 0, gr = 0, glp = 0, grp = 0, sl = 0, sr = 0;
             Optional(input, ActionGripLeft, ref gl);
             Optional(input, ActionGripRight, ref gr);
             Optional(input, ActionGripLeftPressed, ref glp);
             Optional(input, ActionGripRightPressed, ref grp);
+            Optional(input, ActionStickLeft, ref sl);
+            Optional(input, ActionStickRight, ref sr);
 
-            return new VrActionInput(input, set, tl, tr, gl, gr, glp, grp) { Ready = true };
+            return new VrActionInput(input, set, tl, tr, gl, gr, glp, grp, sl, sr) { Ready = true };
         }
         catch (Exception ex)
         {
@@ -158,16 +166,19 @@ internal sealed class VrActionInput
         // 纯按钮握持：只有值的设备这里是 false，靠上面的行程判定。
         bool glp = Digital(_gripLeftPressed);
         bool grp = Digital(_gripRightPressed);
+        // 摇杆按下是纯 boolean：pico 的 /input/joystick 只有 click 没有 value。
+        bool sl = Digital(_stickLeft);
+        bool sr = Digital(_stickRight);
 
         bool tl = tlv >= TriggerPressThreshold;
         bool tr = trv >= TriggerPressThreshold;
         bool gl = glv >= GripPressThreshold || glp;
         bool gr = grv >= GripPressThreshold || grp;
 
-        if (tl || tr || gl || gr || tlv > 0.05f || trv > 0.05f || glv > 0.05f || grv > 0.05f)
+        if (tl || tr || gl || gr || sl || sr || tlv > 0.05f || trv > 0.05f || glv > 0.05f || grv > 0.05f)
             AnyInputSeen = true;
 
-        return new Hands(tl, tr, gl, gr, tlv, trv);
+        return new Hands(tl, tr, gl, gr, tlv, trv, sl, sr);
     }
 
     bool Digital(ulong action)
@@ -205,5 +216,6 @@ internal sealed class VrActionInput
 
     public readonly record struct Hands(
         bool TriggerLeft, bool TriggerRight, bool GripLeft, bool GripRight,
-        float TriggerLeftValue, float TriggerRightValue);
+        float TriggerLeftValue, float TriggerRightValue,
+        bool StickLeft = false, bool StickRight = false);
 }

@@ -36,6 +36,7 @@ public sealed class LocalPreferences(AppConfig config, ShellState state)
             state.Switches[key + ":left"] = binding.Hand == "left";
             state.Switches[key + ":right"] = binding.Hand == "right";
             state.Switches[key + ":trigger"] = binding.Trigger; state.Switches[key + ":grip"] = binding.Grip;
+            state.Switches[key + ":stick"] = binding.Stick;
         }
         Rebuild();
     }
@@ -48,7 +49,8 @@ public sealed class LocalPreferences(AppConfig config, ShellState state)
         {
             if (!state.MappingCanTrigger(key)) { missing = true; return; }
             bindings.Add(new() { Func = func, Hand = state.Switches.GetValueOrDefault(key + ":left") ? "left" : "right",
-                Trigger = state.Switches.GetValueOrDefault(key + ":trigger"), Grip = state.Switches.GetValueOrDefault(key + ":grip"), ChannelId = channel });
+                Trigger = state.Switches.GetValueOrDefault(key + ":trigger"), Grip = state.Switches.GetValueOrDefault(key + ":grip"),
+                Stick = state.Switches.GetValueOrDefault(key + ":stick"), ChannelId = channel });
         }
         for (int i = 0; i < Functions.Length; i++) Add("map:" + Functions[i], Codes[i]);
         foreach (string channel in state.TemporaryChannels) Add("temp:" + channel, "temporary", channel);

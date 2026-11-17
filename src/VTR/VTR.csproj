@@ -8,9 +8,9 @@
     <LangVersion>latest</LangVersion>
     <RootNamespace>VTR</RootNamespace>
     <AssemblyName>VTR</AssemblyName>
-    <Version>1.5.6</Version>
-    <FileVersion>1.5.6</FileVersion>
-    <AssemblyVersion>1.5.6</AssemblyVersion>
+    <Version>1.5.7</Version>
+    <FileVersion>1.5.7</FileVersion>
+    <AssemblyVersion>1.5.7</AssemblyVersion>
     <!-- 分发形态：根目录只留 VTR.exe，其余运行时内容由单文件宿主自解压；
          openvr_api.dll 例外，放在 data/ 由 VrInputService 显式加载。 -->
     <PublishSingleFile>true</PublishSingleFile>
@@ -28,7 +28,7 @@
   <!-- Live shell services and local preferences; demo rendering remains isolated. -->
   <ItemGroup>
     <Compile Remove="Services/**/*.cs;Config/**/*.cs;third_party/**/*.cs;UI/ViewState.cs" />
-    <Compile Include="Services/ControlClient.cs;Services/ControlModels.cs;Services/RoomVoice.cs;Services/VoiceRoomConnection.cs;Services/PttController.cs;Services/VrInputService.cs;Services/VrActionInput.cs;Services/VrApplicationRegistrar.cs;Services/Elevation.cs;Services/RuntimeDetector.cs;Services/BgmDucking.cs;Services/BgmService.cs;Services/BgmPlayer.cs;Services/BgmCache.cs;Services/BgmTiming.cs;third_party/openvr_api.cs;Services/AudioService.cs;Services/MicFrames.cs;Services/InputMapping.cs;Services/VrSnapshot.cs;Config/AppConfig.cs;Config/CredentialStore.cs;Config/DeviceIdentity.cs" />
+    <Compile Include="Services/ControlClient.cs;Services/ControlModels.cs;Services/RoomVoice.cs;Services/VoiceRoomConnection.cs;Services/PttController.cs;Services/VrInputService.cs;Services/VrActionInput.cs;Services/VrApplicationRegistrar.cs;Services/Elevation.cs;Services/RuntimeDetector.cs;Services/BgmDucking.cs;Services/BgmService.cs;Services/BgmPlayer.cs;Services/BgmCache.cs;Services/BgmTiming.cs;third_party/openvr_api.cs;Services/AudioService.cs;Services/MicFrames.cs;Services/InputMapping.cs;Services/ChannelFeedback.cs;Services/ChannelAnnouncement.cs;Services/VrSnapshot.cs;Config/AppConfig.cs;Config/CredentialStore.cs;Config/DeviceIdentity.cs" />
     <PackageReference Include="Livekit.Rtc.Dotnet" Version="0.1.4" />
     <PackageReference Include="NAudio" Version="2.2.1" />
   </ItemGroup>

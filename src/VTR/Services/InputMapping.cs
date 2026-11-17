@@ -8,6 +8,7 @@ public sealed record InputBinding
     [System.Text.Json.Serialization.JsonPropertyName("hand")] public string Hand { get; init; } = "";
     [System.Text.Json.Serialization.JsonPropertyName("trigger")] public bool Trigger { get; init; }
     [System.Text.Json.Serialization.JsonPropertyName("grip")] public bool Grip { get; init; }
+    [System.Text.Json.Serialization.JsonPropertyName("stick")] public bool Stick { get; init; }
     [System.Text.Json.Serialization.JsonPropertyName("channel_id")] public string? ChannelId { get; init; }
     [System.Text.Json.Serialization.JsonIgnore] public bool Valid => Hand is "left" or "right" &&
         Func is "ptt" or "next" or "previous" or "temporary" && (Func != "temporary" || !string.IsNullOrWhiteSpace(ChannelId));
@@ -64,8 +65,9 @@ public sealed class InputMapping(Func<long>? clock = null)
             bool near = inZone && (wasNear || now - _armStart[hand] >= DebounceMs);
             bool trigger = hand == 0 ? s.LeftTrigger || s.LeftTriggerAxis > .5f : s.RightTrigger || s.RightTriggerAxis > .5f;
             bool grip = hand == 0 ? s.LeftGrip : s.RightGrip;
+            bool stick = hand == 0 ? s.LeftStick : s.RightStick;
             string? channel = null;
-            var matched = near ? Match(hand == 0 ? "left" : "right", trigger, grip, out channel) : InputAction.None;
+            var matched = near ? Match(hand == 0 ? "left" : "right", trigger, grip, stick, out channel) : InputAction.None;
             if (matched == InputAction.Temporary && channel != null) temporary ??= channel;
             if (matched != _matched[hand])
             {
@@ -83,11 +85,11 @@ public sealed class InputMapping(Func<long>? clock = null)
             : "无";
     }
 
-    InputAction Match(string hand, bool trigger, bool grip, out string? channel)
+    InputAction Match(string hand, bool trigger, bool grip, bool stick, out string? channel)
     {
         channel = null;
         var binding = Bindings?
-            .Where(b => b.Valid && b.Hand == hand && (!b.Trigger || trigger) && (!b.Grip || grip))
+            .Where(b => b.Valid && b.Hand == hand && (!b.Trigger || trigger) && (!b.Grip || grip) && (!b.Stick || stick))
             .OrderBy(b => b.Func switch { "temporary" => 0, "ptt" => 1, _ => 2 })
             .FirstOrDefault();
         if (binding == null) return InputAction.None;

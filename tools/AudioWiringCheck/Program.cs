@@ -172,6 +172,54 @@ var now = DateTime.UtcNow;
 var activity = new[] { KeyValuePair.Create("room|identity", now) };
 Check(BgmDucking.ShouldDuck(activity, now.AddMilliseconds(299)), "Remote speech should duck BGM through 299ms");
 Check(!BgmDucking.ShouldDuck(activity, now.AddMilliseconds(300)) && !BgmDucking.ShouldDuck([], now), "Ducking must release after 300ms silence");
+// ── 摇杆按下：新增的可选输入来源 ──────────────────────────────────
+// 摇杆按下是纯 boolean（pico 的 /input/joystick 只有 click 没有 value），
+// 所以必须能单独触发，也要能和扳机/握把组合成「同时按下才成立」。
+var stickMap = new InputMapping(() => tick);
+stickMap.Bindings =
+[
+    new InputBinding { Func = "next", Hand = "right", Stick = true },
+    new InputBinding { Func = "ptt", Hand = "left", Trigger = true, Stick = true },
+];
+int forward = 0;
+stickMap.Switch += d => forward += d;
+
+// 只有摇杆、没有扳机：切换行必须命中（这正是新加的能力）
+// 首次进区要等满去抖窗口，所以推进两次：第一次开始计时，第二次越过 80ms。
+tick += 1000;
+stickMap.Update(near with { RightDist = .1f, RightStick = true });
+tick += InputMapping.DebounceMs;
+stickMap.Update(near with { RightDist = .1f, RightStick = true });
+Check(forward == 1, "Joystick press alone must trigger a mapped function");
+
+// 扳机+摇杆组合：只按扳机不该发射（此处已在区内且去抖已过）
+tick += 1000;
+stickMap.Update(near with { LeftTrigger = true, LeftStick = false });
+Check(!stickMap.TransmitHeld, "Combo binding must not fire with trigger alone");
+stickMap.Update(near with { LeftTrigger = true, LeftStick = true });
+Check(stickMap.TransmitHeld, "Combo binding must fire when trigger and stick are both held");
+stickMap.Update(near with { LeftTrigger = false, LeftStick = false });
+Check(!stickMap.TransmitHeld, "Releasing must drop the combo");
+
+// 摇杆值默认 false：老快照（不含摇杆字段）不能被误判成按下
+var legacy = empty with { HmdValid = true, LeftDist = .1f };
+Check(!legacy.LeftStick && !legacy.RightStick, "Legacy snapshots must default the stick to released");
+
+// ── 换台播报：档位与简称 ──────────────────────────────────────────
+// 两档必须念出不同的东西，否则「简称」和「全名」是同一个设置。
+Check(ChannelAnnouncement.ShortName("ch", "指挥频道", null) == "指挥", "Short name must drop the 频道 suffix");
+Check(ChannelAnnouncement.ShortName("ch", "全体广播", null) == "全体", "Short name must drop the 广播 suffix");
+Check(ChannelAnnouncement.ShortName("ch", "红队", null) == "红队", "Short name must not mangle names without a suffix");
+Check(ChannelAnnouncement.ShortName("ch", "蓝队频道", null) == "蓝队", "Short name must keep at least two characters of meaning");
+var overrides = new Dictionary<string, string> { ["ch"] = "指挥" };
+Check(ChannelAnnouncement.ShortName("ch", "完全不同的名字", overrides) == "指挥", "Local override must win over the derived name");
+Check(ChannelAnnouncement.ShortName("ch2", "后勤频道", overrides) == "后勤", "Override must apply per channel id only");
+Check(!ChannelAnnouncement.Speaks(ChannelAnnouncement.Off) && !ChannelAnnouncement.Beeps(ChannelAnnouncement.Off), "Off must stay silent");
+Check(ChannelAnnouncement.Beeps(ChannelAnnouncement.Beep) && !ChannelAnnouncement.Speaks(ChannelAnnouncement.Beep), "Beep-only must not speak");
+Check(ChannelAnnouncement.Speaks(ChannelAnnouncement.Short) && ChannelAnnouncement.Speaks(ChannelAnnouncement.Full), "Both name modes must speak");
+Check(ChannelAnnouncement.Beeps(ChannelAnnouncement.BeepThenShort) && ChannelAnnouncement.Speaks(ChannelAnnouncement.BeepThenShort), "Combined mode must beep then speak");
+Check(Enumerable.Range(0, 5).Count(ChannelAnnouncement.Speaks) == 3, "Exactly three of the five modes speak");
+
 Console.WriteLine($"PASS {checks} audio / PTT / retry checks (fake transport, no device claims)");
 
 sealed class FakeRoom(Action<FakeRoom> connected) : IVoiceRoomConnection

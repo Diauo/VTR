@@ -360,7 +360,10 @@ public static class PrototypeScene
     {
         if (!s.MappingCanTrigger(key)) return "未绑定";
         return (s.Switches.GetValueOrDefault(key + ":left") ? "左手" : "右手")
-            + (s.Switches.GetValueOrDefault(key + ":trigger") ? "扳机" : s.Switches.GetValueOrDefault(key + ":grip") ? "握持" : "");
+            + (s.Switches.GetValueOrDefault(key + ":trigger") ? "扳机"
+             : s.Switches.GetValueOrDefault(key + ":grip") ? "握持"
+             : s.Switches.GetValueOrDefault(key + ":stick") ? "摇杆"
+             : "");
     }
 
     static void Heading(Scene c, string title, float x, float y, float w)
@@ -538,19 +541,36 @@ public static class PrototypeScene
                 c.Button("以管理员重启 VTR", x + w * .5f - 90, y + (bottom - y) / 2 + 8, 180, "vr-elevate", h: 30);
         }
     }
+    // 五列的共享几何：标题列 + 列区 + 右侧提示区三段分配。
+    // 直接用 (w-292)/5 在 960 最小窗口下只剩 18px/列，圆点会挤成一团；
+    // 窄窗口把标题列收到 96px，同时右侧固定留 150px 给「未选择手柄」/「删除」。
+    // 列宽取 floor 且最后 -1px 留缝：相邻列边界若数学上相等，
+    // RectangleF.IntersectsWith 会把「相切」判成相交。
+    static float TitleW(float w) => w < 1100 ? 96 : 140;
+    static float ColSpan(float w) => w - TitleW(w) - 150;
+    static float ColW(float w) => (float)Math.Floor(ColSpan(w) / 5.0);
+    static float ColX(float x, float w, int i) => x + TitleW(w) + i * ColW(w);
+
     static void MappingHeader(Scene c, float x, float y, float w, string title)
     {
-        c.Label(title, x + 4, y, 132, 24, 12);
-        for (int i = 0; i < 4; i++) c.Label(new[] { "左手", "右手", "扳机", "握持" }[i], x + 140 + i * (w - 292) / 4, y, (w - 292) / 4, 24, 12);
+        c.Label(title, x + 4, y, TitleW(w) - 4, 24, 12);
+        for (int i = 0; i < 5; i++)
+        {
+            float cx0 = ColX(x, w, i), cw0 = ColW(w) - 1;
+            c.Label(new[] { "左手", "右手", "扳机", "握持", "摇杆" }[i], cx0, y, cw0, 24, 12);
+        }
     }
     static void MappingRow(Scene c, ShellState s, float x, float y, float w, string title, string key, bool temporary = false, string? channelId = null)
     {
         bool hover = s.Hover.StartsWith(key + ":") || s.Hover == key;
         if (hover) c.Box(x, y, w, temporary ? 28 : 24, Scene.Text);
         var color = hover ? Scene.Background : Scene.Text;
-        c.Label(title, x + 4, y, 132, 24, 12, color);
-        string[] parts = ["left", "right", "trigger", "grip"];
-        for (int i = 0; i < 4; i++) c.Toggle("", key + ":" + parts[i], x + 140 + i * (w - 292) / 4, y, (w - 292) / 4, inverse: hover, h: 24, round: i < 2, action: i < 2 ? "hand" : "toggle", value: key + ":" + parts[i]);
+        c.Label(title, x + 4, y, TitleW(w) - 4, 24, 12, color);
+        string[] parts = ["left", "right", "trigger", "grip", "stick"];
+        // 列区宽度已由 ColSpan 扣掉标题列与右侧 150px，
+        // 所以「未选择手柄」固定在 w-150 不会再压到最后一列。
+        for (int i = 0; i < 5; i++)
+            c.Toggle("", key + ":" + parts[i], ColX(x, w, i), y, ColW(w) - 1, inverse: hover, h: 24, round: i < 2, action: i < 2 ? "hand" : "toggle", value: key + ":" + parts[i]);
         bool configured = s.MappingCanTrigger(key);
         if (!configured) c.Label("未选择手柄", x + w - 150, y, 90, 24, 12, Scene.Danger);
         if (temporary) c.Button("删除", x + w - 60, y, 60, "delete-temporary", channelId ?? title, 26, active: hover);

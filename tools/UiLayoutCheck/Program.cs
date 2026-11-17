@@ -62,7 +62,8 @@ Require(relationship.SelfStatus == "发射中", "PTT and member status disagree"
 Click(relationship, "page", "vr"); Click(relationship, "emergency");
 Require(relationship.SelfStatus == "已禁言" && !relationship.Talking, "Emergency status disagrees");
 var vrFixture = DemoState.Fixture("vr");
-Require(Draw(vrFixture).Count(h => h.Action is "toggle" or "hand" && h.Value.StartsWith("map:")) == 12, "Need three function mapping combinations");
+// 每行 5 个来源开关（左手/右手/扳机/握持/摇杆），3 个功能行 = 15。
+Require(Draw(vrFixture).Count(h => h.Action is "toggle" or "hand" && h.Value.StartsWith("map:")) == 15, "Need three function mapping combinations");
 Require(vrFixture.Switches["map:发射:left"] && vrFixture.Switches["map:发射:trigger"] && vrFixture.Switches["map:向前循环切换:right"] && vrFixture.Switches["map:向后循环切换:trigger"], "Function mapping fixture is incorrect");
 Require(vrFixture.TemporaryChannels.SequenceEqual(new[] { "指挥频道", "后勤频道" }), "Temporary fixture missing");
 foreach (string option in new[] { "关", "提示音", "简称", "全名", "提示音+简称" })

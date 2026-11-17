@@ -6,14 +6,15 @@ public sealed class ChannelFeedback : IDisposable
     private dynamic? _voice;
     public void Play(int mode, string shortName, string fullName)
     {
-        if (mode == 0) return;
+        if (mode == ChannelAnnouncement.Off) return;
         try
         {
-            if (mode is 1 or 4) System.Media.SystemSounds.Asterisk.Play();
-            if (mode is 2 or 3 or 4)
+            if (ChannelAnnouncement.Beeps(mode)) System.Media.SystemSounds.Asterisk.Play();
+            if (ChannelAnnouncement.Speaks(mode))
             {
                 _voice ??= Activator.CreateInstance(Type.GetTypeFromProgID("SAPI.SpVoice")!);
-                _voice?.Speak(mode == 3 ? fullName : shortName, 3); // async + purge previous speech
+                // 3 = async + purge：连切两次台时后一句顶掉前一句，不会排队念旧台名。
+                _voice?.Speak(mode == ChannelAnnouncement.Full ? fullName : shortName, 3);
             }
         }
         catch { System.Media.SystemSounds.Asterisk.Play(); }

@@ -11,7 +11,9 @@ public readonly record struct VrSnapshot(
     bool RightGrip,
     float LeftTriggerAxis,
     float RightTriggerAxis,
-    string Status)
+    string Status,
+    bool LeftStick = false,
+    bool RightStick = false)
 {
     public bool AnyHandValid =>
         float.IsFinite(LeftDist) || float.IsFinite(RightDist);

@@ -317,6 +317,7 @@ public sealed class VrInputService : IDisposable
                 // 按键：动作层优先。SteamVR 现在的按键只保证映射到「动作」上，
                 // legacy 位掩码在 pico_controller / oculus_touch 上不可靠（实测扳机、握持恒为 0）。
                 bool lTrig = false, rTrig = false, lGrip = false, rGrip = false;
+                bool lStick = false, rStick = false;
                 float lAxis = 0f, rAxis = 0f;
                 bool actionOk = _actions?.Ready == true && _actions.UpdateState();
                 if (actionOk)
@@ -324,6 +325,7 @@ public sealed class VrInputService : IDisposable
                     var h = _actions!.Read();
                     lTrig = h.TriggerLeft; rTrig = h.TriggerRight;
                     lGrip = h.GripLeft; rGrip = h.GripRight;
+                    lStick = h.StickLeft; rStick = h.StickRight;
                     lAxis = h.TriggerLeftValue; rAxis = h.TriggerRightValue;
                 }
 
@@ -336,7 +338,8 @@ public sealed class VrInputService : IDisposable
 
                 Updated?.Invoke(new VrSnapshot(
                     hmdOk, lDist, rDist,
-                    lTrig, rTrig, lGrip, rGrip, lAxis, rAxis, status));
+                    lTrig, rTrig, lGrip, rGrip, lAxis, rAxis, status,
+                    lStick, rStick));
             }
             catch (Exception ex)
             {

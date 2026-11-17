@@ -64,6 +64,16 @@
       "name": "/actions/radio/in/HeadsetOnHead",
       "requirement": "optional",
       "type": "boolean"
+    },
+    {
+      "name": "/actions/radio/in/StickPressLeft",
+      "requirement": "optional",
+      "type": "boolean"
+    },
+    {
+      "name": "/actions/radio/in/StickPressRight",
+      "requirement": "optional",
+      "type": "boolean"
     }
   ],
   "action_sets": [
@@ -82,7 +92,9 @@
       "/actions/radio/in/GripRight": "Right Grip",
       "/actions/radio/in/GripLeftPressed": "Left Grip (button)",
       "/actions/radio/in/GripRightPressed": "Right Grip (button)",
-      "/actions/radio/in/HeadsetOnHead": "Headset On Head"
+      "/actions/radio/in/HeadsetOnHead": "Headset On Head",
+      "/actions/radio/in/StickPressLeft": "Left Stick Press",
+      "/actions/radio/in/StickPressRight": "Right Stick Press"
     },
     {
       "language_tag": "zh_CN",
@@ -93,7 +105,9 @@
       "/actions/radio/in/GripRight": "右手握持",
       "/actions/radio/in/GripLeftPressed": "左手握持（按钮）",
       "/actions/radio/in/GripRightPressed": "右手握持（按钮）",
-      "/actions/radio/in/HeadsetOnHead": "是否佩戴头显"
+      "/actions/radio/in/HeadsetOnHead": "是否佩戴头显",
+      "/actions/radio/in/StickPressLeft": "左手摇杆按下",
+      "/actions/radio/in/StickPressRight": "右手摇杆按下"
     }
   ]
 }

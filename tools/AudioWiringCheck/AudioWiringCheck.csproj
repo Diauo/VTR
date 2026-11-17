@@ -7,6 +7,8 @@
     <Compile Include="../../src/VTR/Services/PttController.cs" Link="PttController.cs" />
     <Compile Include="../../src/VTR/Services/VrSnapshot.cs" Link="VrSnapshot.cs" />
     <Compile Include="../../src/VTR/Services/BgmDucking.cs" Link="BgmDucking.cs" />
+    <Compile Include="../../src/VTR/Services/InputMapping.cs" Link="InputMapping.cs" />
+    <Compile Include="../../src/VTR/Services/ChannelAnnouncement.cs" Link="ChannelAnnouncement.cs" />
     <Compile Include="../../src/VTR/UI/Log.cs" Link="Log.cs" />
     <PackageReference Include="Livekit.Rtc.Dotnet" Version="0.1.4" />
   </ItemGroup>

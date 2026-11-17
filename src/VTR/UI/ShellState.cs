@@ -275,6 +275,9 @@ public class ShellState
             case "ptt": Talking = !Emergency && Target.Length > 0; break;
             case "emergency": Emergency = !Emergency; Talking = false; break;
             case "toggle":
+                // 输入来源可组合：扳机/握持/摇杆各自独立勾选，
+                // Match 要求所有已选的来源同时按下 —— 这就是组合键能力
+                // （例如「扳机+握持」才触发，防误触）。不要改成互斥。
                 Switches[value] = !Switches.GetValueOrDefault(value);
                 break;
             case "hand":
