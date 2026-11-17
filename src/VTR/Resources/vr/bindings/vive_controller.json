@@ -45,5 +45,6 @@
   "description": "",
   "name": "VTR Vive Default",
   "options": {},
-  "simulated_actions": []
+  "simulated_actions": [],
+  "app_key": "vtr.rz99.tacticalradio"
 }

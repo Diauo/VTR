@@ -8,9 +8,9 @@
     <LangVersion>latest</LangVersion>
     <RootNamespace>VTR</RootNamespace>
     <AssemblyName>VTR</AssemblyName>
-    <Version>1.5.5</Version>
-    <FileVersion>1.5.5</FileVersion>
-    <AssemblyVersion>1.5.5</AssemblyVersion>
+    <Version>1.5.6</Version>
+    <FileVersion>1.5.6</FileVersion>
+    <AssemblyVersion>1.5.6</AssemblyVersion>
     <!-- 分发形态：根目录只留 VTR.exe，其余运行时内容由单文件宿主自解压；
          openvr_api.dll 例外，放在 data/ 由 VrInputService 显式加载。 -->
     <PublishSingleFile>true</PublishSingleFile>

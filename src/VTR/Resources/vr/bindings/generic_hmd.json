@@ -1,0 +1,26 @@
+{
+  "name": "VTR HMD Default",
+  "controller_type": "generic_hmd",
+  "app_key": "vtr.rz99.tacticalradio",
+  "alias_info": {},
+  "description": "",
+  "bindings": {
+    "/actions/radio": {
+      "sources": [
+        {
+          "path": "/user/head/proximity",
+          "mode": "button",
+          "inputs": {
+            "click": {
+              "output": "/actions/radio/in/HeadsetOnHead"
+            }
+          }
+        }
+      ],
+      "haptics": [],
+      "poses": [],
+      "skeleton": [],
+      "chords": []
+    }
+  }
+}

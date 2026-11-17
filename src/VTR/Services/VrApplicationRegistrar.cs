@@ -41,31 +41,20 @@ internal static class VrApplicationRegistrar
 
             if (applications.IsApplicationInstalled(AppKey))
             {
-                // 已安装：只有当它指向别的目录（例如用户搬了文件夹、或多份部署）才重装。
-                // 每次启动都重装会不断改写 SteamVR 配置，属于不必要的副作用。
-                var buffer = new System.Text.StringBuilder(1024);
-                var propError = EVRApplicationError.None;
-                applications.GetApplicationPropertyString(AppKey,
-                    EVRApplicationProperty.WorkingDirectory_String, buffer, 1024, ref propError);
-                var currentDir = propError == EVRApplicationError.None ? buffer.ToString() : "";
-                var wantDir = Path.GetDirectoryName(Path.GetFullPath(manifestPath)) ?? "";
-                if (!PathsEqual(currentDir, wantDir))
-                {
-                    log($"VTR 已注册但目录不符（{currentDir} → {wantDir}），重装清单");
-                    try { applications.RemoveApplicationManifest(manifestPath); } catch { }
-                }
-                else
-                {
-                    // 已安装且目录正确：清单不用重装，但进程仍必须认领一次。
-                    // 认领是「本次会话」的事，每次启动都要做，和清单是否已安装无关。
-                    var claim = applications.IdentifyApplication(0, AppKey);
-                    log(claim == EVRApplicationError.None
-                        ? "已把当前进程认领为 " + AppKey
-                        : "认领进程到 app key 失败: " + claim);
-                    return claim == EVRApplicationError.None
-                        ? null
-                        : "进程认领失败: " + claim;
-                }
+                // 已安装：清单本身不用动，但进程仍必须认领一次。
+                // 认领是「本次会话」的事，每次启动都要做，和清单是否已安装无关。
+                //
+                // 这里不要用 WorkingDirectory_String 判断「目录是否变了」：
+                // 它是 manifest 里 binary_path 所在的目录（exe 目录），而 manifest 自己
+                // 住在 data\vr\ 下。拿两者比较永远不相等，就会每次启动都删了重装清单 ——
+                // 那会连带清掉 SteamVR 为该应用保存的绑定状态，正是「绑定总是不生效」的帮凶。
+                var claim = applications.IdentifyApplication(0, AppKey);
+                log(claim == EVRApplicationError.None
+                    ? "已把当前进程认领为 " + AppKey
+                    : "认领进程到 app key 失败: " + claim);
+                return claim == EVRApplicationError.None
+                    ? null
+                    : "进程认领失败: " + claim;
             }
 
             var error = applications.AddApplicationManifest(manifestPath, false);
@@ -98,16 +87,5 @@ internal static class VrApplicationRegistrar
             log("注册清单异常: " + ex.Message);
             return "注册 SteamVR 应用异常: " + ex.Message;
         }
-    }
-
-    /// <summary>SteamVR 里已注册的工作目录是否就是本目录（容忍尾部分隔符与大小写）。</summary>
-    static bool PathsEqual(string? a, string? b)
-    {
-        if (string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b)) return false;
-        static string Norm(string p) =>
-            Path.TrimEndingDirectorySeparator(Path.GetFullPath(p.Trim()))
-                .Replace('/', '\\');
-        try { return string.Equals(Norm(a), Norm(b), StringComparison.OrdinalIgnoreCase); }
-        catch { return false; }
     }
 }

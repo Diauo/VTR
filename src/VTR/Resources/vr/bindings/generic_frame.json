@@ -1,0 +1,16 @@
+{
+  "name": "VTR Frame Default",
+  "controller_type": "generic",
+  "app_key": "vtr.rz99.tacticalradio",
+  "alias_info": {},
+  "description": "",
+  "bindings": {
+    "/actions/radio": {
+      "sources": [],
+      "haptics": [],
+      "poses": [],
+      "skeleton": [],
+      "chords": []
+    }
+  }
+}

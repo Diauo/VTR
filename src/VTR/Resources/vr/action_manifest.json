@@ -19,6 +19,14 @@
     {
       "controller_type": "holographic_controller",
       "binding_url": "bindings/holographic_controller.json"
+    },
+    {
+      "controller_type": "generic_hmd",
+      "binding_url": "bindings/generic_hmd.json"
+    },
+    {
+      "controller_type": "generic",
+      "binding_url": "bindings/generic_frame.json"
     }
   ],
   "actions": [
@@ -51,6 +59,11 @@
       "name": "/actions/radio/in/GripRightPressed",
       "requirement": "optional",
       "type": "boolean"
+    },
+    {
+      "name": "/actions/radio/in/HeadsetOnHead",
+      "requirement": "optional",
+      "type": "boolean"
     }
   ],
   "action_sets": [
@@ -68,7 +81,8 @@
       "/actions/radio/in/GripLeft": "Left Grip",
       "/actions/radio/in/GripRight": "Right Grip",
       "/actions/radio/in/GripLeftPressed": "Left Grip (button)",
-      "/actions/radio/in/GripRightPressed": "Right Grip (button)"
+      "/actions/radio/in/GripRightPressed": "Right Grip (button)",
+      "/actions/radio/in/HeadsetOnHead": "Headset On Head"
     },
     {
       "language_tag": "zh_CN",
@@ -78,7 +92,8 @@
       "/actions/radio/in/GripLeft": "左手握持",
       "/actions/radio/in/GripRight": "右手握持",
       "/actions/radio/in/GripLeftPressed": "左手握持（按钮）",
-      "/actions/radio/in/GripRightPressed": "右手握持（按钮）"
+      "/actions/radio/in/GripRightPressed": "右手握持（按钮）",
+      "/actions/radio/in/HeadsetOnHead": "是否佩戴头显"
     }
   ]
 }
