@@ -25,8 +25,9 @@ internal sealed partial class MainForm : Form
     DateTime vrSampleAt;
     Recipe? currentRecipe;
     bool keyboardHeld, sideMouseHeld, buttonHeld, emergencyKeyHeld;
-    bool tempBorrowing, pumpingBorrow;
-    string? tempBorrowed, tempRevertTarget, desiredTx;
+    // 借用期间的配方切换是预期内的发射目标转移，不强制释键。
+    bool tempBorrowing;
+    readonly ChannelBorrowPump borrow;
     DateTime lastVrRetry;
     float micPeak;
     bool shuttingDown, cleanedUp;
@@ -55,6 +56,14 @@ internal sealed partial class MainForm : Form
         state.Modals.Add("login");
         if (config.Callsign.Length == 0) state.Modals.Add("callsign");
         control = new SessionController(client, app, ApplyRecipeAsync);
+        borrow = new ChannelBorrowPump(
+            select: target => control.ChangeChannelAsync("select", target),
+            actual: () => app.TxChannelId,
+            connected: () => app.Connected,
+            publisherReady: () => voice.PublisherReady,
+            transferring: active => tempBorrowing = active,
+            delay: ms => Task.Delay(ms),
+            settled: () => voice.SetTalking(ptt.IsOn));
         adminActions = new AdminActions(state, app, control, ShowToast);
         control.Changed += SyncState;
         control.Toast += ShowToast;
@@ -286,52 +295,11 @@ internal sealed partial class MainForm : Form
     // 借用不改变成员关系（只 select 已加入频道），也不走强制释键路径。
     void OnTemporaryChanged(string? channel)
     {
-        if (channel == null)
-        {
-            if (tempBorrowed != null)
-            {
-                desiredTx = tempRevertTarget;
-                tempBorrowed = tempRevertTarget = null;
-                PumpBorrow();
-            }
-            return;
-        }
+        if (channel == null) { borrow.Release(); _ = borrow.PumpAsync(); return; }
         bool inBroadcast = currentRecipe?.Talk is { } talkTarget && app.Channels.FirstOrDefault(c => c.Id == talkTarget.ChannelId)?.Kind == "broadcast";
         if (!app.Connected || inBroadcast || !app.Listening.Contains(channel)) return;
-        if (tempBorrowed == null && app.TxChannelId != channel) tempRevertTarget = app.TxChannelId;
-        tempBorrowed = channel;
-        desiredTx = channel;
-        PumpBorrow();
-    }
-    async void PumpBorrow()
-    {
-        if (pumpingBorrow) return;
-        pumpingBorrow = true;
-        try
-        {
-            for (int attempt = 0; desiredTx is string target && target != app.TxChannelId && attempt++ < 20; )
-            {
-                if (!app.Connected) break;
-                tempBorrowing = true;
-                try
-                {
-                    await control.ChangeChannelAsync("select", target);
-                    if (desiredTx == target && app.TxChannelId == target && app.Connected)
-                    {
-                        // 等新发射房间就绪再解除屏蔽，避免把预期内的交接当成安全事件。
-                        var deadline = DateTime.UtcNow.AddSeconds(10);
-                        while (!voice.PublisherReady && DateTime.UtcNow < deadline && desiredTx == target && app.Connected)
-                            await Task.Delay(50);
-                    }
-                }
-                finally { tempBorrowing = false; }
-                if (desiredTx != target || app.TxChannelId == target || !app.Connected) break;
-                await Task.Delay(120);
-            }
-            // 配方切换会静音房间，借用完成后按当前 PTT 状态恢复。
-            voice.SetTalking(ptt.IsOn);
-        }
-        finally { pumpingBorrow = false; }
+        borrow.Borrow(channel, app.TxChannelId);
+        _ = borrow.PumpAsync();
     }
     void OnUi(Action action)
     {
@@ -443,7 +411,7 @@ internal sealed partial class MainForm : Form
                     break;
                 case "logout":
                     ptt.ForceOff("已退出"); keyboardHeld = sideMouseHeld = buttonHeld = false; ptt.ReleaseSource(PttSource.ALL);
-                    tempBorrowed = tempRevertTarget = desiredTx = null;
+                    borrow.Reset();
                     await voice.LeaveAllAsync(); audio.StopCapture(); audio.StopPlayback(); StopBgms(); currentRecipe = null;
                     await this.control.LogoutAsync(); state.Modals.Clear(); state.Open("login"); state.ErrorText = ""; speakers.Clear(); remoteActivity.Clear(); break;
                 case "reconnect": this.control.Disconnect(); break;

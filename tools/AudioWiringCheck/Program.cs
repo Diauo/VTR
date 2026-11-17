@@ -220,6 +220,77 @@ Check(ChannelAnnouncement.Speaks(ChannelAnnouncement.Short) && ChannelAnnounceme
 Check(ChannelAnnouncement.Beeps(ChannelAnnouncement.BeepThenShort) && ChannelAnnouncement.Speaks(ChannelAnnouncement.BeepThenShort), "Combined mode must beep then speak");
 Check(Enumerable.Range(0, 5).Count(ChannelAnnouncement.Speaks) == 3, "Exactly three of the five modes speak");
 
+// ── 临时频道借用：松手必须切回原频道 ──────────────────────────────
+// 真实故障：松开按键后偶尔切不回原频道。原因是归还请求在泵的 await 期间
+// 被「泵已在跑」挡掉，泵随后直接 break，再没人推一次。
+// 这里用可控延迟的假 select 精确复现那个窗口。
+{
+    string? actual = "指挥";
+    int selects = 0;
+    bool connected = true, publisher = true;
+    var holds = new List<TaskCompletionSource>();
+    var pump = new ChannelBorrowPump(
+        select: target =>
+        {
+            selects++;
+            // 只有「借用」那一次真的挂起，用来制造「请求在途时松手」的窗口；
+            // 后续 select 立刻完成，否则测试自己会永远等不到归还包。
+            if (selects == 1)
+            {
+                var tcs = new TaskCompletionSource();
+                holds.Add(tcs);
+                return tcs.Task.ContinueWith(_ => { actual = target; }, TaskScheduler.Default);
+            }
+            actual = target;
+            return Task.CompletedTask;
+        },
+        actual: () => actual,
+        connected: () => connected,
+        publisherReady: () => publisher,
+        transferring: _ => { },
+        delay: _ => Task.CompletedTask,
+        settled: () => { });
+
+    // 借用：按住 → 切到临时频道
+    pump.Borrow("后勤", actual);
+    var borrowRun = pump.PumpAsync();
+    Check(selects == 1, "Borrow must issue exactly one select");
+
+    // 关键时序：借用请求还没完成时松开按键。
+    // 归还必须被登记，而不是因为「泵在跑」被永久丢弃。
+    pump.Release();
+    Check(pump.Desired == "指挥", "Release must retarget to the channel we came from");
+    var releaseRun = pump.PumpAsync();
+
+    holds[0].SetResult();
+    await borrowRun;
+    await releaseRun;
+
+    Check(actual == "指挥", "Releasing must return to the original channel (the field bug)");
+    Check(selects >= 2, "Release must issue its own select instead of being swallowed");
+
+    // 重复松开不能把归还目标记成临时频道，也不能重复发包
+    actual = "指挥"; selects = 0;
+    pump.Reset();
+    pump.Borrow("后勤", actual);
+    pump.Borrow("后勤", actual);
+    Check(pump.RevertTarget == "指挥", "Repeated borrow must keep the first revert target");
+
+    // 连续切换：借用 A → 借用 B → 归还，必须回到借用前的频道
+    pump.Reset(); actual = "指挥";
+    pump.Borrow("后勤", actual);
+    pump.Borrow("医疗", actual);
+    Check(pump.RevertTarget == "指挥", "Switching between temporary channels must not adopt a temporary one as home");
+    pump.Release();
+    Check(pump.Desired == "指挥", "Release after switching targets must still go home");
+
+    // 断开连接时泵必须停手，不能空转
+    connected = false;
+    pump.Reset(); actual = "指挥"; pump.Borrow("后勤", actual); selects = 0;
+    await pump.PumpAsync();
+    Check(selects == 0, "Disconnected pump must not issue selects");
+}
+
 Console.WriteLine($"PASS {checks} audio / PTT / retry checks (fake transport, no device claims)");
 
 sealed class FakeRoom(Action<FakeRoom> connected) : IVoiceRoomConnection
