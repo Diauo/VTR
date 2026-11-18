@@ -44,6 +44,8 @@ public sealed class AppConfig
     public Dictionary<string, string> TempSounds { get; set; } = new();
     public int TempFeedback { get; set; } = 1;
     public Dictionary<string, string> ChannelPans { get; set; } = new();
+    public string RadioEffect { get; set; } = "off";
+    public Dictionary<string, string> RadioEffectChannels { get; set; } = new();
 
     public int BgmVolume { get; set; } = 65;
     public bool BgmLocal { get; set; } = true;
@@ -128,6 +130,11 @@ public sealed class AppConfig
                         try { cfg.ChannelPans = JsonSerializer.Deserialize<Dictionary<string, string>>(v) ?? new(); }
                         catch (JsonException) { cfg.ChannelPans = new(); }
                         break;
+                    case "radio_effect": cfg.RadioEffect = v is "walkie" or "combine" ? v : "off"; break;
+                    case "radio_effect_channels":
+                        try { cfg.RadioEffectChannels = JsonSerializer.Deserialize<Dictionary<string, string>>(v) ?? new(); }
+                        catch (JsonException) { cfg.RadioEffectChannels = new(); }
+                        break;
                     case "short_names": cfg.ShortNames = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(v) ?? new(); break;
                     case "api": cfg.ServerApi = v; break;
                     case "callsign": cfg.Callsign = v; break;
@@ -174,6 +181,8 @@ public sealed class AppConfig
         sb.AppendLine("temp_sounds=" + JsonSerializer.Serialize(TempSounds));
         sb.AppendLine("temp_feedback=" + TempFeedback);
         sb.AppendLine("channel_pans=" + JsonSerializer.Serialize(ChannelPans));
+        sb.AppendLine("radio_effect=" + RadioEffect);
+        sb.AppendLine("radio_effect_channels=" + JsonSerializer.Serialize(RadioEffectChannels));
         sb.AppendLine("cache_limit_mb=" + CacheLimitMb);
         sb.AppendLine("mapping=" + string.Join(',', Mapping));
         sb.AppendLine("short_names=" + System.Text.Json.JsonSerializer.Serialize(ShortNames));

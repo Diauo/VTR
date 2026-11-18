@@ -65,18 +65,24 @@ ISampleProvider Chain(float[] pcm, RadioTone tone)
     float off = RmsOf(Chain(pcm, RadioTone.Off), n);
     Check(Math.Abs(raw - off) < 0.001f, $"off tone must be transparent (raw={raw:F4} off={off:F4})");
     Console.WriteLine($"关闭档: 原样={raw:F4} 效果后={off:F4}");
+    var source = new RawPcm(pcm, SR);
+    Check(ReferenceEquals(RadioEffectChain.BuildMono(source, RadioTone.Off), source), "off must not wrap the mono source");
+    Check(RadioEffectChain.BuildMono(new RawPcm(pcm, SR), RadioTone.WalkieTalkie).WaveFormat.Channels == 1, "BuildMono must preserve mono for panning");
+    var stereo = new float[n * 2];
+    Check(Chain(pcm, RadioTone.Off).Read(stereo, 0, stereo.Length) == stereo.Length, "off must preserve sample count");
+    Check(Enumerable.Range(0, n).All(i => stereo[2 * i] == pcm[i] && stereo[2 * i + 1] == pcm[i]), "off stereo output must be sample-exact");
 }
 
 // ── 饱和必须压住峰值，且不产生 NaN ─────────────────────────
 {
     int n = SR / 4;
-    var loud = Sine(1000, n).Select(x => x * 6f).ToArray();   // 故意过载
+    var loud = Sine(1000, n).Select(x => x * 12f).ToArray();   // 故意过载
     var sp = Chain(loud, RadioTone.Combine);
     var buf = new float[n * sp.WaveFormat.Channels];
     int got = sp.Read(buf, 0, buf.Length);
     Check(got > 0, "saturation must produce output");
     for (int i = 0; i < got; i++)
-        Check(!float.IsNaN(buf[i]) && !float.IsInfinity(buf[i]) && Math.Abs(buf[i]) <= 1.5f,
+        Check(!float.IsNaN(buf[i]) && !float.IsInfinity(buf[i]) && Math.Abs(buf[i]) <= 1.0f,
             "saturated samples must stay finite and bounded");
     Console.WriteLine($"饱和: 输入峰值6.0 输出峰值={buf.Take(got).Max(Math.Abs):F3}");
 }

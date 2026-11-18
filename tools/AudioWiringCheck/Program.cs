@@ -514,6 +514,136 @@ panShell.Live.Listening.Clear();
 panShell.ContextMenu(new VTR.UI.Hit { Action = "channel", Value = "voice" }, new());
 Check(panShell.MenuItems.All(i => i.Action != "channel-pan"), "Unlistened voice must not offer pan menu");
 
+// Exercise the complete receive graph with PCM, including the stereo panner.
+short[] RadioPcm(int hz, int start, int count = AudioService.FrameSamples) => Enumerable.Range(start, count)
+    .Select(i => (short)(Math.Sin(2 * Math.PI * hz * i / AudioService.SampleRate) * 16000)).ToArray();
+float RadioRms(float[] samples) => (float)Math.Sqrt(samples.Average(v => (double)v * v));
+float[] ReadRadio(AudioService audio, NAudio.Wave.ISampleProvider mixer, string key, int hz)
+{
+    var output = new float[AudioService.FrameSamples * 2 * 25];
+    for (int frame = 0; frame < 25; frame++)
+    {
+        audio.PushRemote(key, RadioPcm(hz, frame * AudioService.FrameSamples));
+        int offset = frame * AudioService.FrameSamples * 2;
+        Check(mixer.Read(output, offset, AudioService.FrameSamples * 2) == AudioService.FrameSamples * 2,
+            "Radio receive graph must retain every PCM frame");
+    }
+    Check(output.All(float.IsFinite), "Radio receive graph must stay finite");
+    return output;
+}
+float[] RenderRadio(string fallback, int hz, string channel = "red", string? preset = null, string pan = "center")
+{
+    using var audio = new AudioService();
+    audio.SetVoiceChannels(["red", "blue"]);
+    audio.SetBroadcastChannels(["broadcast"]);
+    audio.ApplyRadioEffects(preset == null ? new Dictionary<string, string>() : new() { [channel] = preset }, fallback);
+    audio.SetChannelPan(channel, pan);
+    var mixer = audio.CreatePlaybackMixer();
+    audio.AddRemote(channel + "|person");
+    return ReadRadio(audio, mixer, channel + "|person", hz);
+}
+var radioOff = RenderRadio("off", 1200, pan: "left");
+Check(Enumerable.Range(0, radioOff.Length / 2).All(i => radioOff[i * 2] == RadioPcm(1200, i, 1)[0] / 32768f && Math.Abs(radioOff[i * 2 + 1]) < 1e-7f),
+    "Off must preserve every PCM sample exactly with no filtering or noise");
+Check(RenderRadio("off", 0).All(v => v == 0), "Off silence must have no noise");
+var walkieMid = RenderRadio("walkie", 1200);
+var walkieLow = RenderRadio("walkie", 80);
+var walkieHigh = RenderRadio("walkie", 12000);
+Check(RadioRms(walkieMid) > .2f, "Walkie must retain 1.2kHz speech band");
+Check(RadioRms(walkieLow) < RadioRms(walkieMid) * .15f && RadioRms(walkieLow) < RadioRms(RenderRadio("off", 80)) * .2f,
+    "Walkie must attenuate 80Hz");
+Check(RadioRms(walkieHigh) < RadioRms(walkieMid) * .15f && RadioRms(walkieHigh) < RadioRms(RenderRadio("off", 12000)) * .2f,
+    "Walkie must attenuate 12kHz");
+var combineMid = RenderRadio("combine", 1200);
+Check(Math.Abs(RadioRms(combineMid) - RadioRms(walkieMid)) > .03f, "Combine must sound measurably different from walkie");
+Check(RenderRadio("combine", 1200, preset: "off", pan: "left").SequenceEqual(radioOff), "Channel off must override global combine");
+Check(RenderRadio("off", 1200, preset: "walkie").SequenceEqual(walkieMid), "Channel walkie must override global off");
+Check(RenderRadio("walkie", 1200, preset: "combine").SequenceEqual(combineMid), "Channel combine must override global walkie");
+Check(RenderRadio("walkie", 1200, "blue").SequenceEqual(walkieMid), "Channel without override must inherit global default");
+Check(RenderRadio("walkie", 1200, "unknown").SequenceEqual(walkieMid), "Unknown channel must use global default");
+Check(RenderRadio("walkie", 1200, "").SequenceEqual(walkieMid), "Empty channel prefix must use global default");
+var centeredOff = RenderRadio("off", 1200);
+Check(RenderRadio("combine", 1200, "broadcast", "walkie").SequenceEqual(centeredOff), "Broadcast must bypass both global and channel effects");
+var pannedRadio = RenderRadio("walkie", 80, pan: "left");
+Check(Enumerable.Range(0, pannedRadio.Length / 2).All(i => Math.Abs(pannedRadio[2 * i + 1]) < 1e-7f) && RadioRms(pannedRadio) > .001f,
+    "Walkie and its noise must remain entirely in left channel");
+Check(RadioRms(pannedRadio) < RadioRms(RenderRadio("off", 80, pan: "left")) * .2f,
+    "Left pan and walkie frequency response must both apply");
+using (var audio = new AudioService())
+{
+    audio.SetVoiceChannels(["red", "blue"]);
+    audio.ApplyChannelPans(new Dictionary<string, string> { ["red"] = "left", ["blue"] = "right" });
+    audio.ApplyRadioEffects(new Dictionary<string, string> { ["red"] = "off" }, "walkie");
+    var mixer = audio.CreatePlaybackMixer();
+    audio.AddRemote("red|alice"); audio.AddRemote("blue|bob");
+    var output = new float[AudioService.FrameSamples * 2];
+    for (int frame = 0; frame < 10; frame++)
+    {
+        var pcm = RadioPcm(80, frame * AudioService.FrameSamples);
+        audio.PushRemote("red|alice", pcm); audio.PushRemote("blue|bob", pcm);
+        mixer.Read(output, 0, output.Length);
+        var left = output.Where((_, i) => i % 2 == 0).ToArray();
+        var right = output.Where((_, i) => i % 2 == 1).ToArray();
+        Check(left.Zip(pcm).All(pair => Math.Abs(pair.First - pair.Second / 32768f) < 1e-7f),
+            "Simultaneous channel override must remain transparent independently of global effect");
+        Check(RadioRms(right) < RadioRms(left) * .2f, "Uncovered simultaneous channel must still use global walkie");
+    }
+}
+using (var audio = new AudioService())
+{
+    audio.SetVoiceChannels(["red"]);
+    var mixer = audio.CreatePlaybackMixer();
+    audio.AddRemote("red|person");
+    var inputs = mixer.MixerInputs.ToArray();
+    Check(ReadRadio(audio, mixer, "red|person", 1200).SequenceEqual(centeredOff), "Existing stream starts transparent");
+    audio.SetRadioEffect("red", "walkie");
+    Check(ReadRadio(audio, mixer, "red|person", 1200).SequenceEqual(walkieMid), "SetRadioEffect must affect the existing stream on its next read");
+    audio.SetRadioEffect("red", "combine");
+    Check(ReadRadio(audio, mixer, "red|person", 1200).SequenceEqual(combineMid), "Existing stream must immediately switch to combine");
+    audio.SetRadioEffect("red", "off");
+    Check(ReadRadio(audio, mixer, "red|person", 1200).SequenceEqual(centeredOff), "Switching off must immediately discard filter tails and noise");
+    audio.ApplyRadioEffects(new Dictionary<string, string>(), "walkie");
+    Check(RadioRms(ReadRadio(audio, mixer, "red|person", 80)) < .04f, "Changing global default must update existing stream and remove old override");
+    Check(inputs.SequenceEqual(mixer.MixerInputs), "Preset changes must preserve mixer inputs and remote PCM buffer");
+    audio.SetBroadcastChannels(["red"]);
+    Check(ReadRadio(audio, mixer, "red|person", 1200).SequenceEqual(centeredOff), "Retyping existing channel as broadcast must immediately bypass effects");
+    audio.SetRadioEffect("red", "combine");
+    Check(ReadRadio(audio, mixer, "red|person", 1200).SequenceEqual(centeredOff), "Direct preset setter must not affect broadcast");
+    audio.SetBroadcastChannels([]);
+    Check(RadioRms(ReadRadio(audio, mixer, "red|person", 1200)) > RadioRms(walkieMid) + .03f, "Retyping broadcast as voice must restore its preference");
+    mixer = audio.CreatePlaybackMixer();
+    Check(ReadRadio(audio, mixer, "red|person", 1200).SequenceEqual(combineMid), "Playback restart must restore presets and known streams");
+    audio.SetRadioEffect("red", "invalid");
+    Check(ReadRadio(audio, mixer, "red|person", 1200).SequenceEqual(centeredOff), "Invalid preset must safely bypass effects");
+    audio.RemoveRemote("red|person");
+    Check(mixer.MixerInputs.Count() == 1, "Removing radio stream must remove its mixer input");
+}
+using (var audio = new AudioService())
+{
+    audio.ApplyRadioEffects(new Dictionary<string, string>(), "combine");
+    var mixer = audio.CreatePlaybackMixer();
+    var monitor = (NAudio.Wave.BufferedWaveProvider)typeof(AudioService).GetField("_monitorBuf", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(audio)!;
+    var pcm = RadioPcm(80, 0); var bytes = new byte[pcm.Length * 2]; Buffer.BlockCopy(pcm, 0, bytes, 0, bytes.Length);
+    monitor.AddSamples(bytes, 0, bytes.Length);
+    var output = new float[pcm.Length * 2]; mixer.Read(output, 0, output.Length);
+    Check(Enumerable.Range(0, pcm.Length).All(i => output[2 * i] == pcm[i] / 32768f && output[2 * i + 1] == output[2 * i]),
+        "Global radio effects must not affect microphone monitoring");
+}
+panShell.Live.Listening.UnionWith(["voice", "broadcast"]);
+panShell.RadioEffect = "combine";
+panShell.ContextMenu(new VTR.UI.Hit { Action = "channel", Value = "voice" }, new());
+Check(panShell.MenuItems.Count(i => i.Action == "channel-effect") == 3, "Listening voice must offer three effect presets");
+Check(panShell.MenuItems.FindIndex(i => i.Action == "channel-effect") > panShell.MenuItems.FindLastIndex(i => i.Action == "channel-pan"), "Effects must appear below pan choices");
+Check(panShell.MenuItems.Single(i => i.Action == "channel-effect" && i.Text.StartsWith("✓ ")).Value == "voice|combine", "Menu must check inherited global effect");
+foreach (var id in new[] { "broadcast", "voice", "missing" })
+{
+    if (id == "voice") panShell.Live.Listening.Remove(id);
+    panShell.ContextMenu(new VTR.UI.Hit { Action = "channel", Value = id }, new());
+    Check(panShell.MenuItems.All(i => i.Action != "channel-effect"), "Broadcast, unlistened and unknown channels must not offer effects");
+    panShell.Activate(new VTR.UI.Hit { Action = "channel-effect", Value = id + "|walkie" });
+    Check(!panShell.RadioEffectChannels.ContainsKey(id), "Stale effect actions must be rejected for ineligible channels");
+}
+
 Console.WriteLine($"PASS {checks} audio / PTT / retry checks (fake transport, no device claims)");
 
 sealed class FakeRoom(Action<FakeRoom> connected) : IVoiceRoomConnection

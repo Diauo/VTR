@@ -51,6 +51,7 @@ internal sealed partial class MainForm : Form
         state.Live = app;
         preferences = new LocalPreferences(config, state); preferences.Load();
         audio.ApplyChannelPans(config.ChannelPans);
+        audio.ApplyRadioEffects(config.RadioEffectChannels, config.RadioEffect);
         preferences.LoadDevices(AudioService.InputDevices(), AudioService.OutputDevices());
         state.Fields["address"] = Environment.GetEnvironmentVariable("VTR_CONTROL_URL") ?? config.ServerApi;
         audio.InputDeviceNumber = preferences.DeviceNumber("input"); audio.OutputDeviceNumber = preferences.DeviceNumber("output");
@@ -324,6 +325,7 @@ internal sealed partial class MainForm : Form
         state.RoomStatus = currentRecipe == null ? "talk 0 / listen 0 / bindings 0" :
             $"talk {(currentRecipe.Talk != null && connected.Contains(currentRecipe.Talk.ChannelId) ? 1 : 0)} / listen {(currentRecipe.Listen ?? []).DistinctBy(r => r.ChannelId).Count(r => connected.Contains(r.ChannelId))} / bindings {currentRecipe.Bindings.DistinctBy(r => r.ChannelId).Count(r => connected.Contains(r.ChannelId))}";
         state.MediaReconnecting = app.Connected && connected.Count < voice.RoomCount;
+        audio.SetBroadcastChannels(app.Channels.Where(c => c.Kind == "broadcast").Select(c => c.Id));
         audio.SetVoiceChannels(app.Channels.Where(c => c.Kind != "broadcast").Select(c => c.Id));
         LiveShell.Sync(state, app, m => speakers.TryGetValue(m.ChannelId + "|" + m.Identity, out var sample) && sample.Until > DateTime.UtcNow ? sample.Peak : 0);
         // 广播页只能从广播频道进入；离开广播就回大厅（v1.5）。
@@ -336,6 +338,7 @@ internal sealed partial class MainForm : Form
         // 借用期间的配方切换是预期内的发射目标转移，不强制释键；
         // 权限/媒体资格仍由安全块兜底。
         if (!tempBorrowing) ptt.ReleaseForRouteChange("频道配方更新，请释放 PTT");
+        audio.SetBroadcastChannels(app.Channels.Where(c => c.Kind == "broadcast").Select(c => c.Id));
         audio.SetVoiceChannels(app.Channels.Where(c => c.Kind != "broadcast").Select(c => c.Id));
         currentRecipe = recipe;
         await voice.ApplyRecipeAsync(recipe.Rooms(), session.Identity, session.ServerWs);
@@ -452,6 +455,7 @@ internal sealed partial class MainForm : Form
                 case "reconnect": this.control.Disconnect(); break;
                 case "click" when hit.Value == "save-settings":
                     preferences.SaveSettings();
+                    audio.ApplyRadioEffects(config.RadioEffectChannels, config.RadioEffect);
                     ApplyBgmCacheLimit();
                     audio.SetInputDevice(preferences.DeviceNumber("input")); audio.StopPlayback();
                     audio.OutputDeviceNumber = preferences.DeviceNumber("output");
@@ -461,14 +465,16 @@ internal sealed partial class MainForm : Form
                 case "click" when hit.Value == "cancel-settings":
                     preferences.Load();
                     audio.ApplyChannelPans(config.ChannelPans);
+                    audio.ApplyRadioEffects(config.RadioEffectChannels, config.RadioEffect);
                     preferences.LoadDevices(AudioService.InputDevices(), AudioService.OutputDevices()); ApplyBgmCacheLimit(); ShowToast("已取消更改"); break;
                 case "click" when hit.Value == "tone":
                     if (!audio.PlayTestTone()) ShowToast("音频输出未就绪"); break;
-                case "channel-pan": case "temporary-sound":
+                case "channel-pan": case "channel-effect": case "radio-effect": case "temporary-sound":
                 case "toggle" when hit.Value == "temp-feedback":
                     state.Activate(hit);
                     preferences.SaveAudioPreferences();
                     audio.ApplyChannelPans(config.ChannelPans);
+                    audio.ApplyRadioEffects(config.RadioEffectChannels, config.RadioEffect);
                     channelSounds.Enabled = config.TempFeedback != 0;
                     if (!channelSounds.Enabled) channelSounds.Stop();
                     break;

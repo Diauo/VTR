@@ -9,6 +9,7 @@
     <Compile Include="../../src/VTR/Config/CredentialStore.cs" Link="CredentialStore.cs" />
     <Compile Include="../../src/VTR/Config/DeviceIdentity.cs" Link="DeviceIdentity.cs" />
 
+    <Compile Include="../../src/VTR/Services/RadioEffectChain.cs" Link="RadioEffectChain.cs" />
     <Compile Include="../../src/VTR/Services/AudioService.cs" Link="AudioService.cs" />
     <Compile Include="../../src/VTR/Services/RoomVoice.cs" Link="RoomVoice.cs" />
     <Compile Include="../../src/VTR/Services/VoiceRoomConnection.cs" Link="VoiceRoomConnection.cs" />

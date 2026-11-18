@@ -15,7 +15,12 @@ public static class RadioEffectChain
 {
     /// <summary>串联：单声道进，立体声出（保持与混音器一致的声道数）。</summary>
     public static ISampleProvider Build(ISampleProvider mono, RadioTone tone)
+        => new MonoToStereoSampleProvider(BuildMono(mono, tone));
+
+    /// <summary>保持单声道，让接收链在效果之后统一分配声像。</summary>
+    public static ISampleProvider BuildMono(ISampleProvider mono, RadioTone tone)
     {
+        if (tone == RadioTone.Off) return mono;
         // 1) 带通：先把电话频段以外的内容切掉，这是无线电味的主要来源。
         ISampleProvider signal = mono;
         signal = new BiQuadSampleFilter(signal, 1, () => BiQuadFilter.HighPassFilter(MicFrames.SampleRate, tone.HighPassHz, 0.7f));
@@ -26,9 +31,35 @@ public static class RadioEffectChain
         if (tone.Drive > 1.0f) signal = new SaturationProvider(signal, tone.Drive, tone.CrushBits);
         // 4) 底噪：无线电不可能安静，静音时也要有嘶嘶声。
         if (tone.Noise > 0f) signal = new NoiseProvider(signal, tone.Noise);
-        // 5) 单声道转立体声，进混音器。
-        return new MonoToStereoSampleProvider(signal);
+        return signal;
     }
+}
+
+/// <summary>预先建立各预设，切换时不触碰 mixer，也不在音频线程分配滤波器。</summary>
+public sealed class MutableRadioEffect : ISampleProvider
+{
+    readonly ISampleProvider source, walkie, combine;
+    volatile ISampleProvider selected;
+
+    public MutableRadioEffect(ISampleProvider mono, string preset)
+    {
+        source = mono;
+        walkie = RadioEffectChain.BuildMono(mono, RadioTone.WalkieTalkie);
+        combine = RadioEffectChain.BuildMono(mono, RadioTone.Combine);
+        selected = source;
+        SetPreset(preset);
+    }
+
+    public void SetPreset(string preset) => selected = preset switch
+    {
+        "walkie" => walkie,
+        "combine" => combine,
+        _ => source,
+    };
+
+    public WaveFormat WaveFormat => source.WaveFormat;
+    // 每次 Read 只取一次引用，避免同一块 PCM 中途改变预设；off 直接读取原始源。
+    public int Read(float[] buffer, int offset, int count) => selected.Read(buffer, offset, count);
 }
 
 /// <summary>一套无线电音色参数。不同预设只是这组数字不同。</summary>
@@ -131,7 +162,8 @@ public sealed class NoiseProvider : ISampleProvider
     {
         int read = source.Read(buffer, offset, count);
         for (int i = 0; i < read; i++)
-            buffer[offset + i] += (float)((rng.NextDouble() * 2 - 1) * level);
+            // 先为底噪留余量，饱和到 ±1 的信号也不会因叠加噪声超出满幅。
+            buffer[offset + i] = buffer[offset + i] * (1 - level) + (float)((rng.NextDouble() * 2 - 1) * level);
         return read;
     }
 }

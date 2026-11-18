@@ -28,6 +28,8 @@ public sealed class LocalPreferences(AppConfig config, ShellState state)
         state.Switches["temp-feedback"] = config.TempFeedback != 0;
         state.TempSounds.Clear(); foreach (var pair in config.TempSounds) state.TempSounds[pair.Key] = pair.Value;
         state.ChannelPans.Clear(); foreach (var pair in config.ChannelPans) state.ChannelPans[pair.Key] = pair.Value;
+        state.RadioEffect = config.RadioEffect;
+        state.RadioEffectChannels.Clear(); foreach (var pair in config.RadioEffectChannels) state.RadioEffectChannels[pair.Key] = pair.Value;
         state.Choices["announce"] = Announcements[Math.Clamp(config.Feedback, 0, 4)];
         state.TemporaryChannels.Clear(); state.TemporaryChannels.AddRange(config.TemporaryChannels.Distinct());
         foreach (var key in state.Switches.Keys.Where(k => k.StartsWith("map:") || k.StartsWith("temp:")).ToArray()) state.Switches.Remove(key);
@@ -69,6 +71,8 @@ public sealed class LocalPreferences(AppConfig config, ShellState state)
         config.TempFeedback = state.Switches.GetValueOrDefault("temp-feedback") ? 1 : 0;
         config.TempSounds = new(state.TempSounds);
         config.ChannelPans = new(state.ChannelPans);
+        config.RadioEffect = state.RadioEffect;
+        config.RadioEffectChannels = new(state.RadioEffectChannels);
         config.Save(path);
     }
 
@@ -80,6 +84,7 @@ public sealed class LocalPreferences(AppConfig config, ShellState state)
         config.RememberLogin = state.Switches["remember"]; config.AutoLogin = state.Switches["auto"];
         config.BgmVolume = Math.Clamp((int)state.Sliders["volume"], 0, 100);
         config.BgmLocal = state.Switches.GetValueOrDefault("bgm-local");
+        config.RadioEffect = state.RadioEffect;
         SaveLogin(); config.Save(path);
     }
     public void SaveLogin()

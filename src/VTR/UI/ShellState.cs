@@ -16,6 +16,14 @@ public class ShellState
     public AppState? Live;
     public readonly Dictionary<string, string> TempSounds = new();
     public readonly Dictionary<string, string> ChannelPans = new();
+    public string RadioEffect = "off";
+    public readonly Dictionary<string, string> RadioEffectChannels = new();
+    public static string EffectLabel(string preset) => preset switch { "walkie" => "对讲机", "combine" => "联合军", _ => "关" };
+    public string ChannelEffect(string id)
+    {
+        var preset = RadioEffectChannels.GetValueOrDefault(id, RadioEffect);
+        return preset is "walkie" or "combine" ? preset : "off";
+    }
     static readonly string[] TemporarySounds = ["", "ding", "pop", "buzz", "click", "radio"];
     public bool CanPan(string id) => Live != null
         ? Live.Listening.Contains(id) && Live.Channels.Any(c => c.Id == id && c.Kind != "broadcast")
@@ -26,6 +34,8 @@ public class ShellState
         if (!CanPan(id)) return;
         foreach (var (pan, label) in new[] { ("left", "左"), ("center", "中"), ("right", "右") })
             MenuItems.Add(((ChannelPan(id) == pan ? "✓ " : "") + "声道：" + label, "channel-pan", id + "|" + pan, true));
+        foreach (var preset in new[] { "off", "walkie", "combine" })
+            MenuItems.Add(((ChannelEffect(id) == preset ? "✓ " : "") + "音效：" + EffectLabel(preset), "channel-effect", id + "|" + preset, true));
     }
     public List<BgmTrackRow> BgmTracks = [];
     public int BgmScroll;
@@ -266,6 +276,14 @@ public class ShellState
                 var panParts = value.Split('|', 2);
                 if (panParts.Length == 2 && CanPan(panParts[0]) && panParts[1] is "left" or "center" or "right")
                     ChannelPans[panParts[0]] = panParts[1];
+                break;
+            case "radio-effect":
+                RadioEffect = RadioEffect switch { "off" => "walkie", "walkie" => "combine", _ => "off" };
+                break;
+            case "channel-effect":
+                var effectParts = value.Split('|', 2);
+                if (effectParts.Length == 2 && CanPan(effectParts[0]) && effectParts[1] is "off" or "walkie" or "combine")
+                    RadioEffectChannels[effectParts[0]] = effectParts[1];
                 break;
             case "temporary-sound":
                 if (!TemporaryChannels.Contains(value)) break;

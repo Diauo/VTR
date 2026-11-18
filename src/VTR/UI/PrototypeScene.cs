@@ -534,7 +534,8 @@ public static class PrototypeScene
             var optionRight = compact > 0 ? narrow[i + 1] : parts[i + 1] * w;
             c.Toggle(options[i], "", x + optionLeft, y + 552 - compact, optionRight - optionLeft - 2, selected: s.Choices["announce"] == options[i], action: "radio", value: "announce|" + options[i], round: true);
         }
-        c.Toggle("临时频道提示音 · " + (s.Switches.GetValueOrDefault("temp-feedback") ? "开" : "关"), "temp-feedback", x, y + 582 - compact, w);
+        c.Toggle("临时频道提示音 · " + (s.Switches.GetValueOrDefault("temp-feedback") ? "开" : "关"), "temp-feedback", x, y + 582 - compact, w - 200);
+        c.Button("无线电音效: " + ShellState.EffectLabel(s.RadioEffect), x + w - 192, y + 582 - compact, 192, "radio-effect", h: 24);
         c.Label(s.Live == null ? "当前识别：左手靠近 0.18m + 扳机" : s.VrDebug, x, y + 612 - compact, w, 16, 12);
         c.Label(s.Live == null ? "→ 发射（" + s.Target + "）" : s.VrDebugTarget, x, y + 628 - compact, w, 16, 12);
         if (s.VrUnavailable)
@@ -674,6 +675,7 @@ public static class PrototypeScene
         c.Label("音频输入", x, y + 48, 80, 30, 12); c.Dropdown("input", x + 90, y + 48, w - 90);
         c.Label("音频输出", x, y + 90, 80, 30, 12); c.Dropdown("output", x + 90, y + 90, w - 90);
         c.Button("测试音", x, y + 134, 92, "click", "tone"); c.Slider("音量", "volume", x, y + 180, w, 0, 100);
+        c.Button("无线电音效: " + ShellState.EffectLabel(s.RadioEffect), x + 100, y + 134, w - 100, "radio-effect");
         c.Slider("缓存上限", "cache", x, y + 230, w, 50, 1000);
         c.Button("立即清理", x, y + 270, 112, "click", "clear-cache");
         if (s.Live != null) c.Toggle("说话时降低 BGM 音量", "duck", x + 128, y + 270, w - 128);

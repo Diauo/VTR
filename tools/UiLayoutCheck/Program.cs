@@ -280,6 +280,45 @@ try
         pans.Activate(new Hit { Action = "channel-pan", Value = id + "|left" });
         Require(!pans.ChannelPans.ContainsKey(id), "Stale/ineligible pan action must be rejected");
     }
+    // Global default and per-channel overrides are local preferences, including explicit off.
+    var effects = DemoState.Fixture("settings");
+    var effectConfig = new VTR.Config.AppConfig { RememberLogin = false };
+    var effectPreferences = new LocalPreferences(effectConfig, effects); effectPreferences.Load();
+    Require(effects.RadioEffect == "off" && effectConfig.RadioEffectChannels.Count == 0, "Radio defaults must be off with no overrides");
+    foreach (var preset in new[] { "walkie", "combine", "off" })
+    {
+        Click(effects, "radio-effect"); effectPreferences.SaveAudioPreferences(audioPrefsPath);
+        Require(effects.RadioEffect == preset && VTR.Config.AppConfig.Load(audioPrefsPath).RadioEffect == preset, "Settings cycle must persist global radio preset");
+    }
+    effects.Page = "vr";
+    Click(effects, "radio-effect"); effectPreferences.SaveAudioPreferences(audioPrefsPath);
+    Require(effectConfig.RadioEffect == "walkie", "Radio cycle beside announcements must use the same global preference");
+    effects.RadioEffect = "combine"; effectPreferences.Load();
+    Require(effects.RadioEffect == "walkie", "Reload/cancel must restore saved radio default");
+    effects.RadioEffect = "combine"; effectPreferences.SaveSettings(audioPrefsPath);
+    Require(VTR.Config.AppConfig.Load(audioPrefsPath).RadioEffect == "combine", "Settings save must persist radio default");
+    effects.Page = "lobby"; effects.Live = pans.Live;
+    foreach (var preset in new[] { "off", "walkie", "combine" })
+    {
+        effects.ContextMenu(new Hit { Action = "channel", Value = "red" }, new PointF(950, 690));
+        Click(effects, "channel-effect", "red|" + preset); effectPreferences.SaveAudioPreferences(audioPrefsPath);
+        Require(VTR.Config.AppConfig.Load(audioPrefsPath).RadioEffectChannels["red"] == preset, "Channel effect must survive config round trip");
+        effects.ContextMenu(new Hit { Action = "channel", Value = "red" }, new PointF(950, 690));
+        Require(effects.MenuItems.Single(i => i.Action == "channel-effect" && i.Text.StartsWith("✓ ")).Value == "red|" + preset,
+            "Exactly the effective channel preset must be checked");
+        Draw(effects); effects.CloseMenu();
+    }
+    effects.RadioEffectChannels.Clear(); effectPreferences.Load();
+    Require(effects.RadioEffectChannels["red"] == "combine", "Preference loading must restore channel overrides");
+    foreach (var json in new[] { "broken", "[]", "null", "{\"red\":123}" })
+    {
+        File.WriteAllText(audioPrefsPath, "radio_effect_channels=" + json + "\nradio_effect=walkie\nchannel_pans={\"red\":\"left\"}\n");
+        var loaded = VTR.Config.AppConfig.Load(audioPrefsPath);
+        Require(loaded.RadioEffectChannels.Count == 0 && loaded.RadioEffect == "walkie" && loaded.ChannelPans["red"] == "left",
+            "Bad override JSON must fall back without losing subsequent preferences");
+    }
+    File.WriteAllText(audioPrefsPath, "radio_effect=unknown\n");
+    Require(VTR.Config.AppConfig.Load(audioPrefsPath).RadioEffect == "off", "Invalid global preset must fall back to off");
 }
 finally { File.Delete(audioPrefsPath); }
 Console.WriteLine($"V4_CHECK assertions={checks} failures=0");

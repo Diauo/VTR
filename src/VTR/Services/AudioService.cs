@@ -23,6 +23,55 @@ public sealed class AudioService : IDisposable
     private readonly object _mixGate = new();
     private readonly Dictionary<string, string> _channelPans = new();
     private readonly HashSet<string> _voiceChannels = new();
+    private readonly HashSet<string> _broadcastChannels = new();
+    private readonly Dictionary<string, string> _radioEffects = new();
+    private string _radioFallback = "off";
+
+    // 广播必须显式识别：未出现在语音列表的未知频道仍应使用全局音效。
+    public void SetBroadcastChannels(IEnumerable<string> channelIds)
+    {
+        lock (_mixGate)
+        {
+            var ids = channelIds.ToHashSet();
+            if (_broadcastChannels.SetEquals(ids)) return;
+            _broadcastChannels.Clear(); _broadcastChannels.UnionWith(ids);
+            UpdateRemoteEffects();
+        }
+    }
+
+    public void SetRadioEffect(string channelId, string preset)
+    {
+        lock (_mixGate)
+        {
+            if (!string.IsNullOrEmpty(channelId)) _radioEffects[channelId] = preset;
+            UpdateRemoteEffects();
+        }
+    }
+
+    public void ApplyRadioEffects(IReadOnlyDictionary<string, string> perChannel, string fallback)
+    {
+        lock (_mixGate)
+        {
+            _radioEffects.Clear();
+            foreach (var pair in perChannel) _radioEffects[pair.Key] = pair.Value;
+            _radioFallback = fallback;
+            UpdateRemoteEffects();
+        }
+    }
+
+    string EffectForRemote(string id)
+    {
+        var separator = id.IndexOf('|');
+        var channelId = separator > 0 ? id[..separator] : "";
+        if (_broadcastChannels.Contains(channelId)) return "off";
+        if (!_voiceChannels.Contains(channelId)) return _radioFallback;
+        return _radioEffects.GetValueOrDefault(channelId, _radioFallback);
+    }
+
+    void UpdateRemoteEffects()
+    {
+        foreach (var pair in _remote) pair.Value.Effect.SetPreset(EffectForRemote(pair.Key));
+    }
 
     // 频道类型来自控制层，不能仅凭本地配置让广播或已删除频道偏向一侧。
     public void SetVoiceChannels(IEnumerable<string> channelIds)
@@ -33,6 +82,7 @@ public sealed class AudioService : IDisposable
             if (_voiceChannels.SetEquals(ids)) return;
             _voiceChannels.Clear(); _voiceChannels.UnionWith(ids);
             UpdateRemotePans();
+            UpdateRemoteEffects();
         }
     }
 
@@ -73,6 +123,7 @@ public sealed class AudioService : IDisposable
     {
         public required BufferedWaveProvider Buffer;
         public required PanningSampleProvider Provider;
+        public required MutableRadioEffect Effect;
     }
 
     // 诊断计数：界面上直接看得到，省得每次靠猜
@@ -302,9 +353,10 @@ public sealed class AudioService : IDisposable
                 BufferDuration = TimeSpan.FromMilliseconds(200),
                 DiscardOnBufferOverflow = true, ReadFully = true,
             };
-            var provider = new PanningSampleProvider(buffer.ToSampleProvider()) { Pan = PanForRemote(id) };
+            var effect = new MutableRadioEffect(buffer.ToSampleProvider(), EffectForRemote(id));
+            var provider = new PanningSampleProvider(effect) { Pan = PanForRemote(id) };
             _mixer.AddMixerInput(provider);
-            var channel = new RemoteChannel { Buffer = buffer, Provider = provider };
+            var channel = new RemoteChannel { Buffer = buffer, Provider = provider, Effect = effect };
             _remote[id] = channel;
             return channel;
         }
