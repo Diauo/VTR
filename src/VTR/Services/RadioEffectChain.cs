@@ -1,0 +1,137 @@
+using NAudio.Dsp;
+using NAudio.Wave;
+using NAudio.Wave.SampleProviders;
+
+namespace VTR.Services;
+
+/// <summary>
+/// 把任意采样源串成一条无线电效果链。
+///
+/// 效果好坏的唯一标准是「听起来像从对讲机里出来的」：
+/// 带宽必须窄（人声对讲机大约 300–3000 Hz），
+/// 而且要有一点饱和与底噪，否则只是「变闷」而不是「无线电」。
+/// </summary>
+public static class RadioEffectChain
+{
+    /// <summary>串联：单声道进，立体声出（保持与混音器一致的声道数）。</summary>
+    public static ISampleProvider Build(ISampleProvider mono, RadioTone tone)
+    {
+        // 1) 带通：先把电话频段以外的内容切掉，这是无线电味的主要来源。
+        ISampleProvider signal = mono;
+        signal = new BiQuadSampleFilter(signal, 1, () => BiQuadFilter.HighPassFilter(MicFrames.SampleRate, tone.HighPassHz, 0.7f));
+        signal = new BiQuadSampleFilter(signal, 1, () => BiQuadFilter.LowPassFilter(MicFrames.SampleRate, tone.LowPassHz, 0.7f));
+        // 2) 共振峰：2 kHz 附近提一点，对讲机人声的「穿透感」就在这里。
+        signal = new BiQuadSampleFilter(signal, 1, () => BiQuadFilter.PeakingEQ(MicFrames.SampleRate, 2000f, 1.2f, tone.PeakDb));
+        // 3) 饱和 + 位深压缩：把动态压扁，产生那种「被压过的」失真。
+        if (tone.Drive > 1.0f) signal = new SaturationProvider(signal, tone.Drive, tone.CrushBits);
+        // 4) 底噪：无线电不可能安静，静音时也要有嘶嘶声。
+        if (tone.Noise > 0f) signal = new NoiseProvider(signal, tone.Noise);
+        // 5) 单声道转立体声，进混音器。
+        return new MonoToStereoSampleProvider(signal);
+    }
+}
+
+/// <summary>一套无线电音色参数。不同预设只是这组数字不同。</summary>
+public sealed record RadioTone(
+    string Name,
+    float HighPassHz,
+    float LowPassHz,
+    float PeakDb,
+    float Drive,
+    int CrushBits,
+    float Noise)
+{
+    public static readonly RadioTone Off = new("off", 20f, 20000f, 0f, 1f, 16, 0f);
+    // 常规对讲机：窄带、轻微饱和、可闻底噪。
+    public static readonly RadioTone WalkieTalkie = new("walkie", 380f, 3000f, 4.5f, 2.2f, 8, 0.006f);
+    // 联合军：更窄、更硬、带编码毛刺，金属感靠高位深的方波化。
+    public static readonly RadioTone Combine = new("combine", 500f, 2600f, 6.5f, 5.0f, 5, 0.010f);
+}
+
+/// <summary>
+/// 把一个 BiQuadFilter 包成 ISampleProvider。
+///
+/// NAudio 只提供滤波器本身，没有 provider 包装，所以这里自己做。
+/// 多个滤波器串联时，每个实例必须持有自己的 filter（有状态）。
+/// </summary>
+public sealed class BiQuadSampleFilter : ISampleProvider
+{
+    readonly ISampleProvider source;
+    readonly BiQuadFilter[] filters;
+
+    public BiQuadSampleFilter(ISampleProvider source, int channels, Func<BiQuadFilter> build)
+    {
+        this.source = source;
+        filters = new BiQuadFilter[channels];
+        // 每个声道一份独立的滤波器实例：BiQuad 是有状态的，共用会把两个声道串在一起。
+        for (int i = 0; i < channels; i++) filters[i] = build();
+    }
+
+    public WaveFormat WaveFormat => source.WaveFormat;
+
+    public int Read(float[] buffer, int offset, int count)
+    {
+        int read = source.Read(buffer, offset, count);
+        int channels = WaveFormat.Channels;
+        for (int i = 0; i < read; i++)
+        {
+            var f = filters[i % channels];
+            buffer[offset + i] = f.Transform(buffer[offset + i]);
+        }
+        return read;
+    }
+}
+
+/// <summary>软饱和 + 位深压缩，模拟被压过的无线电发射链。</summary>
+public sealed class SaturationProvider : ISampleProvider
+{
+    readonly ISampleProvider source;
+    readonly float drive;
+    readonly int bits;
+
+    public SaturationProvider(ISampleProvider source, float drive, int bits)
+    {
+        this.source = source;
+        this.drive = drive;
+        this.bits = Math.Clamp(bits, 2, 16);
+    }
+
+    public WaveFormat WaveFormat => source.WaveFormat;
+
+    public int Read(float[] buffer, int offset, int count)
+    {
+        int read = source.Read(buffer, offset, count);
+        float steps = (1 << (bits - 1)) - 1;
+        for (int i = 0; i < read; i++)
+        {
+            float v = (float)Math.Tanh(buffer[offset + i] * drive);
+            if (bits < 16) v = MathF.Round(v * steps) / steps;
+            buffer[offset + i] = v;
+        }
+        return read;
+    }
+}
+
+/// <summary>叠加恒定底噪。按源采样率推进，静音时也持续输出。</summary>
+public sealed class NoiseProvider : ISampleProvider
+{
+    readonly ISampleProvider source;
+    readonly float level;
+    readonly Random rng = new(99);
+
+    public NoiseProvider(ISampleProvider source, float level)
+    {
+        this.source = source;
+        this.level = level;
+    }
+
+    public WaveFormat WaveFormat => source.WaveFormat;
+
+    public int Read(float[] buffer, int offset, int count)
+    {
+        int read = source.Read(buffer, offset, count);
+        for (int i = 0; i < read; i++)
+            buffer[offset + i] += (float)((rng.NextDouble() * 2 - 1) * level);
+        return read;
+    }
+}
