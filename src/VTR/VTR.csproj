@@ -40,6 +40,13 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
     </None>
+    <!-- 内置提示音随包发布到 data\sounds\，与 data\vr\ 同一套约定；
+         运行时按名字查找，用户在设置里只填 ding / radio 这样的短名。 -->
+    <None Include="Resources/sounds/**/*">
+      <Link>data/sounds/%(RecursiveDir)%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </None>
   </ItemGroup>
   <ItemGroup>
     <None Include="../../runtime/win64/openvr_api.dll" Link="openvr_api.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
