@@ -69,8 +69,24 @@ async Task SelectAsync(string id)
 1. `ChangeChannelAsync` 可能被拒绝（无权进入、无发射权限、Busy、离线）。
    此时用户听到播报但频道并没切——**这是可接受的**（用户意图明确，播报代表"我要去这个台"），
    但必须在 Toast 里说明失败，且**不要**在失败后播报回退到旧台。
-   现有 `SessionController.ChangeChannelAsync` 已经有 `Toast?.Invoke(...)` 提前返回的路径，
-   保持原样即可，不要为它补播报。
+
+   **更好：播报前先做本地预检。** `ShellState` 里已经有权限信息，
+   不需要网络就能判断"这个台我进得去吗"：
+
+   ```csharp
+   var ch = state.Channels.FirstOrDefault(c => c.Id == id);
+   // 与 SessionController 的守卫同源，但不发起请求。
+   bool likelyOk = ch?.CanEnter == true
+       && (!state.Connected || (!state.Busy
+           && (ch.Kind == "broadcast" || ch.CanTransmit)));
+   if (likelyOk) AnnounceChannel(id);
+   ```
+
+   这样"进不去的台"根本不会响，用户听到播报就代表"确实在切"。
+   **注意**：预检只是为了避免误报，真正的守卫仍在 `SessionController` 里，
+   两处必须同源逻辑，但**不要在预检里 Toast**——Toast 归 `SessionController`。
+   如果预检和实际结果不一致（极小概率，如请求飞行中状态变化），
+   以 `SessionController` 的结果为准，不回滚播报。
 
 2. **同频道重复点击不应重复播报。** 点已经选中的频道，`SelectAsync` 仍会走一遍网络。
    播报提前后，连点两次会响两次。加去重：与 `ChannelSounds` 的同款 300ms 去重，
