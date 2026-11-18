@@ -451,6 +451,69 @@ Check(Enumerable.Range(0, 5).Count(ChannelAnnouncement.Speaks) == 3, "Exactly th
     }
 }
 
+// Inject mono PCM into the production playback graph; no sound card is opened.
+using (var audio = new AudioService())
+{
+    audio.SetVoiceChannels(["red", "blue"]);
+    audio.ApplyChannelPans(new Dictionary<string, string> { ["red"] = "left", ["blue"] = "left", ["broadcast"] = "right" });
+    var mixer = audio.CreatePlaybackMixer();
+    Check(mixer.WaveFormat.Channels == 2, "Playback mixer must be stereo");
+    var samples = Enumerable.Repeat((short)12000, 64).ToArray();
+    (float Left, float Right) Read(string key)
+    {
+        audio.AddRemote(key); audio.PushRemote(key, samples);
+        var output = new float[samples.Length * 2];
+        Check(mixer.Read(output, 0, output.Length) == output.Length, "Mono PCM must read successfully through stereo mixer");
+        return (output.Where((_, i) => i % 2 == 0).Max(Math.Abs), output.Where((_, i) => i % 2 == 1).Max(Math.Abs));
+    }
+    bool Left((float Left, float Right) v) => v.Left > .1f && v.Right < .00001f;
+    bool Right((float Left, float Right) v) => v.Right > .1f && v.Left < .00001f;
+    bool Center((float Left, float Right) v) => v.Left > .1f && v.Right > .1f && Math.Abs(v.Left - v.Right) < .00001f;
+    Check(Left(Read("red|alice")), "New remote must use left pan");
+    Check(Left(Read("blue|bob")), "Multiple channels may independently use left pan");
+    audio.SetChannelPan("red", "right");
+    Check(Right(Read("red|alice")), "SetChannelPan must update existing remote immediately");
+    Check(Left(Read("blue|bob")), "Changing red must not change blue");
+    audio.ApplyChannelPans(new Dictionary<string, string> { ["red"] = "center", ["blue"] = "right", ["broadcast"] = "left", ["unknown"] = "left" });
+    Check(Center(Read("red|alice")), "Center must produce equal nonzero channels");
+    Check(Right(Read("blue|bob")), "ApplyChannelPans must update existing streams immediately");
+    Check(Right(Read("blue|new-person")), "New stream must inherit applied pan");
+    Check(Center(Read("broadcast|speaker")), "Broadcast must stay centered despite stored pan");
+    audio.SetChannelPan("broadcast", "right");
+    Check(Center(Read("broadcast|speaker")), "Direct broadcast pan must have no effect");
+    audio.SetChannelPan("unknown", "left"); audio.SetChannelPan("", "right");
+    Check(Center(Read("unknown|speaker")), "Unknown channel must stay centered");
+    Check(Center(Read("|speaker")) && Center(Read("legacy-identity")), "Empty/missing channel prefix must stay centered");
+    audio.SetChannelPan("red", "invalid");
+    Check(Center(Read("red|alice")), "Invalid pan must fall back to center");
+    audio.SetChannelPan("red", "left");
+    audio.ApplyChannelPans(new Dictionary<string, string>());
+    Check(Center(Read("red|alice")), "Removing a preference must center existing streams");
+    audio.SetChannelPan("red", "left"); audio.SetVoiceChannels(["blue"]);
+    Check(Center(Read("red|alice")), "Removed/retyped voice channel must immediately center");
+    audio.SetVoiceChannels(["red", "blue"]);
+    mixer = audio.CreatePlaybackMixer();
+    Check(Left(Read("red|alice")), "Rebuilt mixer must restore known streams and preferences");
+    var monitor = (NAudio.Wave.BufferedWaveProvider)typeof(AudioService).GetField("_monitorBuf", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(audio)!;
+    var pcmBytes = new byte[samples.Length * 2]; Buffer.BlockCopy(samples, 0, pcmBytes, 0, pcmBytes.Length);
+    monitor.AddSamples(pcmBytes, 0, pcmBytes.Length);
+    var monitored = new float[samples.Length * 2]; mixer.Read(monitored, 0, monitored.Length);
+    Check(monitored[0] > .1f && Math.Abs(monitored[0] - monitored[1]) < .00001f, "Mono microphone monitor must enter stereo mixer centered");
+    Check(audio.PlayTestTone(20), "Test tone must attach to stereo mixer without format errors");
+    var tone = new float[128]; mixer.Read(tone, 0, tone.Length);
+    Check(tone.Max(Math.Abs) > .01f && Enumerable.Range(0, 64).All(i => tone[2 * i] == tone[2 * i + 1]), "Test tone must produce equal nonzero stereo samples");
+}
+var panShell = new VTR.UI.ShellState { Live = new VTR.UI.AppState() };
+panShell.Live.Channels.AddRange([new() { Id = "voice", Kind = "voice" }, new() { Id = "broadcast", Kind = "broadcast" }]);
+panShell.Live.Listening.UnionWith(["voice", "broadcast"]);
+panShell.ContextMenu(new VTR.UI.Hit { Action = "channel", Value = "broadcast" }, new());
+Check(panShell.MenuItems.All(i => i.Action != "channel-pan"), "Listening broadcast must not offer pan menu");
+panShell.ContextMenu(new VTR.UI.Hit { Action = "channel", Value = "voice" }, new());
+Check(panShell.MenuItems.Count(i => i.Action == "channel-pan") == 3, "Listening voice must offer three pan options");
+panShell.Live.Listening.Clear();
+panShell.ContextMenu(new VTR.UI.Hit { Action = "channel", Value = "voice" }, new());
+Check(panShell.MenuItems.All(i => i.Action != "channel-pan"), "Unlistened voice must not offer pan menu");
+
 Console.WriteLine($"PASS {checks} audio / PTT / retry checks (fake transport, no device claims)");
 
 sealed class FakeRoom(Action<FakeRoom> connected) : IVoiceRoomConnection

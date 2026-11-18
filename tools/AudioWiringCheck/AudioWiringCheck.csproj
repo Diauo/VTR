@@ -1,6 +1,15 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><NoWarn>CA1416</NoWarn></PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/VTR/UI/ShellState.cs" Link="ShellState.cs" />
+    <Compile Include="../../src/VTR/UI/AppState.cs" Link="AppState.cs" />
+    <Compile Include="../../src/VTR/UI/Scene.cs" Link="Scene.cs" />
+    <Compile Include="../../src/VTR/Services/ControlModels.cs" Link="ControlModels.cs" />
+    <Compile Include="../../src/VTR/Services/ControlClient.cs" Link="ControlClient.cs" />
+    <Compile Include="../../src/VTR/Config/CredentialStore.cs" Link="CredentialStore.cs" />
+    <Compile Include="../../src/VTR/Config/DeviceIdentity.cs" Link="DeviceIdentity.cs" />
+
+    <Compile Include="../../src/VTR/Services/AudioService.cs" Link="AudioService.cs" />
     <Compile Include="../../src/VTR/Services/RoomVoice.cs" Link="RoomVoice.cs" />
     <Compile Include="../../src/VTR/Services/VoiceRoomConnection.cs" Link="VoiceRoomConnection.cs" />
     <Compile Include="../../src/VTR/Services/MicFrames.cs" Link="MicFrames.cs" />
@@ -12,6 +21,7 @@
     <Compile Include="../../src/VTR/Services/ChannelBorrowPump.cs" Link="ChannelBorrowPump.cs" />
     <Compile Include="../../src/VTR/Services/ChannelSounds.cs" Link="ChannelSounds.cs" />
     <Compile Include="../../src/VTR/UI/Log.cs" Link="Log.cs" />
+    <PackageReference Include="NAudio" Version="2.2.1" />
     <PackageReference Include="Livekit.Rtc.Dotnet" Version="0.1.4" />
   </ItemGroup>
 </Project>

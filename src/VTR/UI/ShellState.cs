@@ -14,6 +14,19 @@ public sealed record RosterRow(string UserId, string Name, string RoleTag, strin
 public class ShellState
 {
     public AppState? Live;
+    public readonly Dictionary<string, string> TempSounds = new();
+    public readonly Dictionary<string, string> ChannelPans = new();
+    static readonly string[] TemporarySounds = ["", "ding", "pop", "buzz", "click", "radio"];
+    public bool CanPan(string id) => Live != null
+        ? Live.Listening.Contains(id) && Live.Channels.Any(c => c.Id == id && c.Kind != "broadcast")
+        : JoinedChannels.Contains(id) && id != "全体广播";
+    public string ChannelPan(string id) => ChannelPans.GetValueOrDefault(id) is "left" or "right" ? ChannelPans[id] : "center";
+    void AddPanMenu(string id)
+    {
+        if (!CanPan(id)) return;
+        foreach (var (pan, label) in new[] { ("left", "左"), ("center", "中"), ("right", "右") })
+            MenuItems.Add(((ChannelPan(id) == pan ? "✓ " : "") + "声道：" + label, "channel-pan", id + "|" + pan, true));
+    }
     public List<BgmTrackRow> BgmTracks = [];
     public int BgmScroll;
     public string BgmChannel = "", BgmTrackName = "—", BgmBy = "—", BgmStatus = "无曲目", BgmCacheStatus = "缓存占用 —";
@@ -172,7 +185,7 @@ public class ShellState
     {
         ["input"] = "系统默认麦克风", ["output"] = "系统默认扬声器", ["auth"] = "匿名", ["kind"] = "voice", ["access"] = "public", ["announce"] = "简称",
     };
-    public readonly Dictionary<string, bool> Switches = new() { ["bgm-local"] = true, ["listen"] = true, ["transmit"] = true, ["remember"] = true, ["auto"] = false, ["startup"] = false };
+    public readonly Dictionary<string, bool> Switches = new() { ["temp-feedback"] = true, ["bgm-local"] = true, ["listen"] = true, ["transmit"] = true, ["remember"] = true, ["auto"] = false, ["startup"] = false };
     public readonly Dictionary<string, float> Sliders = new() { ["volume"] = 65, ["cache"] = 200, ["enter"] = .20f, ["exit"] = .28f, ["debounce"] = 80 };
     public string ErrorText = "", Punishment = "移出服务器";
     public string Member = "";
@@ -248,6 +261,17 @@ public class ShellState
             case "grant-role":
                 if (!Admin) break;
                 foreach (int index in SelectedMembers) { string name = Members[index].Name; if (!MemberRoles.ContainsKey(name)) MemberRoles[name] = []; MemberRoles[name].Add(value); LastGrantedRole[name] = value; }
+                break;
+            case "channel-pan":
+                var panParts = value.Split('|', 2);
+                if (panParts.Length == 2 && CanPan(panParts[0]) && panParts[1] is "left" or "center" or "right")
+                    ChannelPans[panParts[0]] = panParts[1];
+                break;
+            case "temporary-sound":
+                if (!TemporaryChannels.Contains(value)) break;
+                var soundIndex = Array.IndexOf(TemporarySounds, TempSounds.GetValueOrDefault(value, ""));
+                var sound = TemporarySounds[(soundIndex + 1) % TemporarySounds.Length];
+                if (sound.Length == 0) TempSounds.Remove(value); else TempSounds[value] = sound;
                 break;
             case "temporary-menu":
                 MenuKey = "temporary"; MenuAt = new(h.Bounds.X, h.Bounds.Bottom);
@@ -364,6 +388,7 @@ public class ShellState
                 MenuItems.Add(("编辑频道", "edit-channel", h.Value, true));
                 MenuItems.Add(("删除频道", "delete-channel", h.Value, true));
             }
+            AddPanMenu(h.Value);
             AdminChannel = h.Value;
             return;
         }
@@ -381,6 +406,7 @@ public class ShellState
             Selected = h.Value;
             if (Selected == "全体广播") Page = "broadcast";
             MenuItems.AddRange(new[] { ("加入并发射", "join-tx", "", !Listening && Selected != "全体广播" && !BroadcastBusy), (BroadcastBusy && Selected != "全体广播" ? "加入收听 · 广播进行中，独占" : "加入收听", "join-listen", "", !Listening && (!BroadcastBusy || Selected == "全体广播")), ("退出", "leave", "", Listening), ("编辑频道", "edit-channel", "", Admin) });
+            AddPanMenu(h.Value);
             AdminChannel = h.Value;
         }
     }

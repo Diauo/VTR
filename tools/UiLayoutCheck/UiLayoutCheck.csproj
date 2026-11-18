@@ -1,6 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><NoWarn>CS8600;CS8602</NoWarn></PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/VTR/Config/AppConfig.cs" Link="AppConfig.cs" />
+    <Compile Include="../../src/VTR/Services/InputMapping.cs" Link="InputMapping.cs" />
+    <Compile Include="../../src/VTR/Services/VrSnapshot.cs" Link="VrSnapshot.cs" />
+    <Compile Include="../../src/VTR/UI/LocalPreferences.cs" Link="LocalPreferences.cs" />
     <Compile Include="../../src/VTR/UI/Scene.cs" Link="Scene.cs" />
     <Compile Include="../../src/VTR/UI/ShellState.cs" Link="ShellState.cs" />
     <Compile Include="../../src/VTR/UI/DemoState.cs" Link="DemoState.cs" />

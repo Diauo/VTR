@@ -219,12 +219,76 @@ Require(protectedRole.OwnRole == "无身份", "Own role did not reflect removal"
 var identityCanvas = new CheckingCanvas();
 using (var scene = new Scene(identityCanvas, new Size(960, 700), 1, protectedRole)) PrototypeScene.Draw(scene, protectedRole);
 Require(identityCanvas.Texts.Contains("无身份") && identityCanvas.Texts.Contains("指挥官 · 无身份"), "Role-less identities missing from roster/top bar");
+var audioPrefsPath = Path.Combine(Path.GetTempPath(), "vtr-ui-audio-" + Guid.NewGuid() + ".cfg");
+try
+{
+    var config = new VTR.Config.AppConfig { RememberLogin = false, TemporaryChannels = ["red", "blue"] };
+    var cueState = DemoState.Fixture("vr");
+    var preferences = new LocalPreferences(config, cueState); preferences.Load();
+    foreach (var expected in new[] { "ding", "pop", "buzz", "click", "radio", "" })
+    {
+        Click(cueState, "temporary-sound", "red"); preferences.SaveAudioPreferences(audioPrefsPath);
+        var loaded = VTR.Config.AppConfig.Load(audioPrefsPath);
+        Require(cueState.TempSounds.GetValueOrDefault("red", "") == expected && loaded.TempSounds.GetValueOrDefault("red", "") == expected, "Cue cycle/persistence order incorrect");
+        Require(Find(cueState, "temporary-sound", "red").Label == "提示音:" + (expected == "" ? "无" : expected), "Cue button label incorrect");
+        Require(!loaded.TempSounds.ContainsKey("blue"), "Cue choice changed another channel");
+    }
+    Require(!config.TempSounds.ContainsKey("red") && !VTR.Config.AppConfig.Load(audioPrefsPath).TempSounds.ContainsKey("red"), "None must remove the config key");
+    Click(cueState, "toggle", "temp-feedback"); preferences.SaveAudioPreferences(audioPrefsPath);
+    Require(config.TempFeedback == 0 && VTR.Config.AppConfig.Load(audioPrefsPath).TempFeedback == 0, "Temporary feedback off must persist");
+    Click(cueState, "toggle", "temp-feedback"); preferences.SaveAudioPreferences(audioPrefsPath);
+    Require(config.TempFeedback == 1, "Temporary feedback must turn back on");
+    foreach (var width in new[] { 960, 1120, 1680 })
+    foreach (var height in new[] { 700, 760 })
+    foreach (var unavailable in new[] { false, true })
+    {
+        cueState.VrUnavailable = unavailable; cueState.VrNeedsElevation = unavailable;
+        var hits = Draw(cueState, width, height);
+        Require(hits.Count(h => h.Action == "temporary-sound" && h.Enabled) == 2, "Both cue controls must remain clickable");
+        foreach (var cue in hits.Where(h => h.Action == "temporary-sound"))
+        {
+            var delete = hits.Single(h => h.Action == "delete-temporary" && h.Value == cue.Value);
+            Require(cue.Bounds.Width == 74 && delete.Bounds.Left - cue.Bounds.Right == 2, "Cue/delete need a 2px gap");
+        }
+        var canvas = new CheckingCanvas();
+        using var scene = new Scene(canvas, new Size(width, height), 1, cueState); PrototypeScene.Draw(scene, cueState);
+        var recognition = canvas.TextBounds.Where(t => t.Text.StartsWith("当前识别") || t.Text.StartsWith("→ 发射")).ToArray();
+        Require(recognition.Length == 2 && recognition.All(t => t.Bounds.Bottom <= height - 28), "Recognition must remain above footer");
+        var feedback = hits.Single(h => h.Action == "toggle" && h.Value == "temp-feedback");
+        Require(recognition.All(t => t.Bounds.Top > feedback.Bounds.Bottom), "Recognition overlaps temporary feedback");
+        Require(canvas.TextBounds.Where(t => t.Text.StartsWith("SteamVR 未运行")).All(t => recognition.All(r => !r.Bounds.IntersectsWith(t.Bounds))), "SteamVR notice overlaps recognition");
+    }
+    var pans = DemoState.Fixture("lobby");
+    pans.Live = new AppState();
+    pans.Live.Channels.AddRange([new() { Id = "red", Name = "Red", Kind = "voice", CanEnter = true }, new() { Id = "blue", Kind = "voice" }, new() { Id = "broadcast", Kind = "broadcast" }]);
+    pans.Live.Listening.UnionWith(["red", "blue", "broadcast"]);
+    var panPreferences = new LocalPreferences(config, pans); panPreferences.Load();
+    foreach (var pan in new[] { "left", "center", "right" })
+    {
+        pans.ContextMenu(new Hit { Action = "channel", Value = "red" }, new PointF(950, 690));
+        Require(pans.MenuItems.Count(i => i.Action == "channel-pan") == 3 && pans.MenuItems.Count(i => i.Action == "channel-pan" && i.Text.StartsWith("✓ ")) == 1, "Pan menu must mark exactly one choice");
+        Click(pans, "channel-pan", "red|" + pan); panPreferences.SaveAudioPreferences(audioPrefsPath);
+        Require(VTR.Config.AppConfig.Load(audioPrefsPath).ChannelPans["red"] == pan, "Pan must persist locally");
+        pans.ContextMenu(new Hit { Action = "channel", Value = "red" }, new PointF(950, 690));
+        Require(pans.MenuItems.Single(i => i.Value == "red|" + pan).Text.StartsWith("✓ "), "Selected pan check mark incorrect"); pans.CloseMenu();
+    }
+    foreach (var id in new[] { "broadcast", "missing", "blue" })
+    {
+        if (id == "blue") pans.Live.Listening.Remove(id);
+        pans.ContextMenu(new Hit { Action = "channel", Value = id }, new());
+        Require(pans.MenuItems.All(i => i.Action != "channel-pan"), "Invalid channel must not offer pan");
+        pans.Activate(new Hit { Action = "channel-pan", Value = id + "|left" });
+        Require(!pans.ChannelPans.ContainsKey(id), "Stale/ineligible pan action must be rejected");
+    }
+}
+finally { File.Delete(audioPrefsPath); }
 Console.WriteLine($"V4_CHECK assertions={checks} failures=0");
 
 Console.WriteLine($"PASS {checks} layout and interaction assertions");
 sealed class CheckingCanvas : ICanvas
 {
     public readonly List<string> Texts = [];
+    public readonly List<(string Text, RectangleF Bounds)> TextBounds = [];
     float width, height;
     public void Begin(Size size, float scale, Color color) { width = size.Width / scale; height = size.Height / scale; }
     void Check(RectangleF b)
@@ -234,5 +298,5 @@ sealed class CheckingCanvas : ICanvas
     public void Rectangle(RectangleF bounds, Color? fill, Color? stroke) => Check(bounds);
     public void Ellipse(RectangleF bounds, Color? fill, Color? stroke) => Check(bounds);
     public void Line(PointF start, PointF end, Color color) { }
-    public void Text(string text, RectangleF bounds, float size, Color color) { Texts.Add(text); Check(bounds); if (size is not (12 or 14 or 20)) throw new InvalidOperationException("Invalid font size"); }
+    public void Text(string text, RectangleF bounds, float size, Color color) { Texts.Add(text); TextBounds.Add((text, bounds)); Check(bounds); if (size is not (12 or 14 or 20)) throw new InvalidOperationException("Invalid font size"); }
 }

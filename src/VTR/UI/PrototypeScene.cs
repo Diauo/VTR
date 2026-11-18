@@ -520,25 +520,33 @@ public static class PrototypeScene
             string channel = s.TemporaryChannels[i]; float row = y + 350 + (i - s.TemporaryScroll) * 28;
             MappingRow(c, s, x, row, w, s.ChannelName(channel), "temp:" + channel, true, channel);
         }
-        c.Button("＋ 添加临时频道", x + w - 152, y + 410, 152, "temporary-menu", h: 28);
-        c.Slider("进入距离", "enter", x, y + 440, w, .05f, .5f); c.Slider("退出距离", "exit", x, y + 470, w, .05f, .6f); c.Slider("去抖", "debounce", x, y + 500, w, 0, 300);
-        c.Label("切台播报", x, y + 532, w, 20, 12);
+        c.Button("＋ 添加临时频道", x + w - 152, y + 406, 152, "temporary-menu", h: 24);
+        c.Slider("进入距离", "enter", x, y + 432, w, .05f, .5f); c.Slider("退出距离", "exit", x, y + 462, w, .05f, .6f); c.Slider("去抖", "debounce", x, y + 492, w, 0, 300);
+        // 最小窗口需收紧播报区；正常高度仍将识别信息整体下移 30px。
+        var compact = Math.Max(0, 730 - c.Height);
+        c.Label("切台播报", x, y + 532 - compact / 3, compact > 0 ? 64 : w, 20, 12);
         string[] options = ["关", "提示音", "简称", "全名", "提示音+简称"];
         float[] parts = [0, .12f, .30f, .46f, .62f, 1];
-        for (int i = 0; i < 5; i++) c.Toggle(options[i], "", x + parts[i] * w, y + 552, (parts[i + 1] - parts[i]) * w - 2, selected: s.Choices["announce"] == options[i], action: "radio", value: "announce|" + options[i], round: true);
-        c.Label(s.Live == null ? "当前识别：左手靠近 0.18m + 扳机" : s.VrDebug, x, y + 582, w, 16, 12);
-        c.Label(s.Live == null ? "→ 发射（" + s.Target + "）" : s.VrDebugTarget, x, y + 598, w, 16, 12);
+        float[] narrow = [66, 106, 170, 222, 274, w];
+        for (int i = 0; i < 5; i++)
+        {
+            var optionLeft = compact > 0 ? narrow[i] : parts[i] * w;
+            var optionRight = compact > 0 ? narrow[i + 1] : parts[i + 1] * w;
+            c.Toggle(options[i], "", x + optionLeft, y + 552 - compact, optionRight - optionLeft - 2, selected: s.Choices["announce"] == options[i], action: "radio", value: "announce|" + options[i], round: true);
+        }
+        c.Toggle("临时频道提示音 · " + (s.Switches.GetValueOrDefault("temp-feedback") ? "开" : "关"), "temp-feedback", x, y + 582 - compact, w);
+        c.Label(s.Live == null ? "当前识别：左手靠近 0.18m + 扳机" : s.VrDebug, x, y + 612 - compact, w, 16, 12);
+        c.Label(s.Live == null ? "→ 发射（" + s.Target + "）" : s.VrDebugTarget, x, y + 628 - compact, w, 16, 12);
         if (s.VrUnavailable)
         {
             // 只盖灰字提示，不清空命中区域：其余配置仍可编辑。
-            float bottom = c.Height - 28;
-            c.Box(x, y, w, bottom - y, System.Drawing.Color.FromArgb(160, 235, 235, 235));
-            c.Label("SteamVR 未运行，VR 输入不可用", x, y + (bottom - y) / 2 - 58, w, 30, 16, Scene.Muted);
-            c.Label(s.VrHint, x, y + (bottom - y) / 2 - 24, w, 24, 12, Scene.Muted);
+            c.Box(x, y + 82, w, 82, System.Drawing.Color.FromArgb(230, 235, 235, 235));
+            c.Label("SteamVR 未运行，VR 输入不可用", x, y + 82, w, 24, 12, Scene.Muted);
+            c.Label(s.VrHint, x, y + 106, w, 22, 12, Scene.Muted);
             // 提权不匹配时给一个自己解决的入口：VTR 提权重启，绝不去动 SteamVR。
             // 点一下 = UAC 确认后以管理员重开 VTR；用户取消就什么也不发生。
             if (s.VrNeedsElevation)
-                c.Button("以管理员重启 VTR", x + w * .5f - 90, y + (bottom - y) / 2 + 8, 180, "vr-elevate", h: 30);
+                c.Button("以管理员重启 VTR", x + w * .5f - 90, y + 130, 180, "vr-elevate", h: 30);
         }
     }
     // 五列的共享几何：标题列 + 列区 + 右侧提示区三段分配。
@@ -565,15 +573,25 @@ public static class PrototypeScene
         bool hover = s.Hover.StartsWith(key + ":") || s.Hover == key;
         if (hover) c.Box(x, y, w, temporary ? 28 : 24, Scene.Text);
         var color = hover ? Scene.Background : Scene.Text;
-        c.Label(title, x + 4, y, TitleW(w) - 4, 24, 12, color);
+        bool configured = s.MappingCanTrigger(key);
+        // 临时行右侧留给选音；未配置时保留频道名，悬停再说明缺少手柄。
+        c.Label(temporary && !configured && hover ? "未选择手柄" : title, x + 4, y, TitleW(w) - 4, 24, 12, temporary && !configured ? Scene.Danger : color);
         string[] parts = ["left", "right", "trigger", "grip", "stick"];
         // 列区宽度已由 ColSpan 扣掉标题列与右侧 150px，
         // 所以「未选择手柄」固定在 w-150 不会再压到最后一列。
         for (int i = 0; i < 5; i++)
             c.Toggle("", key + ":" + parts[i], ColX(x, w, i), y, ColW(w) - 1, inverse: hover, h: 24, round: i < 2, action: i < 2 ? "hand" : "toggle", value: key + ":" + parts[i]);
-        bool configured = s.MappingCanTrigger(key);
-        if (!configured) c.Label("未选择手柄", x + w - 150, y, 90, 24, 12, Scene.Danger);
-        if (temporary) c.Button("删除", x + w - 60, y, 60, "delete-temporary", channelId ?? title, 26, active: hover);
+        if (!configured && !temporary) c.Label("未选择手柄", x + w - 150, y, 90, 24, 12, Scene.Danger);
+        if (temporary)
+        {
+            var id = channelId ?? title;
+            var sound = s.TempSounds.GetValueOrDefault(id) ?? "";
+            var label = "提示音:" + (sound.Length == 0 ? "无" : sound);
+            var cue = c.Button("", x + w - 136, y, 74, "temporary-sound", id, 26, active: hover);
+            cue.Label = label;
+            c.Label(label, x + w - 135, y, 72, 26, 12, color);
+            c.Button("删除", x + w - 60, y, 60, "delete-temporary", id, 26, active: hover);
+        }
     }
     static void Admin(Scene c, ShellState s, float x, float y, float w)
     {

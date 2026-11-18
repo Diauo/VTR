@@ -5,7 +5,7 @@ using NAudio.Wave.SampleProviders;
 namespace VTR.Services;
 
 /// <summary>
-/// Windows 音频：48kHz / 单声道 / 16bit 采集与播放。
+/// Windows 音频：48kHz / 单声道 / 16bit 采集，立体声播放。
 /// 采集持续运行（PTT 关闭时不推帧），避免反复开关设备带来的延迟与独占协商。
 /// 固定 20ms 一帧（960 样本），与 Opus 帧长对齐。
 /// </summary>
@@ -21,11 +21,58 @@ public sealed class AudioService : IDisposable
     private readonly ConcurrentDictionary<string, RemoteChannel> _remote = new();
     private readonly HashSet<string> _known = new();
     private readonly object _mixGate = new();
+    private readonly Dictionary<string, string> _channelPans = new();
+    private readonly HashSet<string> _voiceChannels = new();
+
+    // 频道类型来自控制层，不能仅凭本地配置让广播或已删除频道偏向一侧。
+    public void SetVoiceChannels(IEnumerable<string> channelIds)
+    {
+        lock (_mixGate)
+        {
+            var ids = channelIds.ToHashSet();
+            if (_voiceChannels.SetEquals(ids)) return;
+            _voiceChannels.Clear(); _voiceChannels.UnionWith(ids);
+            UpdateRemotePans();
+        }
+    }
+
+    /// <summary>设置某频道的声像。channelId 为空或未知 → 居中。</summary>
+    public void SetChannelPan(string channelId, string pan)
+    {
+        lock (_mixGate)
+        {
+            if (!string.IsNullOrEmpty(channelId)) _channelPans[channelId] = pan;
+            UpdateRemotePans();
+        }
+    }
+
+    public void ApplyChannelPans(IReadOnlyDictionary<string, string> pans)
+    {
+        lock (_mixGate)
+        {
+            _channelPans.Clear();
+            foreach (var pair in pans) _channelPans[pair.Key] = pair.Value;
+            UpdateRemotePans();
+        }
+    }
+
+    float PanForRemote(string id)
+    {
+        var separator = id.IndexOf('|');
+        var channelId = separator > 0 ? id[..separator] : "";
+        if (!_voiceChannels.Contains(channelId)) return 0;
+        return _channelPans.GetValueOrDefault(channelId) switch { "left" => -1, "right" => 1, _ => 0 };
+    }
+
+    void UpdateRemotePans()
+    {
+        foreach (var pair in _remote) pair.Value.Provider.Pan = PanForRemote(pair.Key);
+    }
 
     private sealed class RemoteChannel
     {
         public required BufferedWaveProvider Buffer;
-        public required ISampleProvider Provider;
+        public required PanningSampleProvider Provider;
     }
 
     // 诊断计数：界面上直接看得到，省得每次靠猜
@@ -178,29 +225,34 @@ public sealed class AudioService : IDisposable
 
     private void StartPlaybackCore(int deviceNumber)
     {
-        _mixer = new MixingSampleProvider(WaveFormat.CreateIeeeFloatWaveFormat(SampleRate, 1))
-        {
-            ReadFully = true,   // 没人说话时也持续输出静音，避免设备反复启停
-        };
+        var mixer = CreatePlaybackMixer();
         var wo = new WaveOutEvent
         {
             DesiredLatency = 80,
             NumberOfBuffers = 3,
             DeviceNumber = deviceNumber,
         };
-        wo.Init(_mixer);
-        wo.Play();
-        _output = wo;
-
-        // 麦克风监听缓冲区常驻；没人监听时它就是空的，mixer 会补静音。
-        _monitorBuf ??= new BufferedWaveProvider(new WaveFormat(SampleRate, 16, 1))
-        {
-            BufferDuration = TimeSpan.FromMilliseconds(150), DiscardOnBufferOverflow = true, ReadFully = true,
-        };
-        lock (_mixGate) { _mixer.AddMixerInput(_monitorBuf.ToSampleProvider()); }
-        // 重建 mixer 后把已知的远端流接回来
-        lock (_mixGate) foreach (var id in _known.ToArray()) EnsureRemote(id);
+        try { wo.Init(mixer); wo.Play(); _output = wo; }
+        catch { wo.Dispose(); throw; }
         UI.Log.Info($"扬声器已启动: {Name(WaveOut.DeviceCount, deviceNumber, n => WaveOut.GetCapabilities(n).ProductName)}");
+    }
+
+    // 将采样链与声卡分开，验收可以注入 PCM 并直接读取真实 mixer。
+    internal MixingSampleProvider CreatePlaybackMixer()
+    {
+        lock (_mixGate)
+        {
+            _mixer = new MixingSampleProvider(WaveFormat.CreateIeeeFloatWaveFormat(SampleRate, 2)) { ReadFully = true };
+            _remote.Clear();
+            _monitorBuf ??= new BufferedWaveProvider(new WaveFormat(SampleRate, 16, 1))
+            {
+                BufferDuration = TimeSpan.FromMilliseconds(150), DiscardOnBufferOverflow = true, ReadFully = true,
+            };
+            _monitorBuf.ClearBuffer();
+            _mixer.AddMixerInput(new MonoToStereoSampleProvider(_monitorBuf.ToSampleProvider()));
+            foreach (var id in _known) EnsureRemote(id);
+            return _mixer;
+        }
     }
 
     public void StopPlayback()
@@ -250,7 +302,7 @@ public sealed class AudioService : IDisposable
                 BufferDuration = TimeSpan.FromMilliseconds(200),
                 DiscardOnBufferOverflow = true, ReadFully = true,
             };
-            var provider = buffer.ToSampleProvider();
+            var provider = new PanningSampleProvider(buffer.ToSampleProvider()) { Pan = PanForRemote(id) };
             _mixer.AddMixerInput(provider);
             var channel = new RemoteChannel { Buffer = buffer, Provider = provider };
             _remote[id] = channel;
@@ -388,13 +440,13 @@ public sealed class AudioService : IDisposable
         }
         provider.AddSamples(bytes, 0, bytes.Length);
 
-        var sampleProvider = provider.ToSampleProvider();
-        mixer.AddMixerInput(sampleProvider);
+        var sampleProvider = new MonoToStereoSampleProvider(provider.ToSampleProvider());
+        lock (_mixGate) mixer.AddMixerInput(sampleProvider);
 
         _ = Task.Run(async () =>
         {
             await Task.Delay(ms + 400);
-            try { mixer.RemoveMixerInput(sampleProvider); } catch { }
+            lock (_mixGate) { try { mixer.RemoveMixerInput(sampleProvider); } catch { } }
         });
         return true;
     }

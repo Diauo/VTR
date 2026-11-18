@@ -43,6 +43,7 @@ public sealed class AppConfig
     public Dictionary<string, string> ShortNames { get; set; } = new();
     public Dictionary<string, string> TempSounds { get; set; } = new();
     public int TempFeedback { get; set; } = 1;
+    public Dictionary<string, string> ChannelPans { get; set; } = new();
 
     public int BgmVolume { get; set; } = 65;
     public bool BgmLocal { get; set; } = true;
@@ -123,6 +124,10 @@ public sealed class AppConfig
                         var values = v.Split(',').Select(x => int.TryParse(x, out var n) ? Math.Clamp(n, 0, 3) : 0).ToArray();
                         if (values.Length == 4) cfg.Mapping = values;
                         break;
+                    case "channel_pans":
+                        try { cfg.ChannelPans = JsonSerializer.Deserialize<Dictionary<string, string>>(v) ?? new(); }
+                        catch (JsonException) { cfg.ChannelPans = new(); }
+                        break;
                     case "short_names": cfg.ShortNames = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(v) ?? new(); break;
                     case "api": cfg.ServerApi = v; break;
                     case "callsign": cfg.Callsign = v; break;
@@ -168,6 +173,7 @@ public sealed class AppConfig
         sb.AppendLine("temporary_channels=" + JsonSerializer.Serialize(TemporaryChannels));
         sb.AppendLine("temp_sounds=" + JsonSerializer.Serialize(TempSounds));
         sb.AppendLine("temp_feedback=" + TempFeedback);
+        sb.AppendLine("channel_pans=" + JsonSerializer.Serialize(ChannelPans));
         sb.AppendLine("cache_limit_mb=" + CacheLimitMb);
         sb.AppendLine("mapping=" + string.Join(',', Mapping));
         sb.AppendLine("short_names=" + System.Text.Json.JsonSerializer.Serialize(ShortNames));

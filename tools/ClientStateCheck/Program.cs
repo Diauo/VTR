@@ -15,8 +15,10 @@ try
     config.TempSounds["logistics"] = @"C:\sounds\后勤.wav";
     config.TempFeedback = 0;
     config.Feedback = 4;
+    config.ChannelPans = new() { ["red"] = "left", ["blue"] = "left", ["command"] = "right", ["public"] = "center" };
     config.Save(configPath);
     var loaded = VTR.Config.AppConfig.Load(configPath);
+    Check(loaded.ChannelPans.Count == 4 && config.ChannelPans.All(p => loaded.ChannelPans[p.Key] == p.Value), "Channel pans must round-trip locally");
     Check(loaded.TempFeedback == 0 && loaded.Feedback == 4 && loaded.TempSounds.Count == 2
         && loaded.TempSounds["command"] == "ding" && loaded.TempSounds["logistics"] == config.TempSounds["logistics"],
         "Temporary sound names, absolute paths and feedback switches must round-trip independently");
@@ -27,6 +29,12 @@ try
     File.WriteAllText(configPath, "temp_sounds=null\ntemp_feedback=invalid\n");
     loaded = VTR.Config.AppConfig.Load(configPath);
     Check(loaded.TempSounds.Count == 0 && loaded.TempFeedback == 1, "Null JSON and invalid feedback must preserve defaults");
+    foreach (var json in new[] { "{broken", "null", "[]", "42" })
+    {
+        File.WriteAllText(configPath, "channel_pans=" + json + "\ntemp_feedback=0\nfeedback=3\n");
+        loaded = VTR.Config.AppConfig.Load(configPath);
+        Check(loaded.ChannelPans.Count == 0 && loaded.TempFeedback == 0 && loaded.Feedback == 3, "Bad channel pan JSON must fall back without losing subsequent settings");
+    }
 }
 finally { File.Delete(configPath); }
 

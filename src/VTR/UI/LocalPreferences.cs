@@ -25,6 +25,9 @@ public sealed class LocalPreferences(AppConfig config, ShellState state)
         state.Sliders["cache"] = config.CacheLimitMb; state.Sliders["enter"] = (float)config.OnM;
         state.Sliders["exit"] = (float)config.OffM; state.Sliders["debounce"] = config.DebounceMs;
         state.Sliders["volume"] = config.BgmVolume; state.Switches["bgm-local"] = config.BgmLocal;
+        state.Switches["temp-feedback"] = config.TempFeedback != 0;
+        state.TempSounds.Clear(); foreach (var pair in config.TempSounds) state.TempSounds[pair.Key] = pair.Value;
+        state.ChannelPans.Clear(); foreach (var pair in config.ChannelPans) state.ChannelPans[pair.Key] = pair.Value;
         state.Choices["announce"] = Announcements[Math.Clamp(config.Feedback, 0, 4)];
         state.TemporaryChannels.Clear(); state.TemporaryChannels.AddRange(config.TemporaryChannels.Distinct());
         foreach (var key in state.Switches.Keys.Where(k => k.StartsWith("map:") || k.StartsWith("temp:")).ToArray()) state.Switches.Remove(key);
@@ -59,6 +62,14 @@ public sealed class LocalPreferences(AppConfig config, ShellState state)
         config.DebounceMs = (int)state.Sliders["debounce"]; config.Feedback = Math.Max(0, Array.IndexOf(Announcements, state.Choices["announce"]));
         config.Save(path); Rebuild();
         return missing ? "未选择手柄的行未保存" : "映射已保存";
+    }
+
+    public void SaveAudioPreferences(string? path = null)
+    {
+        config.TempFeedback = state.Switches.GetValueOrDefault("temp-feedback") ? 1 : 0;
+        config.TempSounds = new(state.TempSounds);
+        config.ChannelPans = new(state.ChannelPans);
+        config.Save(path);
     }
 
     public void SaveSettings(string? path = null)
