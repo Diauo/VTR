@@ -51,8 +51,14 @@ public sealed class ChannelBorrowPump
     /// <summary>期望的发射频道。null 表示没有可归还的目标。</summary>
     public string? Desired { get; private set; }
 
-    /// <summary>借用前的发射频道，归还时回到这里。</summary>
-    public string? RevertTarget { get; private set; }
+    /// <summary>借用前的发射频道，直到归还确认落地才释放。</summary>
+    public string? Home { get; private set; }
+    public string? RevertTarget => Home;
+
+    public bool IsSettled => Home == null && !Borrowed;
+
+    /// <summary>借用或归还已到达期望频道；配方刷新本身不触发播报。</summary>
+    public event Action<string>? Arrived;
 
     /// <summary>当前是否按住临时频道。</summary>
     public bool Borrowed { get; private set; }
@@ -66,7 +72,8 @@ public sealed class ChannelBorrowPump
     /// </summary>
     public void Borrow(string channel, string? actualTx)
     {
-        if (!Borrowed) RevertTarget = actualTx;
+        // 实际频道滞后于期望值，归还在途时再次按下必须沿用原来的家。
+        if (Home == null) Home = actualTx;
         Borrowed = true;
         Desired = channel;
     }
@@ -76,15 +83,15 @@ public sealed class ChannelBorrowPump
     {
         if (!Borrowed) return;
         Borrowed = false;
-        Desired = RevertTarget;
-        RevertTarget = null;
+        Desired = Home;
     }
 
     /// <summary>丢弃借用状态（退出登录等）。</summary>
     public void Reset()
     {
         Borrowed = false;
-        Desired = RevertTarget = null;
+        Desired = Home = null;
+        rerun = false;
     }
 
     /// <summary>把实际频道推向期望目标。泵在跑时只登记一次重跑。</summary>
@@ -127,6 +134,12 @@ public sealed class ChannelBorrowPump
             // 只有还没到位才喘息：这句 delay 是给重试留的，成功切换后不该拖慢收敛。
             if (Desired is string now && now != _actual() && _connected())
                 await _delay(RetryDelayMs);
+        }
+        if (_connected() && Desired is string arrived && arrived == _actual() && (Borrowed || Home != null))
+        {
+            // 按住原频道也属于借用；只有松手并确认回家后才结束这一轮生命周期。
+            if (!Borrowed && arrived == Home) Home = null;
+            Arrived?.Invoke(arrived);
         }
     }
 

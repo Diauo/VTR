@@ -4,6 +4,10 @@ namespace VTR.Services;
 public sealed class ChannelFeedback : IDisposable
 {
     private dynamic? _voice;
+    public void Stop()
+    {
+        try { _voice?.Speak("", 3); } catch { }
+    }
     public void Play(int mode, string shortName, string fullName)
     {
         if (mode == ChannelAnnouncement.Off) return;

@@ -41,6 +41,8 @@ public sealed class AppConfig
     public bool RememberLogin { get; set; } = true;
     public bool AutoLogin { get; set; }
     public Dictionary<string, string> ShortNames { get; set; } = new();
+    public Dictionary<string, string> TempSounds { get; set; } = new();
+    public int TempFeedback { get; set; } = 1;
 
     public int BgmVolume { get; set; } = 65;
     public bool BgmLocal { get; set; } = true;
@@ -104,6 +106,12 @@ public sealed class AppConfig
                 {
                     case "bindings": cfg.Bindings = (JsonSerializer.Deserialize<InputBinding[]>(v) ?? []).Where(b => b.Valid).ToArray(); break;
                     case "temporary_channels": cfg.TemporaryChannels = JsonSerializer.Deserialize<string[]>(v) ?? []; break;
+                    case "temp_sounds":
+                        // 单项损坏不应阻止后续开关生效，尤其是用户明确关闭提示音时。
+                        try { cfg.TempSounds = JsonSerializer.Deserialize<Dictionary<string, string>>(v) ?? new(); }
+                        catch (JsonException) { cfg.TempSounds = new(); }
+                        break;
+                    case "temp_feedback": if (int.TryParse(v, out var tf)) cfg.TempFeedback = Math.Clamp(tf, 0, 1); break;
                     case "cache_limit_mb": if (int.TryParse(v, out var cache)) cfg.CacheLimitMb = Math.Max(1, cache); break;
                     case "remember_login": cfg.RememberLogin = v == "1"; break;
                     case "auto_login": cfg.AutoLogin = v == "1"; break;
@@ -158,6 +166,8 @@ public sealed class AppConfig
         sb.AppendLine("feedback=" + Feedback);
         sb.AppendLine("bindings=" + JsonSerializer.Serialize(Bindings.Where(b => b.Valid)));
         sb.AppendLine("temporary_channels=" + JsonSerializer.Serialize(TemporaryChannels));
+        sb.AppendLine("temp_sounds=" + JsonSerializer.Serialize(TempSounds));
+        sb.AppendLine("temp_feedback=" + TempFeedback);
         sb.AppendLine("cache_limit_mb=" + CacheLimitMb);
         sb.AppendLine("mapping=" + string.Join(',', Mapping));
         sb.AppendLine("short_names=" + System.Text.Json.JsonSerializer.Serialize(ShortNames));

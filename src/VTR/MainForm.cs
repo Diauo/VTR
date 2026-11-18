@@ -12,6 +12,7 @@ internal sealed partial class MainForm : Form
     readonly SessionController control;
     readonly AppConfig config = AppConfig.Load();
     readonly ChannelFeedback feedback = new();
+    readonly ChannelSounds channelSounds;
     readonly LocalPreferences preferences;
     readonly AdminActions adminActions;
     readonly RoomVoice voice = new();
@@ -46,6 +47,7 @@ internal sealed partial class MainForm : Form
     public MainForm()
     {
         Text = "VTR";
+        channelSounds = new ChannelSounds(feedback);
         state.Live = app;
         preferences = new LocalPreferences(config, state); preferences.Load();
         preferences.LoadDevices(AudioService.InputDevices(), AudioService.OutputDevices());
@@ -64,6 +66,7 @@ internal sealed partial class MainForm : Form
             transferring: active => tempBorrowing = active,
             delay: ms => Task.Delay(ms),
             settled: () => voice.SetTalking(ptt.IsOn));
+        borrow.Arrived += AnnounceTemporaryChannel;
         adminActions = new AdminActions(state, app, control, ShowToast);
         control.Changed += SyncState;
         control.Toast += ShowToast;
@@ -295,12 +298,12 @@ internal sealed partial class MainForm : Form
     // 借用不改变成员关系（只 select 已加入频道），也不走强制释键路径。
     void OnTemporaryChanged(string? channel)
     {
-        if (channel == null) { borrow.Release(); _ = borrow.PumpAsync(); return; }
-        bool inBroadcast = currentRecipe?.Talk is { } talkTarget && app.Channels.FirstOrDefault(c => c.Id == talkTarget.ChannelId)?.Kind == "broadcast";
-        if (!app.Connected || inBroadcast || !app.Listening.Contains(channel)) return;
-        borrow.Borrow(channel, app.TxChannelId);
+        if (channel != null && !CanBorrowChannel(channel)) return;
+        if (channel == null) borrow.Release(); else borrow.Borrow(channel, app.TxChannelId);
         _ = borrow.PumpAsync();
     }
+    bool CanBorrowChannel(string channel) => app.Connected && app.Listening.Contains(channel)
+        && !(currentRecipe?.Talk is { } target && app.Channels.FirstOrDefault(c => c.Id == target.ChannelId)?.Kind == "broadcast");
     void OnUi(Action action)
     {
         if (shuttingDown || IsDisposed || !IsHandleCreated) return;
@@ -337,10 +340,27 @@ internal sealed partial class MainForm : Form
     }
     async Task SelectAsync(string id)
     {
+        // 手动切台 = 明确的离开临时状态意图：先放弃借用，再让已发出的借用包跑完。
+        borrow.Release(); borrow.Reset();
         ptt.ReleaseForRouteChange("切换频道，请释放 PTT");
+        await WaitForBorrowIdleAsync();
         await control.ChangeChannelAsync("select", id);
         SyncState();
         AnnounceChannel(id);
+    }
+
+    /// <summary>
+    /// 等借用的在途切换收尾。
+    ///
+    /// 控制层同一时刻只允许一个频道操作（Busy），借用包没落地就切台会被直接丢弃，
+    /// 但也不能无限等：泵最多等 PublisherTimeoutMs 的发射房间，再留一轮重试的余量。
+    /// 超时就继续切台——用户的手动选择优先于一次没落地的借用。
+    /// </summary>
+    async Task WaitForBorrowIdleAsync()
+    {
+        var deadline = DateTime.UtcNow.AddMilliseconds(ChannelBorrowPump.PublisherTimeoutMs + ChannelBorrowPump.RetryDelayMs * 2);
+        while (borrow.Pumping && DateTime.UtcNow < deadline)
+            await Task.Delay(ChannelBorrowPump.PublisherPollMs);
     }
 
     /// <summary>
@@ -354,10 +374,22 @@ internal sealed partial class MainForm : Form
         try
         {
             string full = state.ChannelName(id);
+            channelSounds.Stop();
             feedback.Play(config.Feedback,
                 ChannelAnnouncement.ShortName(id, full, config.ShortNames), full);
         }
         catch (Exception ex) { Log.Warn("换台播报失败：" + ex.GetType().Name); }
+    }
+    void AnnounceTemporaryChannel(string id)
+    {
+        try
+        {
+            string full = state.ChannelName(id);
+            channelSounds.Enabled = config.TempFeedback != 0;
+            channelSounds.PlayChannel(id, config.TempSounds.GetValueOrDefault(id), config.Feedback,
+                ChannelAnnouncement.ShortName(id, full, config.ShortNames), full);
+        }
+        catch (Exception ex) { Log.Warn("临时频道播报失败：" + ex.GetType().Name); }
     }
     async void Activate(Hit hit, bool shift = false, bool controlKey = false)
     {
@@ -695,7 +727,7 @@ internal sealed partial class MainForm : Form
     protected override void OnKeyUp(KeyEventArgs e) { base.OnKeyUp(e); if (e.KeyCode == Keys.F12) emergencyKeyHeld = false; if (e.KeyCode == PttKey) { keyboardHeld = false; UpdatePtt(); Invalidate(); } }
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { frame.Stop(); frame.Dispose(); statusTip.Dispose(); FinishEdit(); }
+        if (disposing) { frame.Stop(); frame.Dispose(); statusTip.Dispose(); FinishEdit(); channelSounds.Dispose(); feedback.Dispose(); }
         base.Dispose(disposing);
     }
 }

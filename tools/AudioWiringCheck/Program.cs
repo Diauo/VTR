@@ -291,6 +291,166 @@ Check(Enumerable.Range(0, 5).Count(ChannelAnnouncement.Speaks) == 3, "Exactly th
     Check(selects == 0, "Disconnected pump must not issue selects");
 }
 
+// 归还尚未落地时，实际频道仍是临时频道，不能再拿它覆盖 Home。
+{
+    string? actual = "指挥";
+    var returning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var selected = new List<string>();
+    var arrived = new List<string>();
+    var pump = new ChannelBorrowPump(async target =>
+    {
+        selected.Add(target);
+        if (target == "指挥") await returning.Task;
+        actual = target;
+    }, () => actual, () => true, () => true, _ => { }, _ => Task.CompletedTask, () => { });
+    pump.Arrived += arrived.Add;
+    pump.Borrow("后勤", actual);
+    await pump.PumpAsync();
+    pump.Release();
+    var run = pump.PumpAsync();
+    Check(selected.SequenceEqual(["后勤", "指挥"]) && actual == "后勤" && !run.IsCompleted,
+        "Double press fixture must suspend the return after the first borrow lands");
+    pump.Borrow("后勤", actual);
+    await pump.PumpAsync();
+    Check(pump.Home == "指挥", "A second press during return must not contaminate Home with stale actual");
+    pump.Release();
+    await pump.PumpAsync();
+    returning.SetResult();
+    await run.WaitAsync(TimeSpan.FromSeconds(3));
+    Check(actual == "指挥" && pump.IsSettled && pump.Home == null,
+        "Rapid double press must finally return to the original command channel");
+    Check(arrived.SequenceEqual(["后勤", "指挥"]), "Confirmed entry and exit must announce their own destination exactly once");
+}
+
+// Home 的生命周期由归还确认决定，松手和配方请求开始都不能提前释放它。
+{
+    string? actual = "指挥";
+    var returning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var pump = new ChannelBorrowPump(async target =>
+    {
+        if (target == "指挥") await returning.Task;
+        actual = target;
+    }, () => actual, () => true, () => true, _ => { }, _ => Task.CompletedTask, () => { });
+    pump.Borrow("后勤", actual);
+    await pump.PumpAsync();
+    pump.Release();
+    Check(pump.Home == "指挥" && !pump.IsSettled && !pump.Borrowed, "Release must retain Home until actual return");
+    var run = pump.PumpAsync();
+    Check(pump.Home == "指挥" && !pump.IsSettled, "A pending return must retain Home");
+    returning.SetResult();
+    await run.WaitAsync(TimeSpan.FromSeconds(3));
+    Check(pump.Home == null && pump.IsSettled, "Only a landed return may clear Home and become settled");
+}
+
+// 两个临时频道都真正落地后，归还仍以最初的频道为准。
+{
+    string? actual = "指挥";
+    var selected = new List<string>();
+    var pump = new ChannelBorrowPump(target => { selected.Add(target); actual = target; return Task.CompletedTask; },
+        () => actual, () => true, () => true, _ => { }, _ => Task.CompletedTask, () => { });
+    pump.Borrow("后勤", actual); await pump.PumpAsync();
+    pump.Borrow("医疗", actual); await pump.PumpAsync();
+    Check(pump.Home == "指挥" && actual == "医疗", "Borrow A then B must retain the original Home after both land");
+    pump.Release(); await pump.PumpAsync();
+    Check(actual == "指挥" && selected.SequenceEqual(["后勤", "医疗", "指挥"]), "Release after two temporary targets must select the original channel");
+}
+
+// 手动切台会丢弃借用意图；旧请求完成及随后松手都不能再发归还包。
+{
+    string? actual = "指挥";
+    var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var selected = new List<string>();
+    var arrived = new List<string>();
+    var pump = new ChannelBorrowPump(async target => { selected.Add(target); await pending.Task; actual = target; },
+        () => actual, () => true, () => true, _ => { }, _ => Task.CompletedTask, () => { });
+    pump.Arrived += arrived.Add;
+    pump.Borrow("后勤", actual);
+    var run = pump.PumpAsync();
+    pump.Release(); pump.Reset();
+    Check(pump.IsSettled && pump.Home == null && pump.Desired == null, "Manual selection must discard all borrow state");
+    pending.SetResult(); await run.WaitAsync(TimeSpan.FromSeconds(3));
+    actual = "医疗";
+    pump.Release(); await pump.PumpAsync();
+    Check(actual == "医疗" && selected.SequenceEqual(["后勤"]) && arrived.Count == 0,
+        "Release after Reset must neither send a return nor announce a stale arrival");
+}
+
+// 完整归还之后的新一轮可以记录新家；按住当前频道不能被误认为已经归还。
+{
+    string? actual = "指挥";
+    var pump = new ChannelBorrowPump(target => { actual = target; return Task.CompletedTask; },
+        () => actual, () => true, () => true, _ => { }, _ => Task.CompletedTask, () => { });
+    pump.Borrow("指挥", actual); await pump.PumpAsync();
+    Check(pump.Home == "指挥" && !pump.IsSettled, "Borrowing the current channel must keep Home while held");
+    pump.Release(); await pump.PumpAsync();
+    actual = "医疗";
+    pump.Borrow("后勤", actual); await pump.PumpAsync();
+    Check(pump.Home == "医疗", "A new settled lifecycle must capture the new original channel");
+    pump.Release(); await pump.PumpAsync();
+    Check(actual == "医疗" && pump.IsSettled, "The next lifecycle must return to its own Home");
+}
+
+// 使用假输出端验证真实 ChannelSounds 的决策；所有文件都是本次测试独占的。
+{
+    string soundName = "test-" + Guid.NewGuid();
+    string root = Path.Combine(AppContext.BaseDirectory, "data", "sounds");
+    Directory.CreateDirectory(root);
+    string wav = Path.Combine(root, soundName + ".wav"), exact = Path.Combine(root, soundName);
+    string custom = Path.Combine(Path.GetTempPath(), soundName + ".wav");
+    File.WriteAllBytes(wav, [0]); File.WriteAllBytes(exact, [0]); File.WriteAllBytes(custom, [0]);
+    var output = System.Media.SoundPlayer.Calls;
+    var spoken = new ChannelFeedback();
+    long clock = 1000;
+    using var sounds = new ChannelSounds(spoken, () => clock);
+    try
+    {
+        sounds.Enabled = false;
+        output.Clear(); sounds.Play(soundName, 4, "指挥", "指挥频道");
+        Check(output.Count == 0 && spoken.Calls.Count == 0, "Temporary feedback off must not play fixed or generic output");
+        sounds.Enabled = true;
+        sounds.Play(soundName, 0, "指挥", "指挥频道");
+        Check(output.SequenceEqual(["stop", "speech-stop", "load:" + wav, "play:" + wav]) && spoken.Calls.Count == 0,
+            "Fixed sound must stop previous output, prefer name.wav and work independently of generic feedback off");
+        output.Clear(); sounds.Play(custom, 2, "指挥", "指挥频道");
+        Check(output.Last() == "play:" + custom, "Existing absolute sound path must take precedence");
+        output.Clear(); sounds.Play(soundName + ".wav", 2, "指挥", "指挥频道");
+        Check(output.Last() == "play:" + wav, "Built-in names with the wav extension must resolve");
+        File.Delete(wav);
+        output.Clear(); sounds.Play(soundName, 2, "指挥", "指挥频道");
+        Check(output.Last() == "play:" + exact, "Exact file name must be used when name.wav is absent");
+        foreach (int mode in Enumerable.Range(0, 5))
+        {
+            sounds.Play(null, mode, "指挥", "指挥频道");
+            Check(spoken.Calls.Last() == (mode, "指挥", "指挥频道"), "Generic fallback must retain all five announcement modes and names");
+        }
+        int before = spoken.Calls.Count;
+        sounds.Play(soundName + "-missing", 3, "后勤", "后勤频道");
+        Check(spoken.Calls.Count == before + 1 && spoken.Calls.Last() == (3, "后勤", "后勤频道"), "Missing fixed sound must fall back to the destination announcement");
+        System.Media.SoundPlayer.FailLoad = true;
+        sounds.Play(custom, 4, "后勤", "后勤频道");
+        Check(spoken.Calls.Count == before + 2, "Invalid wav load must fall back to generic feedback");
+        System.Media.SoundPlayer.FailLoad = false; System.Media.SoundPlayer.FailPlay = true;
+        sounds.Play(custom, 4, "后勤", "后勤频道");
+        Check(spoken.Calls.Count == before + 3, "Playback failure must fall back to generic feedback");
+        System.Media.SoundPlayer.FailPlay = false;
+        before = spoken.Calls.Count;
+        sounds.PlayChannel("command", null, 2, "指挥", "指挥频道");
+        clock += 299;
+        sounds.PlayChannel("command", null, 2, "指挥", "指挥频道");
+        Check(spoken.Calls.Count == before + 1, "Same-channel feedback within 300ms must be suppressed");
+        sounds.PlayChannel("logistics", null, 2, "后勤", "后勤频道");
+        Check(spoken.Calls.Count == before + 2, "Returning to a different channel must not be suppressed");
+        clock++;
+        sounds.PlayChannel("command", null, 2, "指挥", "指挥频道");
+        Check(spoken.Calls.Count == before + 3, "Same-channel feedback may repeat at 300ms");
+    }
+    finally
+    {
+        System.Media.SoundPlayer.FailLoad = System.Media.SoundPlayer.FailPlay = false;
+        File.Delete(wav); File.Delete(exact); File.Delete(custom);
+    }
+}
+
 Console.WriteLine($"PASS {checks} audio / PTT / retry checks (fake transport, no device claims)");
 
 sealed class FakeRoom(Action<FakeRoom> connected) : IVoiceRoomConnection

@@ -5,6 +5,31 @@ using VTR.Services;
 
 int checks = 0;
 void Check(bool ok, string message) { checks++; if (!ok) throw new Exception(message); }
+// 临时音效偏好必须独立往返，坏 JSON 不能阻止后面的关闭开关。
+var configPath = Path.Combine(Path.GetTempPath(), "vtr-temp-config-" + Guid.NewGuid() + ".cfg");
+try
+{
+    var config = new VTR.Config.AppConfig { RememberLogin = false };
+    Check(config.TempFeedback == 1 && config.TempSounds.Count == 0, "Temporary feedback defaults to enabled generic announcements");
+    config.TempSounds["command"] = "ding";
+    config.TempSounds["logistics"] = @"C:\sounds\后勤.wav";
+    config.TempFeedback = 0;
+    config.Feedback = 4;
+    config.Save(configPath);
+    var loaded = VTR.Config.AppConfig.Load(configPath);
+    Check(loaded.TempFeedback == 0 && loaded.Feedback == 4 && loaded.TempSounds.Count == 2
+        && loaded.TempSounds["command"] == "ding" && loaded.TempSounds["logistics"] == config.TempSounds["logistics"],
+        "Temporary sound names, absolute paths and feedback switches must round-trip independently");
+    File.WriteAllText(configPath, "temp_sounds={broken\ntemp_feedback=0\nfeedback=3\n");
+    loaded = VTR.Config.AppConfig.Load(configPath);
+    Check(loaded.TempSounds.Count == 0 && loaded.TempFeedback == 0 && loaded.Feedback == 3,
+        "Malformed temporary sounds must default without discarding subsequent settings");
+    File.WriteAllText(configPath, "temp_sounds=null\ntemp_feedback=invalid\n");
+    loaded = VTR.Config.AppConfig.Load(configPath);
+    Check(loaded.TempSounds.Count == 0 && loaded.TempFeedback == 1, "Null JSON and invalid feedback must preserve defaults");
+}
+finally { File.Delete(configPath); }
+
 long now = 1000;
 var mapping = new InputMapping(() => now)
 {
