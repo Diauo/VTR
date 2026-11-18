@@ -71,6 +71,7 @@ public sealed class AudioService : IDisposable
     void UpdateRemoteEffects()
     {
         foreach (var pair in _remote) pair.Value.Effect.SetPreset(EffectForRemote(pair.Key));
+        _monitorEffect?.SetPreset(_radioFallback);
     }
 
     // 频道类型来自控制层，不能仅凭本地配置让广播或已删除频道偏向一侧。
@@ -155,9 +156,41 @@ public sealed class AudioService : IDisposable
     public int InputDeviceNumber { get; set; } = -1;   // -1 = 系统默认
     public int OutputDeviceNumber { get; set; } = -1;
 
-    /// <summary>按住“测试麦克风”时把采集到的声音直接送到扬声器（监听）。</summary>
-    public bool MonitorMic { get; set; }
+    /// <summary>按住“测试麦克风”时通过全局无线电音效送到本机扬声器。</summary>
+    public bool MonitorMic
+    {
+        get => _monitorMic;
+        set
+        {
+            lock (_mixGate)
+            {
+                if (_monitorMic == value) return;
+                _monitorBuf?.ClearBuffer();
+                _monitorMic = value;
+            }
+        }
+    }
+    volatile bool _monitorMic;
     BufferedWaveProvider? _monitorBuf;
+    MutableRadioEffect? _monitorEffect;
+
+    // Gate after the effect so its generated noise/tails are also silent on release.
+    // Keep the graph alive across presses; clearing the PCM buffer drops stale capture.
+    sealed class MonitorOutput(AudioService owner, ISampleProvider source) : ISampleProvider
+    {
+        public WaveFormat WaveFormat => source.WaveFormat;
+        public int Read(float[] buffer, int offset, int count)
+        {
+            if (owner.MonitorMic)
+            {
+                int read = source.Read(buffer, offset, count);
+                if (!owner.MonitorMic) Array.Clear(buffer, offset, read);
+                return read;
+            }
+            Array.Clear(buffer, offset, count);
+            return count;
+        }
+    }
     public bool Capturing => _capture is not null;
 
     public static string[] InputDevices()
@@ -300,7 +333,9 @@ public sealed class AudioService : IDisposable
                 BufferDuration = TimeSpan.FromMilliseconds(150), DiscardOnBufferOverflow = true, ReadFully = true,
             };
             _monitorBuf.ClearBuffer();
-            _mixer.AddMixerInput(new MonoToStereoSampleProvider(_monitorBuf.ToSampleProvider()));
+            _monitorEffect ??= new MutableRadioEffect(_monitorBuf.ToSampleProvider(), _radioFallback);
+            _monitorEffect.SetPreset(_radioFallback);
+            _mixer.AddMixerInput(new MonoToStereoSampleProvider(new MonitorOutput(this, _monitorEffect)));
             foreach (var id in _known) EnsureRemote(id);
             return _mixer;
         }

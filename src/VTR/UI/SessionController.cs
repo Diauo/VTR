@@ -174,12 +174,22 @@ public sealed class SessionController : IAsyncDisposable
         recipeVersion = recipe.Version;
     }
 
+    // Manual selection announces intent before borrow cleanup or any network/media waits.
+    // Use the confirmed route, since the shell highlight already contains the clicked id.
+    public async Task SelectWithFeedbackAsync(string id, Action<string> announce, Func<Task> prepare)
+    {
+        if (state.TxChannelId != id || !state.Listening.Contains(id)) announce(id);
+        await prepare();
+        await ChangeChannelAsync("select", id);
+    }
+
     public async Task ChangeChannelAsync(string operation, string id)
     {
         // This guard also covers stale hit regions, Enter, double-click and context menus.
         var channel = state.Channels.FirstOrDefault(c => c.Id == id);
         if (channel?.CanEnter != true) { Toast?.Invoke("无权进入该频道"); return; }
-        if (!state.Connected || state.Busy || disposed) return;
+        if (!state.Connected || disposed) { Toast?.Invoke("未连接，无法切换频道"); return; }
+        if (state.Busy) { Toast?.Invoke("操作进行中，请稍后重试"); return; }
         if (operation == "select" && channel.Kind != "broadcast" && !channel.CanTransmit)
         { Toast?.Invoke("无发射权限"); return; }
         if (operation == "join" && state.Channels.Any(c => c.Kind == "broadcast" && state.Listening.Contains(c.Id) && c.Id != id))
@@ -190,7 +200,7 @@ public sealed class SessionController : IAsyncDisposable
             await gate.WaitAsync(lifetime.Token);
             try
             {
-                if (!state.Connected) return;
+                if (!state.Connected) { Toast?.Invoke("未连接，无法切换频道"); return; }
                 var recipe = operation switch
                 {
                     "select" => await client.SelectChannelAsync(id, lifetime.Token),
@@ -209,7 +219,7 @@ public sealed class SessionController : IAsyncDisposable
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         catch (ControlClient.ApiException ex) when (ex.StatusCode is 400 or 403 or 404 or 409)
         { Toast?.Invoke(ex.StatusCode == 403 ? "无权进入该频道" : ex.Message); }
-        catch (Exception ex) { Disconnect(ex); }
+        catch (Exception ex) { Toast?.Invoke(ErrorMessage(ex)); Disconnect(ex); }
         finally { state.Busy = false; Changed?.Invoke(); }
     }
 

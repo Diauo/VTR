@@ -48,6 +48,9 @@ internal sealed partial class MainForm : Form
     {
         Text = "VTR";
         channelSounds = new ChannelSounds(feedback);
+        // 首次播报要现场创建 SAPI 语音对象（实测 100–300ms）。挪到后台预热，
+        // 否则"第一次换台"仍然比后面慢一截。
+        Task.Run(feedback.WarmUp);
         state.Live = app;
         preferences = new LocalPreferences(config, state); preferences.Load();
         audio.ApplyChannelPans(config.ChannelPans);
@@ -346,13 +349,14 @@ internal sealed partial class MainForm : Form
     }
     async Task SelectAsync(string id)
     {
-        // 手动切台 = 明确的离开临时状态意图：先放弃借用，再让已发出的借用包跑完。
-        borrow.Release(); borrow.Reset();
-        ptt.ReleaseForRouteChange("切换频道，请释放 PTT");
-        await WaitForBorrowIdleAsync();
-        await control.ChangeChannelAsync("select", id);
+        await control.SelectWithFeedbackAsync(id, AnnounceChannel, async () =>
+        {
+            // 播报已触发；先放弃借用，再让已发出的借用包跑完。
+            borrow.Release(); borrow.Reset();
+            ptt.ReleaseForRouteChange("切换频道，请释放 PTT");
+            await WaitForBorrowIdleAsync();
+        });
         SyncState();
-        AnnounceChannel(id);
     }
 
     /// <summary>

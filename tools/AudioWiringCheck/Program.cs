@@ -494,6 +494,7 @@ using (var audio = new AudioService())
     audio.SetVoiceChannels(["red", "blue"]);
     mixer = audio.CreatePlaybackMixer();
     Check(Left(Read("red|alice")), "Rebuilt mixer must restore known streams and preferences");
+    audio.MonitorMic = true;
     var monitor = (NAudio.Wave.BufferedWaveProvider)typeof(AudioService).GetField("_monitorBuf", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(audio)!;
     var pcmBytes = new byte[samples.Length * 2]; Buffer.BlockCopy(samples, 0, pcmBytes, 0, pcmBytes.Length);
     monitor.AddSamples(pcmBytes, 0, pcmBytes.Length);
@@ -622,12 +623,19 @@ using (var audio = new AudioService())
 {
     audio.ApplyRadioEffects(new Dictionary<string, string>(), "combine");
     var mixer = audio.CreatePlaybackMixer();
+    audio.MonitorMic = true;
     var monitor = (NAudio.Wave.BufferedWaveProvider)typeof(AudioService).GetField("_monitorBuf", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(audio)!;
     var pcm = RadioPcm(80, 0); var bytes = new byte[pcm.Length * 2]; Buffer.BlockCopy(pcm, 0, bytes, 0, bytes.Length);
     monitor.AddSamples(bytes, 0, bytes.Length);
     var output = new float[pcm.Length * 2]; mixer.Read(output, 0, output.Length);
+    Check(RadioRms(output) < RadioRms(pcm.Select(v => v / 32768f).ToArray()) * .2f && output.Any(v => v != 0)
+        && Enumerable.Range(0, pcm.Length).All(i => output[2 * i + 1] == output[2 * i]),
+        "Global fallback must filter 80Hz microphone monitoring and duplicate it to stereo");
+    audio.ApplyRadioEffects(new Dictionary<string, string>(), "off");
+    monitor.AddSamples(bytes, 0, bytes.Length);
+    mixer.Read(output, 0, output.Length);
     Check(Enumerable.Range(0, pcm.Length).All(i => output[2 * i] == pcm[i] / 32768f && output[2 * i + 1] == output[2 * i]),
-        "Global radio effects must not affect microphone monitoring");
+        "Monitor off preset must restore sample-identical stereo passthrough on the next read");
 }
 panShell.Live.Listening.UnionWith(["voice", "broadcast"]);
 panShell.RadioEffect = "combine";
@@ -644,6 +652,8 @@ foreach (var id in new[] { "broadcast", "voice", "missing" })
     Check(!panShell.RadioEffectChannels.ContainsKey(id), "Stale effect actions must be rejected for ineligible channels");
 }
 
+await SelectionChecks.Run(Check);
+MonitorChecks.Run(Check);
 Console.WriteLine($"PASS {checks} audio / PTT / retry checks (fake transport, no device claims)");
 
 sealed class FakeRoom(Action<FakeRoom> connected) : IVoiceRoomConnection
