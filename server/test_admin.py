@@ -100,6 +100,10 @@ def main():
     status, asset = call(f'/api/channels/{cid}/audio?sid={a}&name=test.wav', raw=b'audio')
     check(status == 200, 'T24 admin uploads outside broadcast')
     check(call(f'/api/channels/{cid}/audio/{asset["id"]}?sid={a}', method='DELETE')[0] == 200, 'T24 admin deletes outside broadcast')
+    status, state = call('/api/admin/state', sid=a)
+    check(status == 200, 'T34 admin state readable')
+    check(all('is_admin' not in u for u in state.get('users', [])),
+          'T34 user records expose no legacy is_admin field')
     legacy = name + '-legacy'
     sql('INSERT INTO admin_sessions(sid,expires,user_id) VALUES(?,?,?)', (legacy, time.time() + 300, admin['user']['id']))
     check(call('/api/admin/state', sid=legacy)[0] == 200, 'mapped legacy session compatibility')

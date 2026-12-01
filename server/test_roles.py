@@ -126,7 +126,9 @@ class RolesTests(unittest.TestCase):
         self.assertEqual(len(session['user']['roles']), 1)
         self.assertTrue(session['user']['roles'][0]['is_admin'])
         with api.tx() as c:
-            self.assertEqual(c.execute('SELECT is_admin FROM users WHERE id=?', (uid,)).fetchone()[0], 1)
+            self.assertEqual(c.execute(
+                'SELECT COUNT(*) FROM role_members rm JOIN roles r ON r.id=rm.role_id '
+                'WHERE rm.user_id=? AND r.is_admin=1', (uid,)).fetchone()[0], 1)
         out = self.call('POST', '/api/session/select-channel', {'sid': session['sid'], 'channel_id': cid})
         self.assertEqual(out['txChannelId'], cid)
         self.assertTrue(test_penalty.claims(out['talk']['token'])['canPublish'])
@@ -161,7 +163,9 @@ class RolesTests(unittest.TestCase):
         self.assertIn(cid, [call.args[1]['room'] for call in api.lk_call.call_args_list
                            if call.args[0] == 'RemoveParticipant'])
         with api.tx() as c:
-            self.assertEqual(c.execute("SELECT is_admin FROM users WHERE id='user'").fetchone()[0], 0)
+            self.assertEqual(c.execute(
+                "SELECT COUNT(*) FROM role_members rm JOIN roles r ON r.id=rm.role_id "
+                "WHERE rm.user_id='user' AND r.is_admin=1").fetchone()[0], 0)
         self.call('PATCH', '/api/admin/users/missing', {'is_admin': True}, status=404)
 
     def test_admin_flag_creates_role_when_none_exists(self):
@@ -321,7 +325,8 @@ class RolesTests(unittest.TestCase):
         self.call('GET', '/api/admin/state', session=self.users[0], status=403)
         self.call('POST', '/api/admin/login', {'username': 'user', 'password': 'password'}, status=403)
         with api.tx() as c:
-            c.execute("UPDATE users SET is_admin=1 WHERE id='user'")
+            # users 表已无 is_admin 列：管理员身份只能来自角色，不存在旁路字段。
+            self.assertNotIn('is_admin', [r['name'] for r in c.execute('PRAGMA table_info(users)')])
         self.assertFalse(self.login('user')['user']['isAdmin'])
 
     def test_anonymous_cannot_enter_any_broadcast(self):
@@ -436,6 +441,8 @@ class RolesTests(unittest.TestCase):
             c.row_factory = sqlite3.Row
             c.executescript(api.SCHEMA)
             c.execute("INSERT INTO settings VALUES('admin_role_name','Custom admin')")
+            # 模拟旧库：先加回历史列，写入遗留标记，再执行迁移。
+            c.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
             c.execute("INSERT INTO users(id,name,created_at,is_admin) VALUES('legacy','Legacy',0,1)")
             c.execute("INSERT INTO channel_perms VALUES('legacy','channel',0,1,1)")
             api.migrate(c)
@@ -443,11 +450,30 @@ class RolesTests(unittest.TestCase):
             self.assertEqual(len(roles), 1)
             self.assertEqual((roles[0]['name'], roles[0]['is_admin']), ('Custom admin', 1))
             self.assertTrue(api.is_admin_user(c, 'legacy'))
+            self.assertNotIn('is_admin', [r['name'] for r in c.execute('PRAGMA table_info(users)')])
             c.execute('DELETE FROM role_members')
             api.migrate(c)
             self.assertFalse(api.is_admin_user(c, 'legacy'))
             self.assertEqual(c.execute('SELECT COUNT(*) FROM roles').fetchone()[0], 1)
             self.assertEqual(tuple(c.execute('SELECT * FROM channel_perms').fetchone()), ('legacy', 'channel', 0, 1, 1))
+
+    def test_legacy_flag_never_grants_admin_once_roles_exist(self):
+        """角色体系已启用时，遗留 is_admin 字段是过期数据，不得据此补发权限。"""
+        with sqlite3.connect(':memory:') as c:
+            c.row_factory = sqlite3.Row
+            c.executescript(api.SCHEMA)
+            c.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
+            # 真实管理员：靠角色
+            c.execute("INSERT INTO users(id,name,created_at) VALUES('real','Real',0)")
+            rid = 'admin-role'
+            c.execute("INSERT INTO roles(id,name,is_admin,created_at) VALUES(?,?,1,0)", (rid, '系统管理员'))
+            c.execute("INSERT INTO role_members VALUES(?, 'real')", (rid,))
+            # 遗留标记撒谎的账号：users.is_admin=1 但没有任何管理员角色
+            c.execute("INSERT INTO users(id,name,created_at,is_admin) VALUES('stale','Stale',0,1)")
+            api.migrate(c)
+            self.assertTrue(api.is_admin_user(c, 'real'))
+            self.assertFalse(api.is_admin_user(c, 'stale'))
+            self.assertNotIn('is_admin', [r['name'] for r in c.execute('PRAGMA table_info(users)')])
 
     def test_init_admin_token_and_password_modes_and_refusal(self):
         script = str(Path(api.__file__).resolve())

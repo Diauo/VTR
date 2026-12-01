@@ -1,6 +1,8 @@
 bin/
 obj/
 dist/
+__pycache__/
+*.pyc
 *.user
 
 # 本机工具产物（源码保留，二进制不入库）

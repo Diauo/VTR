@@ -36,8 +36,8 @@ class PenaltyTests(unittest.TestCase):
                                 'scheme': 'http', 'server': ('127.0.0.1', 49061), 'query_string': b''})
         with api.tx() as c:
             for uid in ('admin', 'user'):
-                c.execute('INSERT INTO users(id,name,created_at,is_admin) VALUES(?,?,?,?)',
-                          (uid, uid, api.now(), int(uid == 'admin')))
+                c.execute('INSERT INTO users(id,name,created_at) VALUES(?,?,?)',
+                          (uid, uid, api.now()))
                 c.execute('INSERT INTO credentials(user_id,kind,secret,created_at,expires_at) VALUES(?,?,?,?,NULL)',
                           (uid, 'password', api.hash_password('password'), api.now()))
             rid = c.execute("SELECT id FROM roles WHERE is_admin=1").fetchone()['id']

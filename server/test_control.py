@@ -43,7 +43,13 @@ check("中文呼号保留", j.get("callsign") == "测试员·甲", j.get("callsi
 check("能看到公共频道", any(c["kind"] == "voice" for c in j["channels"]), j.get("channels"))
 check("频道列表带绑定字段", all("bindings" in c and isinstance(c["bindings"], list) for c in j["channels"]),
       [c.get("bindings") for c in j["channels"]])
-voice = next(c for c in j["channels"] if c["kind"] == "voice" and c.get("canEnter", True))
+# 选一个可进入且已绑定广播的语音频道：本测试要验证 talk+bindings 配方，
+# 不能假设「第一个可进入的语音频道」恰好配了广播绑定（库里若有高优先级的
+# 未绑定频道会让这条断言假失败）。
+enterable = [c for c in j["channels"] if c["kind"] == "voice" and c.get("canEnter", True)]
+voice = next((c for c in enterable if c.get("bindings")), None)
+check("存在已绑定广播的语音频道（种子数据）", voice is not None,
+      [(c["name"], c.get("bindings")) for c in enterable[:5]])
 
 # 2. 配方
 st, rc = call("/api/session/select-channel", {"sid": sid, "channel_id": voice["id"]})

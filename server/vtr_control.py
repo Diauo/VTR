@@ -176,7 +176,7 @@ def tx():
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(
   id TEXT PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active',
-  created_at REAL NOT NULL, is_admin INTEGER NOT NULL DEFAULT 0,
+  created_at REAL NOT NULL,
   kind TEXT NOT NULL DEFAULT 'permanent');      -- temp = 指纹临时用户，permanent = 已转正
 CREATE TABLE IF NOT EXISTS credentials(
   user_id TEXT NOT NULL, kind TEXT NOT NULL, secret TEXT NOT NULL,
@@ -252,10 +252,23 @@ def migrate(c: sqlite3.Connection, bootstrap_roles: bool = True) -> None:
         if col not in session_cols:
             c.execute(f"ALTER TABLE sessions ADD COLUMN {col} TEXT")
     user_cols = {r["name"] for r in c.execute("PRAGMA table_info(users)")}
-    if "is_admin" not in user_cols:
-        c.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
     if "kind" not in user_cols:
         c.execute("ALTER TABLE users ADD COLUMN kind TEXT NOT NULL DEFAULT 'permanent'")
+    # users.is_admin 是 RBAC 之前的历史遗留，角色成员关系才是唯一的权限来源。
+    # 只有真正的「RBAC 之前」老库（roles 表为空）才用遗留标记播种一次；
+    # 一旦角色体系已经启用，角色成员关系就是唯一事实——此时遗留字段是过期数据，
+    # 拿它播种等于凭过期标记补发权限，因此只删不播。
+    legacy_admin_col = bool(user_cols & {"is_admin"})
+    if legacy_admin_col:
+        if not c.execute("SELECT 1 FROM roles").fetchone() and \
+                c.execute("SELECT 1 FROM users WHERE is_admin=1").fetchone():
+            setting = c.execute("SELECT v FROM settings WHERE k='admin_role_name'").fetchone()
+            rid = str(uuid.uuid4())
+            c.execute("INSERT INTO roles(id,name,is_admin,created_at) VALUES(?,?,1,?)",
+                      (rid, setting["v"] if setting else "管理员", time.time()))
+            c.execute("INSERT OR IGNORE INTO role_members(role_id,user_id) "
+                      "SELECT ?,id FROM users WHERE is_admin=1", (rid,))
+        c.execute("ALTER TABLE users DROP COLUMN is_admin")
     cred_cols = {r["name"] for r in c.execute("PRAGMA table_info(credentials)")}
     if "expires_at" not in cred_cols:
         c.execute("ALTER TABLE credentials ADD COLUMN expires_at REAL")
@@ -280,16 +293,13 @@ def migrate(c: sqlite3.Connection, bootstrap_roles: bool = True) -> None:
                           (bc["id"], admin_role["id"]))
     if "user_id" not in {r["name"] for r in c.execute("PRAGMA table_info(admin_sessions)")}:
         c.execute("ALTER TABLE admin_sessions ADD COLUMN user_id TEXT")
-    # Legacy flags seed memberships once; role membership is authoritative thereafter.
-    # init-admin defers the empty-database seed so it can create its named role.
-    if not c.execute("SELECT 1 FROM roles").fetchone() and (
-            bootstrap_roles or c.execute("SELECT 1 FROM users WHERE is_admin=1").fetchone()):
+    # 空库时播种一个管理员角色。init-admin 传 bootstrap_roles=False，
+    # 以便自己创建指定名字的角色。
+    if bootstrap_roles and not c.execute("SELECT 1 FROM roles").fetchone():
         setting = c.execute("SELECT v FROM settings WHERE k='admin_role_name'").fetchone()
         rid = str(uuid.uuid4())
         c.execute("INSERT INTO roles(id,name,is_admin,created_at) VALUES(?,?,1,?)",
                   (rid, setting["v"] if setting else "管理员", time.time()))
-        c.execute("INSERT OR IGNORE INTO role_members(role_id,user_id) "
-                  "SELECT ?,id FROM users WHERE is_admin=1", (rid,))
     for key in ("allow_anon", "allow_token", "allow_account"):
         c.execute("INSERT OR IGNORE INTO settings VALUES(?, '1')", (key,))
     c.execute("INSERT OR IGNORE INTO settings VALUES('admin_transition_started', ?)", (str(time.time()),))
@@ -429,8 +439,8 @@ def claim_device_user(c: sqlite3.Connection, fp: str, callsign: str):
             return user, token, now() + TEMP_TOKEN_TTL
         retire_device(c, fp, dev["user_id"])
     uid = new_id()
-    c.execute("INSERT INTO users(id,name,status,created_at,is_admin,kind) "
-              "VALUES(?,?,'active',?,0,'temp')", (uid, norm_callsign(callsign), now()))
+    c.execute("INSERT INTO users(id,name,status,created_at,kind) "
+              "VALUES(?,?,'active',?,'temp')", (uid, norm_callsign(callsign), now()))
     c.execute("INSERT INTO user_devices(user_id,fp_hash,first_seen,last_seen) VALUES(?,?,?,?)",
               (uid, fp, now(), now()))
     token = issue_user_token(c, uid, now() + TEMP_TOKEN_TTL)
@@ -558,7 +568,6 @@ def set_user_admin(c: sqlite3.Connection, uid: str, enabled: bool) -> None:
         row = c.execute("SELECT kind FROM users WHERE id=?", (uid,)).fetchone()
         if row and row["kind"] == "temp":
             raise HTTPException(400, "临时用户不能成为管理员，请先转正")
-    c.execute("UPDATE users SET is_admin=? WHERE id=?", (int(enabled), uid))
     if not enabled:
         c.execute("DELETE FROM role_members WHERE user_id=? AND role_id IN "
                   "(SELECT id FROM roles WHERE is_admin=1)", (uid,))
@@ -2183,7 +2192,7 @@ def admin_state(request: Request):
     require_admin(request)
     with tx() as c:
         users = []
-        for r in c.execute("SELECT id,name,status,kind,is_admin FROM users").fetchall():
+        for r in c.execute("SELECT id,name,status,kind FROM users").fetchall():
             d = dict(r)
             d["devices"] = user_devices_for(c, r["id"])
             d["lastSeen"] = c.execute("SELECT MAX(last_seen) FROM sessions WHERE user_id=?",
@@ -2410,7 +2419,6 @@ def main():
                 if args.role_name:
                     c.execute("UPDATE roles SET name=? WHERE id=?", (args.role_name.strip(), rid))
             c.execute("INSERT OR IGNORE INTO role_members VALUES(?,?)", (rid, user["id"]))
-            c.execute("UPDATE users SET is_admin=1 WHERE id=?", (user["id"],))
             c.execute("INSERT OR REPLACE INTO settings VALUES('root_user_id',?)", (user["id"],))
             print("Fixed administrator: " + args.username + " -> role " + rid)
         return
