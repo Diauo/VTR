@@ -318,43 +318,37 @@ public class ShellState
     public void Open(string modal) { CloseMenu(); Focus = ""; Talking = false; Modals.Add(modal); }
     public void CloseModal() { if (Modals.Count > 0) Modals.RemoveAt(Modals.Count - 1); CloseMenu(); Focus = ""; }
     public void CloseMenu() { MenuScroll = 0; MenuKey = ""; MenuItems.Clear(); ParentMenuItems.Clear(); }
-    public void Escape() { if (Modal.Length > 0) CloseModal(); }
+    public void Escape()
+    {
+        if (Modal.Length > 0) CloseModal();
+        else if (MenuKey.Length > 0) CloseMenu();
+        else SelectedUsers.Clear();
+    }
     public string LastAction = "";
     public void Activate(Hit h, bool shift = false, bool control = false)
     {
         if (!h.Enabled) return;
         LastAction = h.Action + "|" + h.Value;
-        if (h.Action is not ("dropdown" or "grant-menu" or "inline-grant-user" or "user-item" or "open-user-menu" or "set-user-vol" or "grant-user")) CloseMenu();
+        if (h.Action is not ("dropdown" or "grant-menu" or "inline-grant-user" or "user-item" or "vr-user-item" or "open-user-menu" or "set-user-vol" or "grant-user")) CloseMenu();
         string value = h.Value;
         switch (h.Action)
         {
-            case "page": if (value is not ("admin" or "roles") || Admin) { Page = value; Focus = ""; } break;
+            case "page": if (value is not ("admin" or "roles") || Admin) { Page = value; Focus = ""; SelectedUsers.Clear(); } break;
             case "toggle-roster": RosterOpen = !RosterOpen; break;
             case "toggle-vr-roster": VrRosterOpen = !VrRosterOpen; break;
-            case "toggle-multi-select":
-                MultiSelectUsers = !MultiSelectUsers;
-                if (!MultiSelectUsers && SelectedUsers.Count <= 1) SelectedUsers.Clear();
-                break;
             case "clear-user-selection":
                 SelectedUsers.Clear();
-                MultiSelectUsers = false;
                 if (MenuKey == "user-menu") CloseMenu();
                 break;
             case "user-item":
-                if (control || MultiSelectUsers)
-                {
-                    SelectUser(value, shift: false, control: true);
-                }
-                else if (shift)
-                {
-                    SelectUser(value, shift: true, control: false);
-                }
-                else
-                {
-                    if (!(SelectedUsers.Count > 1 && SelectedUsers.Contains(value)))
-                        SelectUser(value, shift: false, control: false);
-                    OpenUserMenu(new PointF(h.Bounds.X, h.Bounds.Bottom + 4f));
-                }
+                // 桌面端标准选择：左键单选、Ctrl 逐个多选、Shift 区间连选（右键由 MainForm.PointerDown 展开菜单）
+                CloseMenu();
+                SelectUser(value, shift: shift, control: control);
+                break;
+            case "vr-user-item":
+                // VR 手背端：激光单击单人直接展开用户操作菜单，不保留多选状态
+                SelectUser(value, shift: false, control: false);
+                OpenUserMenu(new PointF(h.Bounds.X, h.Bounds.Bottom + 4f));
                 break;
             case "open-user-menu":
                 if (SelectedUsers.Count > 0)

@@ -420,8 +420,8 @@ public static class VtrCommsPage
                         my += 34f;
                     }
                     var pill = new RectangleF(mx, my, Math.Min(pw, maxRight - mx), 28f);
-                    var mHit = d.AddHit(pill, "user-item", m.UserId, m.Name);
-                    bool selected = s.SelectedUsers.Contains(m.UserId);
+                    var mHit = d.AddHit(pill, d.VrMode ? "vr-user-item" : "user-item", m.UserId, m.Name);
+                    bool selected = (!d.VrMode || s.MenuKey == "user-menu") && s.SelectedUsers.Contains(m.UserId);
                     bool hov = d.IsHovered(mHit.Key);
                     Color pBg = selected ? VtrTheme.AccentSoft
                         : m.Talking ? VtrTheme.RxSoft

@@ -773,11 +773,12 @@ internal sealed partial class MainForm : Form
                 case "page": case "modal": case "close": case "radio": case "dropdown": case "choose": case "toggle": case "hand":
                 case "member": case "roster": case "admin-channel": case "temporary-scroll":
                 case "toggle-roster": case "toggle-vr-roster": case "roster-filter": case "toggle-user-admin": case "toggle-channel-admin":
-                case "toggle-multi-select": case "clear-user-selection": case "user-item": case "open-user-menu": case "set-user-vol":
+                case "clear-user-selection": case "user-item": case "vr-user-item": case "open-user-menu": case "set-user-vol":
                 case "toggle-audio-drawer": case "toggle-channel-expand": case "expand-all-channels": case "collapse-all-channels":
                 case "select-channel": case "close-menu": case "vr-subtab": case "inline-grant-user": case "noop":
                     if (hit.Action == "noop") break;
                     if (hit.Action == "close" && app.Session == null && state.Modal == "login") break;
+                    if (hit.Action == "select-channel") state.SelectedUsers.Clear();
                     if (hit.Action == "edit-channel" && hit.Value.Length > 0) state.AdminChannel = hit.Value;
                     state.Activate(hit, shift, controlKey);
                     if (hit.Action == "set-user-vol") SaveUserVolumes();
@@ -952,9 +953,9 @@ internal sealed partial class MainForm : Form
         if (state.MenuKey.Length > 0 && hit is null)
         {
             if (hits.Any(h => !h.Enabled && h.Bounds.Contains(e.X / ScaleFactor, e.Y / ScaleFactor))) return;
-            state.CloseMenu(); Invalidate(); return;
+            state.CloseMenu(); state.SelectedUsers.Clear(); Invalidate(); return;
         }
-        if (hit is null) { state.Focus = ""; Invalidate(); return; }
+        if (hit is null) { state.Focus = ""; state.SelectedUsers.Clear(); Invalidate(); return; }
         pointer = hit; state.Focus = hit.Key; state.Pressed = hit.Key;
         if (hit.Action == "mic-test") { audio.MonitorMic = true; state.Notify("测试麦克风"); Capture = true; Invalidate(); return; }
         if (hit.Action == "field") { state.Notify(hit.Label); Edit(hit); pointer = null; state.Pressed = ""; }

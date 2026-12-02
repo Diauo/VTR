@@ -344,21 +344,19 @@ public static class VtrShellRenderer
 
         float hdrH = 46f;
         d.Line(panel.X, panel.Top + hdrH, panel.Right, panel.Top + hdrH, VtrTheme.Border);
-        d.Text(Loc.F("roster.title", onlineCount, allUsers.Count), new RectangleF(panel.X + 10f, panel.Top, 88f, hdrH), 12f, VtrTheme.TextSub, bold: true);
+        d.Text(Loc.F("roster.title", onlineCount, allUsers.Count), new RectangleF(panel.X + 12f, panel.Top, 112f, hdrH), 12f, VtrTheme.TextSub, bold: true);
 
-        float fx = panel.Right - 8f;
-        fx -= 26f;
-        d.TactileButton(new RectangleF(fx, panel.Top + 8f, 26f, 30f), "✕", d.VrMode ? "toggle-vr-roster" : "toggle-roster", "", VtrButtonStyle.Subtle, fontSize: 11.5f);
-        fx -= 40f;
-        DrawFilterChip(d, new RectangleF(fx, panel.Top + 8f, 36f, 30f), Loc.T("roster.multi_select"), s.MultiSelectUsers, "toggle-multi-select", "");
-        fx -= 40f;
-        DrawFilterChip(d, new RectangleF(fx, panel.Top + 8f, 36f, 30f), Loc.T("roster.filter.all"), s.RosterFilter == "all", "roster-filter", "all");
-        fx -= 40f;
-        DrawFilterChip(d, new RectangleF(fx, panel.Top + 8f, 36f, 30f), Loc.T("roster.filter.online"), s.RosterFilter == "online", "roster-filter", "online");
+        float fx = panel.Right - 10f;
+        fx -= 28f;
+        d.TactileButton(new RectangleF(fx, panel.Top + 8f, 28f, 30f), "✕", d.VrMode ? "toggle-vr-roster" : "toggle-roster", "", VtrButtonStyle.Subtle, fontSize: 12f);
+        fx -= 44f;
+        DrawFilterChip(d, new RectangleF(fx, panel.Top + 8f, 40f, 30f), Loc.T("roster.filter.all"), s.RosterFilter == "all", "roster-filter", "all");
+        fx -= 44f;
+        DrawFilterChip(d, new RectangleF(fx, panel.Top + 8f, 40f, 30f), Loc.T("roster.filter.online"), s.RosterFilter == "online", "roster-filter", "online");
 
         float listTop = panel.Top + hdrH;
-        // 多选操作栏：选中多人或处于多选模式时固定吸顶，支持一键打开批量用户菜单（音量 + 授角 + 禁言 + 移出）
-        if (s.SelectedUsers.Count > 1 || (s.MultiSelectUsers && s.SelectedUsers.Count > 0))
+        // 桌面端通过 Ctrl/Shift 多选超过 1 人时显示提示条，支持取消选择或右键/按钮展开批量菜单
+        if (!d.VrMode && s.SelectedUsers.Count > 1)
         {
             var selBar = new RectangleF(panel.X, listTop, panel.Width, 38f);
             d.FillRect(selBar, Color.FromArgb(14, 28, 44));
@@ -388,8 +386,8 @@ public static class VtrShellRenderer
             var card = new RectangleF(listRect.X + 8f, y, contentW, 56f);
             if (d.IsVisible(card))
             {
-                var uHit = d.AddHit(card, "user-item", u.UserId, u.Name);
-                bool selected = s.SelectedUsers.Contains(u.UserId);
+                var uHit = d.AddHit(card, d.VrMode ? "vr-user-item" : "user-item", u.UserId, u.Name);
+                bool selected = (!d.VrMode || s.MenuKey == "user-menu") && s.SelectedUsers.Contains(u.UserId);
                 bool hov = d.IsHovered(uHit.Key);
                 Color cBg = selected ? VtrTheme.AccentSoft : hov ? VtrTheme.BgCardHover : VtrTheme.BgCard;
                 Color cBorder = selected ? VtrTheme.Accent : hov && d.VrMode ? VtrTheme.Accent : hov ? VtrTheme.BorderStrong : VtrTheme.Border;

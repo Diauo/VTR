@@ -136,10 +136,9 @@ foreach (var vp in viewports)
 
     var hits = RenderAndInspect(st, 1680, 1140, 1.5f, "admin/lobby-expanded");
 
-    // 频道内成员与右侧名册均必须支持选中（user-item）
+    // 频道内成员与右侧名册均必须支持桌面标准选中（user-item）
     var userHits = hits.Where(h => h.Action == "user-item").ToList();
     Check(userHits.Count >= 10, $"lobby: expected >=10 clickable user-item hits across channels and roster, got {userHits.Count}");
-    Check(hits.Any(h => h.Action == "toggle-multi-select"), "roster: missing toggle-multi-select chip");
 
     // TX/RX 发射状态槽必须等宽（104px）且 X 严格对齐
     var txHits = hits.Where(h =>
@@ -181,15 +180,16 @@ foreach (var vp in viewports)
     Check(hits.Any(h => h.Action == "dropdown" && h.Value == "input"), "lobby: expanded audio drawer missing input device dropdown");
     Check(hits.Any(h => h.Action == "dropdown" && h.Value == "output"), "lobby: expanded audio drawer missing output device dropdown");
 
-    // 多选用户（Ctrl+点击）+ 展开批量用户菜单（管理员视角：本地音量0-300% + 授角 + 禁言/解禁/移出）
+    // 桌面端标准选择：左键单选不弹菜单、Ctrl 多选、右键展开菜单、Esc 取消选择
     var u1 = userHits[0];
     var u2 = userHits.First(h => h.Value != u1.Value);
-    st.Activate(u1, shift: false, control: true);
+    st.Activate(u1, shift: false, control: false);
+    Check(st.SelectedUsers.Count == 1 && st.MenuKey == "", "desktop left-click: must single-select without popping menu");
     st.Activate(u2, shift: false, control: true);
-    Check(st.SelectedUsers.Count == 2, $"multi-select: expected 2 selected users, got {st.SelectedUsers.Count}");
-    // 点击已选成员直接展开批量菜单，不丢弃多选
-    st.Activate(u2, shift: false, control: false);
-    Check(st.MenuKey == "user-menu" && st.SelectedUsers.Count == 2, "user-menu: clicking selected member must preserve multi-selection and open user-menu");
+    Check(st.SelectedUsers.Count == 2 && st.MenuKey == "", $"desktop Ctrl+click: expected 2 selected users without menu, got {st.SelectedUsers.Count}");
+    // 模拟桌面右键展开批量菜单
+    st.OpenUserMenu(new PointF(u2.Bounds.X, u2.Bounds.Bottom + 4f));
+    Check(st.MenuKey == "user-menu" && st.SelectedUsers.Count == 2, "desktop right-click: must preserve multi-selection and open user-menu");
 
     var adminMenuHits = RenderAndInspect(st, 1680, 1140, 1.5f, "admin/user-menu");
     Check(adminMenuHits.Any(h => h.Action == "user-vol-slider"), "user-menu: missing 0-300% volume slider");
@@ -215,7 +215,27 @@ foreach (var vp in viewports)
     Check(!playerMenuHits.Any(h => h.Action is "grant-user" or "mute-user" or "unmute-user" or "kick-user"),
         "player user-menu: must NOT expose admin controls");
 
-    // 开发者信息与项目地址校验
+    // Esc 依次关闭菜单、清除选中
+    st.Escape();
+    Check(st.MenuKey == "", "Escape: must close user-menu first");
+    st.Escape();
+    Check(st.SelectedUsers.Count == 0, "Escape: must clear SelectedUsers");
+
+    // VR 手背模式：单击用户（vr-user-item）直接单选并展开菜单
+    var vrSt = DemoState.Fixture("lobby");
+    vrSt.Admin = true;
+    var vrHits = RenderAndInspect(vrSt, 1120, 760, 1.0f, "vr/user-tap", vrMode: true);
+    var vrUser = vrHits.FirstOrDefault(h => h.Action == "vr-user-item");
+    Check(vrUser != null, "vrMode: channel member pills must emit vr-user-item");
+    if (vrUser != null)
+    {
+        vrSt.Activate(vrUser);
+        Check(vrSt.SelectedUsers.Count == 1 && vrSt.MenuKey == "user-menu", "vrMode: single tap must select 1 user and open user-menu");
+    }
+
+    // 角色权限语义（授权 / -）与开发者信息校验
+    Check(VTR.Localization.Loc.T("roles.allow") == "授权", "roles.allow must be '授权'");
+    Check(VTR.Localization.Loc.T("roles.deny") == "-", "roles.deny must be '-'");
     Check(VtrAboutPage.DeveloperName == "多用途歼击坦克-炎黄", "about: DeveloperName mismatch");
     Check(VtrAboutPage.RepoUrl == "https://github.com/Diauo/vtr", "about: RepoUrl mismatch");
 }

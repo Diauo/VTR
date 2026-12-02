@@ -232,7 +232,7 @@ public static class VtrModalRenderer
         {
             var r = new RectangleF(rolesPanel.X + 8f, rolesPanel.Y + 32f + i * 34f, rolesPanel.Width - 16f, 30f);
             bool on = s.EditRoles.Contains(roles[i]);
-            d.ToggleTile(r, s.RoleLabel(roles[i]), on, "bind-role", roles[i], onLabel: allowLbl, offLabel: "—", fontSize: 12f);
+            d.ToggleTile(r, s.RoleLabel(roles[i]), on, "bind-role", roles[i], onLabel: allowLbl, offLabel: "-", fontSize: 12f);
         }
         if (roles.Length == 0)
             d.Text(Loc.T("modal.edit.no_roles"), new RectangleF(rolesPanel.X + 10f, rolesPanel.Y + 36f, rolesPanel.Width - 20f, 20f), 12f, VtrTheme.TextDim);
