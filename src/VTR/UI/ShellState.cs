@@ -265,10 +265,10 @@ public class ShellState
         ["volume"] = 65, ["cache"] = 200, ["enter"] = .20f, ["exit"] = .28f, ["debounce"] = 80,
         ["ovl-hud-width"] = 0.44f, ["ovl-hud-dist"] = 0.75f, ["ovl-hud-curve"] = 0.18f, ["ovl-hud-alpha"] = 92f,
         ["ovl-hud-ox"] = -0.10f, ["ovl-hud-oy"] = -0.08f,
-        ["ovl-wrist-width"] = 0.48f, ["ovl-wrist-alpha"] = 95f, ["ovl-wrist-ray"] = 0.38f,
-        ["ovl-wrist-maxdist"] = 0.55f, ["ovl-ray-pitch"] = -15f, ["ovl-ray-yaw"] = 0f,
-        ["ovl-wrist-ox"] = 0.00f, ["ovl-wrist-oy"] = 0.045f, ["ovl-wrist-oz"] = 0.08f,
-        ["ovl-wrist-show"] = 35f, ["ovl-wrist-hide"] = 50f,
+        ["ovl-wrist-width"] = 0.35f, ["ovl-wrist-alpha"] = 95f, ["ovl-wrist-ray"] = 0.38f,
+        ["ovl-wrist-maxdist"] = 0.40f, ["ovl-ray-pitch"] = -24.6f, ["ovl-ray-yaw"] = 4.7f,
+        ["ovl-wrist-ox"] = -0.027f, ["ovl-wrist-oy"] = -0.028f, ["ovl-wrist-oz"] = 0.017f,
+        ["ovl-wrist-show"] = 40f, ["ovl-wrist-hide"] = 55f,
     };
     public string ErrorText = "", Punishment = "移出服务器";
     public string Member = "";

@@ -35,6 +35,7 @@ internal sealed partial class MainForm : Form
     DateTime lastVrRetry;
     float micPeak;
     bool shuttingDown, cleanedUp;
+    bool updatingPtt, pendingUpdatePtt;
     DateTime lastLevels, lastBgmRefresh;
     bool refreshingBgms, refreshingMediaRecipe;
     readonly ToolTip statusTip = new();
@@ -235,6 +236,27 @@ internal sealed partial class MainForm : Form
         Activate(new Hit { Action = "switch-channel", Value = direction > 0 ? "next" : "prev" });
     }
     void UpdatePtt()
+    {
+        if (shuttingDown) return;
+        // 防同步重入：InputMapping.Update 派发 Switch/TemporaryChanged 时可能同步触发
+        // SessionController.Changed → OnUi → UpdatePtt；合并为单次尾随刷新，杜绝递归与乱序覆写。
+        if (updatingPtt) { pendingUpdatePtt = true; return; }
+        updatingPtt = true;
+        try
+        {
+            int passes = 0;
+            do
+            {
+                pendingUpdatePtt = false;
+                UpdatePttCore();
+            } while (pendingUpdatePtt && !shuttingDown && ++passes < 4);
+        }
+        finally
+        {
+            updatingPtt = false;
+        }
+    }
+    void UpdatePttCore()
     {
         if (shuttingDown) return;
         ptt.OnThresholdM = state.Sliders["enter"]; ptt.OffThresholdM = Math.Max(ptt.OnThresholdM, state.Sliders["exit"]);
@@ -654,7 +676,7 @@ internal sealed partial class MainForm : Form
                 case "close" when state.Modal is "callsign" or "account": state.ErrorText = ""; state.Activate(hit); break;
                 case "page": case "modal": case "close": case "radio": case "dropdown": case "choose": case "toggle": case "hand":
                 case "member": case "roster": case "admin-channel": case "temporary-scroll":
-                case "toggle-roster": case "roster-filter": case "toggle-user-admin": case "toggle-channel-admin":
+                case "toggle-roster": case "toggle-vr-roster": case "roster-filter": case "toggle-user-admin": case "toggle-channel-admin":
                 case "toggle-audio-drawer": case "toggle-channel-expand": case "expand-all-channels": case "collapse-all-channels":
                 case "select-channel": case "close-menu": case "vr-subtab": case "inline-grant-user": case "noop":
                     if (hit.Action == "noop") break;

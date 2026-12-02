@@ -465,7 +465,7 @@ internal sealed partial class MainForm
                     c.Wrist.LaserEnabled = def.LaserEnabled;
                 });
                 SyncOverlayControlsFromConfig();
-                ShowToast("已恢复手背默认位姿与尺寸（0.48m）");
+                ShowToast("已恢复手背默认位姿与尺寸（0.35m）");
                 return true;
             case "ovl-reset-all":
                 vr.Overlay.ApplyAndSaveConfig(new VrOverlayConfig());

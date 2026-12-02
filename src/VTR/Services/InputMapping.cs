@@ -53,6 +53,7 @@ public sealed class InputMapping(Func<long>? clock = null)
     public void Update(VrSnapshot s)
     {
         string? temporary = null;
+        int switch1 = 0, switch2 = 0;
         for (int hand = 0; hand < 2; hand++)
         {
             float distance = hand == 0 ? s.LeftDist : s.RightDist;
@@ -72,18 +73,30 @@ public sealed class InputMapping(Func<long>? clock = null)
             if (matched == InputAction.Temporary && channel != null) temporary ??= channel;
             if (matched != _matched[hand])
             {
-                if (matched is InputAction.Next or InputAction.Previous)
-                    Switch?.Invoke(matched == InputAction.Next ? 1 : -1);
+                // 必须先提交状态再触发事件：若事件订阅方（如切频触发 SessionController.Changed）
+                // 同步重入 Update(raw)，旧代码会把 _matched[hand] 留在 None 导致无限递归 StackOverflow。
                 _matched[hand] = matched;
+                if (matched is InputAction.Next or InputAction.Previous)
+                {
+                    int dir = matched == InputAction.Next ? 1 : -1;
+                    if (hand == 0) switch1 = dir; else switch2 = dir;
+                }
             }
         }
         TransmitHeld = _matched[0] == InputAction.Ptt || _matched[1] == InputAction.Ptt;
-        SetTemporary(temporary);
         HitFunction = temporary != null ? "临时频道"
             : TransmitHeld ? "发射"
             : _matched[0] is InputAction.Next or InputAction.Previous ? FunctionName(_matched[0])
             : _matched[1] is InputAction.Next or InputAction.Previous ? FunctionName(_matched[1])
             : "无";
+
+        bool tempChanged = temporary != _temporary;
+        if (tempChanged) _temporary = temporary;
+
+        // 所有内部状态全部提交完成后再派发事件，确保订阅方无论是否同步重入都不会看到半更新状态。
+        if (switch1 != 0) Switch?.Invoke(switch1);
+        if (switch2 != 0) Switch?.Invoke(switch2);
+        if (tempChanged) TemporaryChanged?.Invoke(temporary);
     }
 
     InputAction Match(string hand, bool trigger, bool grip, bool stick, out string? channel)

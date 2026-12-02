@@ -163,13 +163,13 @@ public sealed class VrOverlayConfig
         public string MountSide { get; set; } = "back";
 
         [JsonPropertyName("offset_x_m")]
-        public float OffsetXM { get; set; } = 0.0f;
+        public float OffsetXM { get; set; } = -0.027f;
 
         [JsonPropertyName("offset_y_m")]
-        public float OffsetYM { get; set; } = 0.045f;
+        public float OffsetYM { get; set; } = -0.028f;
 
         [JsonPropertyName("offset_z_m")]
-        public float OffsetZM { get; set; } = 0.08f;
+        public float OffsetZM { get; set; } = 0.017f;
 
         [JsonPropertyName("rot_pitch_deg")]
         public float RotPitchDeg { get; set; } = 12f;
@@ -180,17 +180,17 @@ public sealed class VrOverlayConfig
         [JsonPropertyName("rot_roll_deg")]
         public float RotRollDeg { get; set; } = -158f;
 
-        /// <summary>物理宽度（米），默认 0.48m（清晰可读的大尺寸手背面板）。</summary>
+        /// <summary>物理宽度（米），默认 0.35m。</summary>
         [JsonPropertyName("width_m")]
-        public float WidthM { get; set; } = 0.48f;
+        public float WidthM { get; set; } = 0.35f;
 
         /// <summary>翻手判定：法线与指向头显夹角小于该值完全显示（度）。</summary>
         [JsonPropertyName("show_angle_deg")]
-        public float ShowAngleDeg { get; set; } = 35f;
+        public float ShowAngleDeg { get; set; } = 40f;
 
         /// <summary>翻手判定：夹角大于该值完全隐藏（度）。</summary>
         [JsonPropertyName("hide_angle_deg")]
-        public float HideAngleDeg { get; set; } = 50f;
+        public float HideAngleDeg { get; set; } = 55f;
 
         /// <summary>头显视线与面板方向的最大允许夹角（度），防止余光外误触发。</summary>
         [JsonPropertyName("hmd_gaze_max_deg")]
@@ -198,7 +198,7 @@ public sealed class VrOverlayConfig
 
         /// <summary>手背距头显的最大显示距离（米），超过则隐藏，防止手放在腿上时误触发。</summary>
         [JsonPropertyName("max_distance_m")]
-        public float MaxDistanceM { get; set; } = 0.55f;
+        public float MaxDistanceM { get; set; } = 0.40f;
 
         [JsonPropertyName("alpha")]
         public float Alpha { get; set; } = 0.95f;
@@ -234,10 +234,10 @@ public sealed class VrOverlayConfig
 
         /// <summary>激光指向相对手柄前向 (-Z) 的俯仰/偏航校准角（度），适配自然食指指向习惯。</summary>
         [JsonPropertyName("ray_pitch_deg")]
-        public float RayPitchDeg { get; set; } = -15f;
+        public float RayPitchDeg { get; set; } = -24.6f;
 
         [JsonPropertyName("ray_yaw_deg")]
-        public float RayYawDeg { get; set; } = 0f;
+        public float RayYawDeg { get; set; } = 4.7f;
 
         [JsonPropertyName("flip_vertical")]
         public bool FlipVertical { get; set; } = false;

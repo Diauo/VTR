@@ -269,5 +269,55 @@ foreach (var vp in viewports)
     Check(vrState.RosterOpen, "wrist: desktop RosterOpen must remain untouched");
 }
 
+// ── 8. InputMapping 同步重入防 StackOverflow 回归 + 手背/激光默认参数验证 ──
+{
+    long now = 1000;
+    var mapping = new InputMapping(() => now)
+    {
+        Bindings =
+        [
+            new InputBinding { Func = "next", Hand = "left", Trigger = true },
+            new InputBinding { Func = "temporary", Hand = "right", Grip = true, ChannelId = "temp-ch" },
+        ]
+    };
+
+    var nearSwitch = new VrSnapshot(true, 0.12f, 0.50f, true, false, false, false, 1f, 0f, "OK");
+    int switchCount = 0;
+    mapping.Switch += _ =>
+    {
+        switchCount++;
+        // 复现真实崩溃场景：Switch 触发 SessionController.Changed → OnUi → UpdatePtt → 同步重入 Mapping.Update(sameSnapshot)
+        if (switchCount < 10) mapping.Update(nearSwitch);
+    };
+
+    mapping.Update(nearSwitch); // armStart
+    now += 100;
+    mapping.Update(nearSwitch); // 触发上升沿 + 同步重入
+    Check(switchCount == 1, $"InputMapping.Switch re-entrancy must fire exactly once, got {switchCount}");
+
+    var nearTemp = new VrSnapshot(true, 0.50f, 0.12f, false, false, false, true, 0f, 0f, "OK");
+    int tempCount = 0;
+    mapping.TemporaryChanged += _ =>
+    {
+        tempCount++;
+        if (tempCount < 10) mapping.Update(nearTemp);
+    };
+    mapping.Update(nearTemp);
+    now += 100;
+    mapping.Update(nearTemp);
+    Check(tempCount == 1, $"InputMapping.TemporaryChanged re-entrancy must fire exactly once, got {tempCount}");
+
+    var def = new VTR.Config.VrOverlayConfig();
+    Check(MathF.Abs(def.Wrist.OffsetXM - (-0.027f)) < 1e-4f, "default Wrist.OffsetXM");
+    Check(MathF.Abs(def.Wrist.OffsetYM - (-0.028f)) < 1e-4f, "default Wrist.OffsetYM");
+    Check(MathF.Abs(def.Wrist.OffsetZM - 0.017f) < 1e-4f, "default Wrist.OffsetZM");
+    Check(MathF.Abs(def.Wrist.WidthM - 0.35f) < 1e-4f, "default Wrist.WidthM");
+    Check(MathF.Abs(def.Wrist.ShowAngleDeg - 40f) < 1e-4f, "default Wrist.ShowAngleDeg");
+    Check(MathF.Abs(def.Wrist.HideAngleDeg - 55f) < 1e-4f, "default Wrist.HideAngleDeg");
+    Check(MathF.Abs(def.Wrist.MaxDistanceM - 0.40f) < 1e-4f, "default Wrist.MaxDistanceM");
+    Check(MathF.Abs(def.Wrist.RayPitchDeg - (-24.6f)) < 1e-4f, "default Wrist.RayPitchDeg");
+    Check(MathF.Abs(def.Wrist.RayYawDeg - 4.7f) < 1e-4f, "default Wrist.RayYawDeg");
+}
+
 Console.WriteLine($"VtrUiCheck: {passed} passed, {failed} failed.");
 return failed == 0 ? 0 : 1;
