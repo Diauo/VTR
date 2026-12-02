@@ -54,6 +54,7 @@ public class ShellState
     // ── 新版现代科技游戏风 UI 专属交互状态 ─────────────────────────────────────
     public string VrSubTab = "gesture";          // gesture | overlay | calib | debug
     public bool RosterOpen = true;
+    public bool VrRosterOpen;
     public string RosterFilter = "online";       // online | all
     public bool AudioExpanded;
     public string ExpandedUserId = "";
@@ -290,6 +291,7 @@ public class ShellState
         {
             case "page": if (value is not ("admin" or "roles") || Admin) { Page = value; Focus = ""; } break;
             case "toggle-roster": RosterOpen = !RosterOpen; break;
+            case "toggle-vr-roster": VrRosterOpen = !VrRosterOpen; break;
             case "roster-filter": RosterFilter = value is "online" or "all" ? value : "online"; RosterScrollPx = 0f; break;
             case "toggle-user-admin": ExpandedUserId = ExpandedUserId == value ? "" : value; break;
             case "toggle-channel-admin": ExpandedAdminChannelId = ExpandedAdminChannelId == value ? "" : value; break;

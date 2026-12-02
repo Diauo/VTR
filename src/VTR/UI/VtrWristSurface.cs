@@ -29,22 +29,12 @@ internal sealed class VtrWristSurface : IVrWristSurface
 
     public bool CaptureRgba(bool force, out byte[] rgbaBuffer)
     {
-        // 手背面板默认收起名册抽屉以免挤压频道卡片；不篡改桌面主窗口的停靠状态。
-        bool savedRosterOpen = _state.RosterOpen;
-        bool savedVrRoster = false;
-        // 若用户未主动在手背打开名册，先按手背尺寸渲染；如果用户在主窗口/手背点了名册开关则尊重之
-        try
+        using (var g = Graphics.FromImage(_bitmap))
         {
-            using var g = Graphics.FromImage(_bitmap);
             var draw = new VtrDraw(g, _pool, _bitmap.Size, 1.0f, _state, vrMode: true);
             VtrShellRenderer.Draw(draw);
             LastHits = draw.Hits;
             LastScrollRegions = draw.ScrollRegions;
-            savedVrRoster = _state.RosterOpen;
-        }
-        finally
-        {
-            _state.RosterOpen = savedVrRoster == savedRosterOpen ? savedRosterOpen : savedVrRoster;
         }
 
         return _frameBuffer.ConvertFromBitmap(_bitmap, force, out rgbaBuffer);

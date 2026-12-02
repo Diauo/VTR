@@ -26,6 +26,7 @@
     <NoWarn>CA1416;WFO1000</NoWarn>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Remove="UI/PrototypeScene.cs" />
     <PackageReference Include="Livekit.Rtc.Dotnet" Version="0.1.4" />
     <PackageReference Include="NAudio" Version="2.2.1" />
   </ItemGroup>

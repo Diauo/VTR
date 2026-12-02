@@ -40,8 +40,6 @@ public sealed class DemoState : ShellState
         ]);
         SelectRole(SelectedRole);
         JoinedChannels.Add("公共频道");
-        JoinedChannels.Add("指挥频道");
-        ChannelPans["指挥频道"] = "left";
     }
     public static DemoState Fixture(string screen)
     {

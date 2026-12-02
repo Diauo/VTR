@@ -29,8 +29,9 @@ public static class VtrShellRenderer
         var navRect = new RectangleF(0, bodyY, VtrTheme.NavRailW, bodyH);
         DrawNavRail(d, s, navRect);
 
+        bool rosterOpen = d.VrMode ? s.VrRosterOpen : s.RosterOpen;
         bool overlayRoster = d.VrMode || d.Width < 1020f;
-        bool dockedRoster = s.RosterOpen && !overlayRoster && s.Page != "roles";
+        bool dockedRoster = rosterOpen && !overlayRoster && s.Page != "roles";
         float wsX = VtrTheme.NavRailW;
         float wsW = Math.Max(240f, d.Width - VtrTheme.NavRailW - (dockedRoster ? VtrTheme.RosterW : 0f));
         var wsRect = new RectangleF(wsX, bodyY, wsW, bodyH);
@@ -41,7 +42,7 @@ public static class VtrShellRenderer
         d.PopClip();
 
         // 4. 右侧可折叠名册（宽屏停靠 / 窄屏与 VR 手背浮层抽屉）
-        if (s.RosterOpen && s.Page != "roles")
+        if (rosterOpen && s.Page != "roles")
         {
             var rosterRect = new RectangleF(d.Width - VtrTheme.RosterW, bodyY, VtrTheme.RosterW, bodyH);
             if (overlayRoster)
@@ -108,13 +109,14 @@ public static class VtrShellRenderer
         string rosterLabel = $"名册  {onlineCount} 在线";
         float rosterW = Math.Max(104f, d.MeasureText(rosterLabel, 12f, bold: true) + 22f);
         rx -= rosterW;
+        bool rosterVisible = (d.VrMode ? s.VrRosterOpen : s.RosterOpen) && s.Page != "roles";
         DrawTopPill(d, new RectangleF(rx, py, rosterW, ph),
-            "toggle-roster", "", "名册",
+            d.VrMode ? "toggle-vr-roster" : "toggle-roster", "", "名册",
             dotColor: null,
             textLeft: "名册",
             textAccent: $"{onlineCount} 在线",
             accentColor: VtrTheme.RxGreen,
-            active: s.RosterOpen && s.Page != "roles");
+            active: rosterVisible);
         rx -= 8f;
 
         // 3) SteamVR 状态与双手距离胶囊
@@ -263,21 +265,13 @@ public static class VtrShellRenderer
                 break;
             case "roles":
             case "admin":
-                if (s.Admin) DrawPlaceholderPage(d, ws, "角色与权限管理", "将在 Milestone 4 中接入管理员三栏权限页");
+                if (s.Admin) VtrAdminPage.Draw(d, s, ws);
                 else VtrCommsPage.Draw(d, s, ws);
                 break;
             default:
                 VtrCommsPage.Draw(d, s, ws);
                 break;
         }
-    }
-
-    private static void DrawPlaceholderPage(VtrDraw d, RectangleF ws, string title, string subtitle)
-    {
-        var card = new RectangleF(ws.X + 24f, ws.Y + 24f, ws.Width - 48f, 120f);
-        d.Card(card, VtrTheme.BgPanel, VtrTheme.BorderStrong);
-        d.Text(title, new RectangleF(card.X + 18f, card.Y + 20f, card.Width - 36f, 26f), 16f, VtrTheme.TextMain, bold: true);
-        d.Text(subtitle, new RectangleF(card.X + 18f, card.Y + 54f, card.Width - 36f, 22f), 13f, VtrTheme.TextSub);
     }
 
     // ── 右侧可折叠名册（零右键：管理员行内点击「管理」展开 授角/禁言/移出 24h）──
@@ -554,32 +548,7 @@ public static class VtrShellRenderer
         }
     }
 
-    private static void DrawModalOverlay(VtrDraw d, ShellState s)
-    {
-        // 模态弹窗遮罩清空下层全部命中区，仅顶部模态响应交互
-        d.Hits.Clear();
-        d.ScrollRegions.Clear();
-        d.FillRect(new RectangleF(0, 0, d.Width, d.Height), VtrTheme.ModalMask);
-
-        float mw = Math.Min(480f, d.Width - 40f);
-        float mh = 220f;
-        var box = new RectangleF((d.Width - mw) * 0.5f, (d.Height - mh) * 0.5f, mw, mh);
-        d.BoxRounded(box, VtrTheme.RadiusMd, VtrTheme.BgPanel, VtrTheme.BorderStrong, 1.5f);
-        string title = s.Live?.Reconnecting == true ? "连接中断，正在重连" : $"弹窗：{s.Modal}";
-        d.Text(title, new RectangleF(box.X + 18f, box.Y + 14f, box.Width - 76f, 28f), 15f, VtrTheme.TextMain, bold: true);
-        if (s.Live?.Reconnecting != true)
-            d.TactileButton(new RectangleF(box.Right - 46f, box.Y + 12f, 32f, 30f), "✕", "close", "", VtrButtonStyle.Subtle);
-        d.Line(box.X + 16f, box.Y + 50f, box.Right - 16f, box.Y + 50f, VtrTheme.Border);
-        d.Text("完整暗色弹窗体系将在 Milestone 4 接入。", new RectangleF(box.X + 18f, box.Y + 68f, box.Width - 36f, 24f), 13f, VtrTheme.TextSub);
-        if (s.Live?.Reconnecting == true)
-        {
-            d.TactileButton(new RectangleF(box.Right - 108f, box.Bottom - 54f, 92f, 38f), "退出登录", "logout", "", VtrButtonStyle.Danger);
-        }
-        else
-        {
-            d.TactileButton(new RectangleF(box.Right - 108f, box.Bottom - 54f, 92f, 38f), "关闭", "close", "", VtrButtonStyle.Primary);
-        }
-    }
+    private static void DrawModalOverlay(VtrDraw d, ShellState s) => VtrModalRenderer.Draw(d, s);
 
     private static void DrawToast(VtrDraw d, string message)
     {
