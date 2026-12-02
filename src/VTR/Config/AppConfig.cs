@@ -37,12 +37,8 @@ public sealed class AppConfig
      new() { Func = "previous", Hand = "right", Grip = true }];
     public string[] TemporaryChannels { get; set; } = [];
     public int CacheLimitMb { get; set; } = 200;
-    public int Feedback { get; set; } = 2;
     public bool RememberLogin { get; set; } = true;
     public bool AutoLogin { get; set; }
-    public Dictionary<string, string> ShortNames { get; set; } = new();
-    public Dictionary<string, string> TempSounds { get; set; } = new();
-    public int TempFeedback { get; set; } = 1;
     public Dictionary<string, string> ChannelPans { get; set; } = new();
     public string RadioEffect { get; set; } = "off";
     public Dictionary<string, string> RadioEffectChannels { get; set; } = new();
@@ -109,19 +105,12 @@ public sealed class AppConfig
                 {
                     case "bindings": cfg.Bindings = (JsonSerializer.Deserialize<InputBinding[]>(v) ?? []).Where(b => b.Valid).ToArray(); break;
                     case "temporary_channels": cfg.TemporaryChannels = JsonSerializer.Deserialize<string[]>(v) ?? []; break;
-                    case "temp_sounds":
-                        // 单项损坏不应阻止后续开关生效，尤其是用户明确关闭提示音时。
-                        try { cfg.TempSounds = JsonSerializer.Deserialize<Dictionary<string, string>>(v) ?? new(); }
-                        catch (JsonException) { cfg.TempSounds = new(); }
-                        break;
-                    case "temp_feedback": if (int.TryParse(v, out var tf)) cfg.TempFeedback = Math.Clamp(tf, 0, 1); break;
                     case "cache_limit_mb": if (int.TryParse(v, out var cache)) cfg.CacheLimitMb = Math.Max(1, cache); break;
                     case "remember_login": cfg.RememberLogin = v == "1"; break;
                     case "auto_login": cfg.AutoLogin = v == "1"; break;
                     case "mapping_enabled": cfg.MappingEnabled = v == "1"; break;
                     case "left_hand": cfg.LeftHand = v == "1"; break;
                     case "right_hand": cfg.RightHand = v == "1"; break;
-                    case "feedback": if (int.TryParse(v, out var fb)) cfg.Feedback = Math.Clamp(fb, 0, 4); break;
                     case "mapping":
                         var values = v.Split(',').Select(x => int.TryParse(x, out var n) ? Math.Clamp(n, 0, 3) : 0).ToArray();
                         if (values.Length == 4) cfg.Mapping = values;
@@ -135,7 +124,6 @@ public sealed class AppConfig
                         try { cfg.RadioEffectChannels = JsonSerializer.Deserialize<Dictionary<string, string>>(v) ?? new(); }
                         catch (JsonException) { cfg.RadioEffectChannels = new(); }
                         break;
-                    case "short_names": cfg.ShortNames = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(v) ?? new(); break;
                     case "api": cfg.ServerApi = v; break;
                     case "callsign": cfg.Callsign = v; break;
                     case "auth_mode": if (int.TryParse(v, out var am)) cfg.AuthMode = am; break;
@@ -175,17 +163,13 @@ public sealed class AppConfig
         sb.AppendLine("mapping_enabled=" + (MappingEnabled ? "1" : "0"));
         sb.AppendLine("left_hand=" + (LeftHand ? "1" : "0"));
         sb.AppendLine("right_hand=" + (RightHand ? "1" : "0"));
-        sb.AppendLine("feedback=" + Feedback);
         sb.AppendLine("bindings=" + JsonSerializer.Serialize(Bindings.Where(b => b.Valid)));
         sb.AppendLine("temporary_channels=" + JsonSerializer.Serialize(TemporaryChannels));
-        sb.AppendLine("temp_sounds=" + JsonSerializer.Serialize(TempSounds));
-        sb.AppendLine("temp_feedback=" + TempFeedback);
         sb.AppendLine("channel_pans=" + JsonSerializer.Serialize(ChannelPans));
         sb.AppendLine("radio_effect=" + RadioEffect);
         sb.AppendLine("radio_effect_channels=" + JsonSerializer.Serialize(RadioEffectChannels));
         sb.AppendLine("cache_limit_mb=" + CacheLimitMb);
         sb.AppendLine("mapping=" + string.Join(',', Mapping));
-        sb.AppendLine("short_names=" + System.Text.Json.JsonSerializer.Serialize(ShortNames));
         sb.AppendLine("ptt_key=" + PttKey);
         sb.AppendLine("mouse_ptt_button=" + MousePttButton);
         sb.AppendLine("duck_gain=" + DuckGain.ToString(CultureInfo.InvariantCulture));

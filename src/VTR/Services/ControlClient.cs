@@ -16,7 +16,7 @@ public sealed record ChannelInfo(
 }
 
 public sealed record TalkTarget(string ChannelId, string Name, bool TalkAllowed, string Token);
-public sealed record BindingTarget(string ChannelId, string Name, int Priority, string Token);
+public sealed record BindingTarget(string ChannelId, string Name, int Priority, string Token, bool PrewarmPublish = false);
 
 public sealed record Recipe(long Version, TalkTarget? Talk, List<BindingTarget> Bindings,
     List<BindingTarget>? Listen = null, List<string>? Channels = null, string? TxChannelId = null)
@@ -25,6 +25,27 @@ public sealed record Recipe(long Version, TalkTarget? Talk, List<BindingTarget> 
     {
         if (Talk != null) yield return (Talk.ChannelId, Talk.Name, 50, Talk.Token, Talk.TalkAllowed);
         foreach (var b in Bindings.Concat(Listen ?? new()).DistinctBy(b => b.ChannelId).Where(b => b.ChannelId != Talk?.ChannelId)) yield return (b.ChannelId, b.Name, b.Priority, b.Token, false);
+    }
+
+    /// <summary>
+    /// 供 RoomVoice 使用的媒体房间规格：区分「可预发布轨道 (CanPublish)」与「当前唯一发射目标 (IsActiveTx)」。
+    /// 兼容旧服务端（无 prewarmPublish 字段时默认 false，退化为仅 talk 可发布）。
+    /// </summary>
+    public IEnumerable<(string ChannelId, string Name, int Priority, string Token, bool CanPublish, bool IsActiveTx)> MediaRooms()
+    {
+        if (Talk != null) yield return (Talk.ChannelId, Talk.Name, 50, Talk.Token, Talk.TalkAllowed, Talk.TalkAllowed);
+        var seen = new HashSet<string>();
+        if (Talk != null) seen.Add(Talk.ChannelId);
+        foreach (var l in Listen ?? [])
+        {
+            if (seen.Add(l.ChannelId))
+                yield return (l.ChannelId, l.Name, l.Priority, l.Token, l.PrewarmPublish, false);
+        }
+        foreach (var b in Bindings)
+        {
+            if (seen.Add(b.ChannelId))
+                yield return (b.ChannelId, b.Name, b.Priority, b.Token, false, false);
+        }
     }
 }
 
@@ -99,7 +120,7 @@ public sealed class ControlClient : IDisposable
     private sealed record ServerDto(string Ws, int AudioCacheLimitMb);
     private sealed record RecipeDto(long Version, TalkDto? Talk, List<BindDto> Bindings, List<BindDto>? Listen, List<string>? Channels, string? TxChannelId);
     private sealed record TalkDto(string ChannelId, string Name, bool TalkAllowed, string Token);
-    private sealed record BindDto(string ChannelId, string Name, int Priority, string Token);
+    private sealed record BindDto(string ChannelId, string Name, int Priority, string Token, bool PrewarmPublish = false);
 
     private static ChannelRow Row(ChannelDto c) => new()
     {
@@ -216,18 +237,18 @@ public sealed class ControlClient : IDisposable
     private async Task<Recipe> ChangeChannelAsync(string operation, string channelId, CancellationToken ct)
     {
         if (Sid is null) throw new ApiException("尚未加入服务器");
-        var d = await PostAsync<RecipeDto>("/api/session/" + operation, new { sid = Sid, channel_id = channelId }, ct);
+        var d = await PostAsync<RecipeDto>("/api/session/" + operation, new { sid = Sid, channel_id = channelId, prewarm = true }, ct);
         return MapRecipe(d);
     }
     public async Task<Recipe> RecipeAsync(CancellationToken ct = default)
     {
         if (Sid == null) throw new ApiException("尚未加入服务器");
-        var d = await GetAsync<RecipeDto>($"/api/session/recipe?sid={Uri.EscapeDataString(Sid)}", ct);
+        var d = await GetAsync<RecipeDto>($"/api/session/recipe?sid={Uri.EscapeDataString(Sid)}&prewarm=1", ct);
         return MapRecipe(d);
     }
     static Recipe MapRecipe(RecipeDto d) => new Recipe(d.Version, d.Talk == null ? null : new(d.Talk.ChannelId, d.Talk.Name, d.Talk.TalkAllowed, d.Talk.Token),
-            d.Bindings.Select(b => new BindingTarget(b.ChannelId, b.Name, b.Priority, b.Token)).ToList(),
-            d.Listen?.Select(b => new BindingTarget(b.ChannelId, b.Name, b.Priority, b.Token)).ToList(), d.Channels, d.TxChannelId);
+            d.Bindings.Select(b => new BindingTarget(b.ChannelId, b.Name, b.Priority, b.Token, false)).ToList(),
+            d.Listen?.Select(b => new BindingTarget(b.ChannelId, b.Name, b.Priority, b.Token, b.PrewarmPublish)).ToList(), d.Channels, d.TxChannelId);
     public sealed record SessionChannel(string Id, string Name, string Kind, string Role, bool Muted, bool TalkAllowed);
     public sealed record SessionState(string? TxChannelId, List<SessionChannel> Channels);
     public async Task<SessionState> SessionChannelsAsync()

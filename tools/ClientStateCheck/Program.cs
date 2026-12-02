@@ -5,35 +5,26 @@ using VTR.Services;
 
 int checks = 0;
 void Check(bool ok, string message) { checks++; if (!ok) throw new Exception(message); }
-// 临时音效偏好必须独立往返，坏 JSON 不能阻止后面的关闭开关。
+// 本地偏好往返；旧版已废弃的播报/提示音字段与坏 JSON 不能破坏后续配置加载。
 var configPath = Path.Combine(Path.GetTempPath(), "vtr-temp-config-" + Guid.NewGuid() + ".cfg");
 try
 {
     var config = new VTR.Config.AppConfig { RememberLogin = false };
-    Check(config.TempFeedback == 1 && config.TempSounds.Count == 0, "Temporary feedback defaults to enabled generic announcements");
-    config.TempSounds["command"] = "ding";
-    config.TempSounds["logistics"] = @"C:\sounds\后勤.wav";
-    config.TempFeedback = 0;
-    config.Feedback = 4;
     config.ChannelPans = new() { ["red"] = "left", ["blue"] = "left", ["command"] = "right", ["public"] = "center" };
+    config.RadioEffect = "walkie";
     config.Save(configPath);
     var loaded = VTR.Config.AppConfig.Load(configPath);
     Check(loaded.ChannelPans.Count == 4 && config.ChannelPans.All(p => loaded.ChannelPans[p.Key] == p.Value), "Channel pans must round-trip locally");
-    Check(loaded.TempFeedback == 0 && loaded.Feedback == 4 && loaded.TempSounds.Count == 2
-        && loaded.TempSounds["command"] == "ding" && loaded.TempSounds["logistics"] == config.TempSounds["logistics"],
-        "Temporary sound names, absolute paths and feedback switches must round-trip independently");
-    File.WriteAllText(configPath, "temp_sounds={broken\ntemp_feedback=0\nfeedback=3\n");
+    Check(loaded.RadioEffect == "walkie", "Radio effect must round-trip locally");
+    // 老版本 vtr.cfg 残留的 temp_sounds / temp_feedback / feedback 必须被安全忽略。
+    File.WriteAllText(configPath, "temp_sounds={broken\ntemp_feedback=0\nfeedback=3\nradio_effect=combine\n");
     loaded = VTR.Config.AppConfig.Load(configPath);
-    Check(loaded.TempSounds.Count == 0 && loaded.TempFeedback == 0 && loaded.Feedback == 3,
-        "Malformed temporary sounds must default without discarding subsequent settings");
-    File.WriteAllText(configPath, "temp_sounds=null\ntemp_feedback=invalid\n");
-    loaded = VTR.Config.AppConfig.Load(configPath);
-    Check(loaded.TempSounds.Count == 0 && loaded.TempFeedback == 1, "Null JSON and invalid feedback must preserve defaults");
+    Check(loaded.RadioEffect == "combine", "Legacy announcement/sound keys must be ignored without discarding subsequent settings");
     foreach (var json in new[] { "{broken", "null", "[]", "42" })
     {
-        File.WriteAllText(configPath, "channel_pans=" + json + "\ntemp_feedback=0\nfeedback=3\n");
+        File.WriteAllText(configPath, "channel_pans=" + json + "\nradio_effect=walkie\n");
         loaded = VTR.Config.AppConfig.Load(configPath);
-        Check(loaded.ChannelPans.Count == 0 && loaded.TempFeedback == 0 && loaded.Feedback == 3, "Bad channel pan JSON must fall back without losing subsequent settings");
+        Check(loaded.ChannelPans.Count == 0 && loaded.RadioEffect == "walkie", "Bad channel pan JSON must fall back without losing subsequent settings");
     }
 }
 finally { File.Delete(configPath); }
@@ -128,10 +119,14 @@ handler.Response = """{"version":1,"txChannelId":null,"talk":null,"listen":[{"ch
 var join = await ctl.JoinChannelAsync("a");
 Check(handler.Path == "/api/session/join-channel", "Join must use server join API");
 Check(join.Talk == null && join.Rooms().Count() == 2 && join.Rooms().All(r => !r.CanPublish), "Join without TX retains all receive rooms");
-handler.Response = """{"version":2,"txChannelId":"a","talk":{"channelId":"a","name":"A","talkAllowed":true,"token":"tx-a"},"listen":[{"channelId":"c","name":"C","token":"rx-c"}],"bindings":[{"channelId":"b","name":"B","token":"rx-b"},{"channelId":"b","name":"B","token":"rx-b"},{"channelId":"a","name":"A","token":"rx-a"}],"channels":["a","c"]}""";
+handler.Response = """{"version":2,"txChannelId":"a","talk":{"channelId":"a","name":"A","talkAllowed":true,"token":"tx-a"},"listen":[{"channelId":"c","name":"C","token":"rx-c","prewarmPublish":true}],"bindings":[{"channelId":"b","name":"B","token":"rx-b"},{"channelId":"b","name":"B","token":"rx-b"},{"channelId":"a","name":"A","token":"rx-a"}],"channels":["a","c"]}""";
 var selected = await ctl.SelectChannelAsync("a");
 Check(handler.Path == "/api/session/select-channel", "Select must use server select API");
 Check(selected.Rooms().Count() == 3 && selected.Rooms().Count(r => r.CanPublish) == 1, "Recipe deduplicates all rooms and publishes only talk");
+var mediaRooms = selected.MediaRooms().ToArray();
+Check(mediaRooms.Length == 3 && mediaRooms.Count(r => r.IsActiveTx) == 1
+    && mediaRooms.Single(r => r.ChannelId == "c").CanPublish && !mediaRooms.Single(r => r.ChannelId == "c").IsActiveTx,
+    "MediaRooms must preserve prewarmPublish on listen while keeping IsActiveTx strictly on talk");
 using (var body = JsonDocument.Parse(handler.Body)) Check(!body.RootElement.TryGetProperty("replace", out _), "Select must preserve listening membership");
 handler.Response = """{"version":3,"txChannelId":null,"talk":null,"listen":[],"bindings":[],"channels":[]}""";
 var leave = await ctl.LeaveChannelAsync("a");

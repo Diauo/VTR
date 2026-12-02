@@ -14,7 +14,6 @@ public sealed record RosterRow(string UserId, string Name, string RoleTag, strin
 public class ShellState
 {
     public AppState? Live;
-    public readonly Dictionary<string, string> TempSounds = new();
     public readonly Dictionary<string, string> ChannelPans = new();
     public string RadioEffect = "off";
     public readonly Dictionary<string, string> RadioEffectChannels = new();
@@ -24,7 +23,6 @@ public class ShellState
         var preset = RadioEffectChannels.GetValueOrDefault(id, RadioEffect);
         return preset is "walkie" or "combine" ? preset : "off";
     }
-    static readonly string[] TemporarySounds = ["", "ding", "pop", "buzz", "click", "radio"];
     public bool CanPan(string id) => Live != null
         ? Live.Listening.Contains(id) && Live.Channels.Any(c => c.Id == id && c.Kind != "broadcast")
         : JoinedChannels.Contains(id) && id != "全体广播";
@@ -102,6 +100,8 @@ public class ShellState
     public float? MicLevel;
     public string PttStatus = "IDLE", RoomStatus = "talk 0 / listen 0 / bindings 0", VrStatus = "等待 SteamVR";
     public bool PttSafeOff, MediaReconnecting, VrReady, VrUnavailable;
+    public bool IsTempBorrowed, IsTempConnecting;
+    public string TempTargetChannel = "";
     /// <summary>SteamVR 提权而 VTR 没有：此时 VR 页给「以管理员重启 VTR」按钮。</summary>
     public bool VrNeedsElevation;
     public string VrHint = "", VrDebug = "L — R — · 命中：无 · PTT 待机", VrDebugTarget = "→ 无命中";
@@ -209,11 +209,11 @@ public class ShellState
     };
     public readonly Dictionary<string, string> Choices = new()
     {
-        ["input"] = "系统默认麦克风", ["output"] = "系统默认扬声器", ["auth"] = "匿名", ["kind"] = "voice", ["access"] = "public", ["announce"] = "简称",
+        ["input"] = "系统默认麦克风", ["output"] = "系统默认扬声器", ["auth"] = "匿名", ["kind"] = "voice", ["access"] = "public",
     };
     public readonly Dictionary<string, bool> Switches = new()
     {
-        ["temp-feedback"] = true, ["bgm-local"] = true, ["listen"] = true, ["transmit"] = true, ["remember"] = true, ["auto"] = false, ["startup"] = false,
+        ["bgm-local"] = true, ["listen"] = true, ["transmit"] = true, ["remember"] = true, ["auto"] = false, ["startup"] = false,
         ["ovl-enabled"] = true, ["ovl-hud-enabled"] = true, ["ovl-wrist-enabled"] = true, ["ovl-haptics-enabled"] = true,
         ["ovl-laser-enabled"] = true, ["ovl-hud-flip"] = false, ["ovl-wrist-flip"] = false,
     };
@@ -315,18 +315,12 @@ public class ShellState
                 if (effectParts.Length == 2 && CanPan(effectParts[0]) && effectParts[1] is "off" or "walkie" or "combine")
                     RadioEffectChannels[effectParts[0]] = effectParts[1];
                 break;
-            case "temporary-sound":
-                if (!TemporaryChannels.Contains(value)) break;
-                var soundIndex = Array.IndexOf(TemporarySounds, TempSounds.GetValueOrDefault(value, ""));
-                var sound = TemporarySounds[(soundIndex + 1) % TemporarySounds.Length];
-                if (sound.Length == 0) TempSounds.Remove(value); else TempSounds[value] = sound;
-                break;
             case "temporary-menu":
                 MenuKey = "temporary"; MenuAt = new(h.Bounds.X, h.Bounds.Bottom);
-                // 借用不改变成员关系，只能选已加入的可发射语音频道。
+                // 支持任意可进入且有发射权限的语音频道（未加入的频道按住时临时加入，松开自动退出）。
                 var live = Live;
                 foreach (string ch in (live != null
-                    ? live.Channels.Where(c => c.Kind == "voice" && c.CanEnter && c.CanTransmit && live.Listening.Contains(c.Id)).Select(c => c.Id)
+                    ? live.Channels.Where(c => c.Kind == "voice" && c.CanEnter && c.CanTransmit).Select(c => c.Id)
                     : new[] { "公共频道", "指挥频道", "后勤频道", "保障频道", "医疗频道" }).Where(ch => !TemporaryChannels.Contains(ch))) MenuItems.Add((ChannelName(ch), "add-temporary", ch, true)); break;
             case "add-temporary": TemporaryChannels.Add(value); TemporaryScroll = Math.Max(0, TemporaryChannels.Count - 2); break;
             case "delete-temporary": TemporaryChannels.Remove(value); TemporaryScroll = Math.Min(TemporaryScroll, Math.Max(0, TemporaryChannels.Count - 2)); break;

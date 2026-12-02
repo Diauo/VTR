@@ -150,7 +150,13 @@ public static class PrototypeScene
             if (broadcast) c.Box(18, yy + 5, 2, 22, color);
             c.Label(ch.Name, 29, yy, 108, 32, color: color);
             c.Label(ch.Online + "人", 137, yy, 30, 32, 12, color);
-            c.Label(!ch.CanEnter ? "[锁]" : broadcast ? s.Live.Listening.Contains(ch.Id) ? "[广播中]" : "[独占]" : s.Live.TxChannelId == ch.Id ? "[发]" : s.Live.Listening.Contains(ch.Id) ? "[听]" : "", 168, yy, 62, 32, 12, color);
+            bool isPending = s.Live.PendingChannelId == ch.Id;
+            string chStatus = !ch.CanEnter ? "[锁]"
+                : isPending ? (s.Live.PendingOperation switch { "join" => "[加入中]", "leave" => "[退出中]", _ => "[切换中]" })
+                : broadcast ? s.Live.Listening.Contains(ch.Id) ? "[广播中]" : "[独占]"
+                : s.Live.TxChannelId == ch.Id ? (s.Live.TxMediaReady ? "[发]" : "[连接中]")
+                : s.Live.Listening.Contains(ch.Id) ? "[听]" : "";
+            c.Label(chStatus, 168, yy, 62, 32, 12, color);
         }
     }
 
@@ -213,9 +219,11 @@ public static class PrototypeScene
                     c.Label(s.CollapsedChannel(ch.Id) ? "▸" : "▾", 14, y, 14, 32, 12, color);
                     c.Label(ch.Name, 30, y, 132, 32, 14, color);
                     c.Label(aud.Count + " 人", 148, y, 34, 32, 12, color);
+                    bool isPending = s.Live.PendingChannelId == ch.Id;
                     string status = !ch.CanEnter ? "锁"
+                        : isPending ? (s.Live.PendingOperation switch { "join" => "加入中", "leave" => "退出中", _ => "切换中" })
                         : ch.Kind == "broadcast" ? (s.Live.Listening.Contains(ch.Id) ? "广播中" : "独占")
-                        : s.Live.TxChannelId == ch.Id ? "发"
+                        : s.Live.TxChannelId == ch.Id ? (s.Live.TxMediaReady ? "发" : "连接中")
                         : s.Live.Listening.Contains(ch.Id) ? "听" : "";
                     if (status.Length > 0) c.Label(status, 184, y, 46, 32, 12, color);
                     if (listeners > 0) c.Label("听 " + listeners, 232, y, 36, 32, 12, Scene.Muted);
@@ -318,12 +326,17 @@ public static class PrototypeScene
         if (!broadcast)
         {
             float bw = (w - 48) / 3;
-            c.Button("加入并发射", x + 16, y + h1 - 46, bw, "join-tx", "", 32,
-                enabled: s.CanSelect && !s.Transmitting && s.Live!.Connected && !s.Live.Busy, active: s.Transmitting);
-            c.Button("加入收听", x + 24 + bw, y + h1 - 46, bw, "join-listen", "", 32,
-                enabled: s.CanEnter && !s.Listening && s.Live!.Connected && !s.Live.Busy, active: s.Listening && !s.Transmitting);
-            c.Button("退出", x + 32 + bw * 2, y + h1 - 46, bw, "leave", "", 32,
-                danger: true, enabled: s.Listening && s.Live!.Connected && !s.Live.Busy);
+            bool pendingThis = s.Live!.PendingChannelId == s.Selected;
+            string txLabel = pendingThis && s.Live.PendingOperation == "select" ? "切换中…"
+                : s.Transmitting && !s.Live.TxMediaReady ? "连接中…" : "加入并发射";
+            string joinLabel = pendingThis && s.Live.PendingOperation == "join" ? "加入中…" : "加入收听";
+            string leaveLabel = pendingThis && s.Live.PendingOperation == "leave" ? "退出中…" : "退出";
+            c.Button(txLabel, x + 16, y + h1 - 46, bw, "join-tx", "", 32,
+                enabled: s.CanSelect && !s.Transmitting && s.Live.Connected && !s.Live.Busy && !(pendingThis && s.Live.PendingOperation == "select"), active: s.Transmitting);
+            c.Button(joinLabel, x + 24 + bw, y + h1 - 46, bw, "join-listen", "", 32,
+                enabled: s.CanEnter && !s.Listening && s.Live.Connected && !s.Live.Busy && !(pendingThis && s.Live.PendingOperation == "join"), active: s.Listening && !s.Transmitting);
+            c.Button(leaveLabel, x + 32 + bw * 2, y + h1 - 46, bw, "leave", "", 32,
+                danger: true, enabled: s.Listening && s.Live.Connected && !s.Live.Busy && !(pendingThis && s.Live.PendingOperation == "leave"));
         }
         else if (!entered)
         {
@@ -485,7 +498,14 @@ public static class PrototypeScene
     }
     static void Vr(Scene c, ShellState s, float x, float y, float w)
     {
-        c.Label(s.Target.Length > 0 ? "发射目标：" + s.ChannelName(s.Target) : "无发射目标", x, y, w - 134, 30, 20);
+        string vrTargetTitle = s.IsTempConnecting && s.TempTargetChannel.Length > 0
+            ? "临时连接中：" + s.ChannelName(s.TempTargetChannel)
+            : s.Live?.IsSwitchingTx == true && s.Live.PendingChannelId is string pendingTx
+                ? "切换中：" + s.ChannelName(pendingTx)
+                : s.Target.Length > 0
+                    ? "发射目标：" + s.ChannelName(s.Target) + (s.Live != null && !s.Live.TxMediaReady ? "（连接中…）" : "")
+                    : "无发射目标";
+        c.Label(vrTargetTitle, x, y, w - 134, 30, 20);
         c.Button("覆层设置/校准", x + w - 128, y, 128, "modal", "vr-overlay", h: 30);
         c.Line(x, y + 36, x + w, y + 36);
         bool switching = s.Live == null ? s.Target != "全体广播" : !s.BroadcastBusy;
@@ -510,7 +530,7 @@ public static class PrototypeScene
         bool temporaryHover = s.Hover == "temporary-function";
         if (temporaryHover) c.Box(x, y + 298, w, 24, Scene.Text);
         c.Label("切换到临时频道", x + 4, y + 298, 132, 24, 12, temporaryHover ? Scene.Background : Scene.Text);
-        c.Label("见下 · 按住借用，松开恢复", x + 140, y + 298, w - 140, 24, 12, temporaryHover ? Scene.Background : Scene.Text);
+        c.Label("见下 · 按住临时切入并自动 PTT，松开恢复", x + 140, y + 298, w - 140, 24, 12, temporaryHover ? Scene.Background : Scene.Text);
         MappingHeader(c, x, y + 326, w, "临时频道");
         if (s.TemporaryChannels.Count > 2)
         {
@@ -524,22 +544,9 @@ public static class PrototypeScene
         }
         c.Button("＋ 添加临时频道", x + w - 152, y + 406, 152, "temporary-menu", h: 24);
         c.Slider("进入距离", "enter", x, y + 432, w, .05f, .5f); c.Slider("退出距离", "exit", x, y + 462, w, .05f, .6f); c.Slider("去抖", "debounce", x, y + 492, w, 0, 300);
-        // 最小窗口需收紧播报区；正常高度仍将识别信息整体下移 30px。
-        var compact = Math.Max(0, 730 - c.Height);
-        c.Label("切台播报", x, y + 532 - compact / 3, compact > 0 ? 64 : w, 20, 12);
-        string[] options = ["关", "提示音", "简称", "全名", "提示音+简称"];
-        float[] parts = [0, .12f, .30f, .46f, .62f, 1];
-        float[] narrow = [66, 106, 170, 222, 274, w];
-        for (int i = 0; i < 5; i++)
-        {
-            var optionLeft = compact > 0 ? narrow[i] : parts[i] * w;
-            var optionRight = compact > 0 ? narrow[i + 1] : parts[i + 1] * w;
-            c.Toggle(options[i], "", x + optionLeft, y + 552 - compact, optionRight - optionLeft - 2, selected: s.Choices["announce"] == options[i], action: "radio", value: "announce|" + options[i], round: true);
-        }
-        c.Toggle("临时频道提示音 · " + (s.Switches.GetValueOrDefault("temp-feedback") ? "开" : "关"), "temp-feedback", x, y + 582 - compact, w - 200);
-        c.Button("无线电音效: " + ShellState.EffectLabel(s.RadioEffect), x + w - 192, y + 582 - compact, 192, "radio-effect", h: 24);
-        c.Label(s.Live == null ? "当前识别：左手靠近 0.18m + 扳机" : s.VrDebug, x, y + 612 - compact, w, 16, 12);
-        c.Label(s.Live == null ? "→ 发射（" + s.Target + "）" : s.VrDebugTarget, x, y + 628 - compact, w, 16, 12);
+        c.Button("无线电音效: " + ShellState.EffectLabel(s.RadioEffect), x, y + 530, 192, "radio-effect", h: 28);
+        c.Label(s.Live == null ? "当前识别：左手靠近 0.18m + 扳机" : s.VrDebug, x, y + 568, w, 18, 12);
+        c.Label(s.Live == null ? "→ 发射（" + s.Target + "）" : s.VrDebugTarget, x, y + 588, w, 18, 12);
         if (s.VrUnavailable)
         {
             // 只盖灰字提示，不清空命中区域：其余配置仍可编辑。
@@ -584,15 +591,10 @@ public static class PrototypeScene
         // 所以「未选择手柄」固定在 w-150 不会再压到最后一列。
         for (int i = 0; i < 5; i++)
             c.Toggle("", key + ":" + parts[i], ColX(x, w, i), y, ColW(w) - 1, inverse: hover, h: 24, round: i < 2, action: i < 2 ? "hand" : "toggle", value: key + ":" + parts[i]);
-        if (!configured && !temporary) c.Label("未选择手柄", x + w - 150, y, 90, 24, 12, Scene.Danger);
+        if (!configured) c.Label("未选择手柄", x + w - 150, y, 86, 24, 12, Scene.Danger);
         if (temporary)
         {
             var id = channelId ?? title;
-            var sound = s.TempSounds.GetValueOrDefault(id) ?? "";
-            var label = "提示音:" + (sound.Length == 0 ? "无" : sound);
-            var cue = c.Button("", x + w - 136, y, 74, "temporary-sound", id, 26, active: hover);
-            cue.Label = label;
-            c.Label(label, x + w - 135, y, 72, 26, 12, color);
             c.Button("删除", x + w - 60, y, 60, "delete-temporary", id, 26, active: hover);
         }
     }

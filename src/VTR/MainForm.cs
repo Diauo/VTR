@@ -11,8 +11,6 @@ internal sealed partial class MainForm : Form
     readonly ControlClient client = new();
     readonly SessionController control;
     readonly AppConfig config = AppConfig.Load();
-    readonly ChannelFeedback feedback = new();
-    readonly ChannelSounds channelSounds;
     readonly LocalPreferences preferences;
     readonly AdminActions adminActions;
     readonly RoomVoice voice = new();
@@ -26,6 +24,7 @@ internal sealed partial class MainForm : Form
     long hudHintHighlightUntilMs;
     string hudHintHighlightAction = "";
     bool lastPttTransmitting;
+    string? lastReadyTxId;
     VrSnapshot vrSample = new(false, float.NaN, float.NaN, false, false, false, false, 0, 0, "等待 SteamVR");
     DateTime vrSampleAt;
     Recipe? currentRecipe;
@@ -51,13 +50,8 @@ internal sealed partial class MainForm : Form
     public MainForm()
     {
         Text = "VTR";
-        channelSounds = new ChannelSounds(feedback);
-        // 首次播报要现场创建 SAPI 语音对象（实测 100–300ms）。挪到后台预热，
-        // 否则"第一次换台"仍然比后面慢一截。
-        Task.Run(feedback.WarmUp);
         state.Live = app;
         preferences = new LocalPreferences(config, state); preferences.Load();
-        SyncOverlayPreferences();
         audio.ApplyChannelPans(config.ChannelPans);
         audio.ApplyRadioEffects(config.RadioEffectChannels, config.RadioEffect);
         preferences.LoadDevices(AudioService.InputDevices(), AudioService.OutputDevices());
@@ -75,10 +69,15 @@ internal sealed partial class MainForm : Form
             publisherReady: () => voice.PublisherReady,
             transferring: active => tempBorrowing = active,
             delay: ms => Task.Delay(ms),
-            settled: () => voice.SetTalking(ptt.IsOn));
-        borrow.Arrived += AnnounceTemporaryChannel;
+            settled: () => { UpdatePtt(); voice.SetTalking(ptt.IsOn); },
+            leave: target => control.ChangeChannelAsync("leave", target),
+            isJoined: id => app.Listening.Contains(id),
+            channelPublisherReady: id => voice.IsChannelPublisherReady(id),
+            releaseDebounceMs: 120);
+        borrow.StateChanged += () => OnUi(() => { UpdatePtt(); SyncState(); });
         adminActions = new AdminActions(state, app, control, ShowToast);
-        control.Changed += SyncState;
+        SyncOverlayPreferences();
+        control.Changed += () => OnUi(() => { UpdatePtt(); SyncState(); });
         control.Toast += ShowToast;
         ptt.StateChanged += _ =>
         {
@@ -90,17 +89,17 @@ internal sealed partial class MainForm : Form
             {
                 lastPttTransmitting = ptt.IsOn;
                 vr.Overlay.EnqueueHaptic(ptt.IsOn ? VrHapticEvent.PttPress : VrHapticEvent.PttRelease);
-                TriggerHudHintHighlight("ptt");
+                TriggerHudHintHighlight(borrow.Borrowed ? "temporary" : "ptt");
                 PushHudState(force: true);
             }
         };
         voice.ConnectionLost += () => OnUi(() =>
         {
-            if (!voice.PublisherReady) ptt.SetSafetyBlock("media", "发射房间断开，重连中");
+            UpdatePtt();
             SyncState();
         });
-        voice.Changed += () => OnUi(SyncState);
-        voice.Connected += _ => OnUi(RefreshMediaRecipe);
+        voice.Changed += () => OnUi(() => { UpdatePtt(); SyncState(); });
+        voice.Connected += _ => OnUi(() => { UpdatePtt(); RefreshMediaRecipe(); });
         voice.CaptureFailed += CaptureFailed;
         voice.Log += Log.Info;
         vr.Updated += sample => OnUi(() => { vrSample = sample; vrSampleAt = DateTime.UtcNow; UpdatePtt(); });
@@ -248,7 +247,7 @@ internal sealed partial class MainForm : Form
     }
     async void RefreshMediaRecipe()
     {
-        if (refreshingMediaRecipe || !app.Connected || shuttingDown) return;
+        if (refreshingMediaRecipe || !app.Connected || shuttingDown || control.HasPendingChannelOps) return;
         refreshingMediaRecipe = true;
         try { await control.RefreshRecipeAsync(); }
         finally { refreshingMediaRecipe = false; }
@@ -269,15 +268,30 @@ internal sealed partial class MainForm : Form
         if (shuttingDown) return;
         ptt.OnThresholdM = state.Sliders["enter"]; ptt.OffThresholdM = Math.Max(ptt.OnThresholdM, state.Sliders["exit"]);
         ptt.DebounceMs = (int)state.Sliders["debounce"];
-        ptt.SetSource(PttSource.KEYBOARD, keyboardHeld);
-        ptt.SetSource(PttSource.MOUSE, buttonHeld || sideMouseHeld);
         // 只是没连上不等于安全事件：重连才拦，未连接就让状态停在待机（顶栏另有离线提示）。
         ptt.SetSafetyBlock("session", app.Reconnecting ? "控制连接断开，重连中" : null);
         var talk = currentRecipe?.Talk;
-        // 没有发射目标时本来就不该发射，此时缺发射房间不是安全事件；只有「想发而发不了」才拦。
         bool wantsTalk = app.Connected && talk != null;
-        // 借用期间新旧发射房间正在交接，短暂没有可发布房间是预期内的，不算安全事件。
-        ptt.SetSafetyBlock("media", !wantsTalk || voice.PublisherReady || tempBorrowing ? null : "无可用发射房间");
+        bool switchingTx = app.IsSwitchingTx || tempBorrowing || borrow.IsTempConnecting;
+        bool txReady = app.Connected && !app.IsSwitchingTx && !string.IsNullOrEmpty(app.TxChannelId)
+            && voice.IsChannelPublisherReady(app.TxChannelId);
+        app.TxMediaReady = txReady;
+
+        // 只有在目标发射频道的媒体发布轨道真正就绪后才触发切台完成触觉确认，绝不提前误导用户开口。
+        if (txReady && app.TxChannelId != lastReadyTxId)
+        {
+            if (lastReadyTxId != null && !borrow.Borrowed)
+                vr.Overlay.EnqueueHaptic(VrHapticEvent.SwitchChannel);
+            lastReadyTxId = app.TxChannelId;
+        }
+        else if (!app.Connected || string.IsNullOrEmpty(app.TxChannelId))
+        {
+            lastReadyTxId = null;
+        }
+
+        // 正常切换/临时交接期间允许等待就绪，不把预期中的建连当成红色安全故障；
+        // 非交接期且目标房间缺失时，清晰标明「发射通道连接中」。
+        ptt.SetSafetyBlock("media", !wantsTalk || txReady || switchingTx ? null : "发射通道连接中");
         bool denied = talk != null && (!talk.TalkAllowed || app.Channels.FirstOrDefault(c => c.Id == talk.ChannelId)?.CanTransmit != true);
         ptt.SetSafetyBlock("permission", app.SelfMuted ? "服务器已禁言" : denied ? "无发射权限" : null);
         if (!wantsTalk) ptt.SetSafetyBlock("capture", null);
@@ -291,7 +305,7 @@ internal sealed partial class MainForm : Form
             // 四功能映射接管 VR：发射/切换/临时频道都由 InputMapping 判定（固定门控）。
             ptt.ManualOnly = true;
             preferences.Mapping.Update(raw);
-            ptt.SetSource(PttSource.VR, preferences.Mapping.TransmitHeld);
+            ptt.SetSource(PttSource.VR, preferences.Mapping.TransmitHeld && txReady);
         }
         else
         {
@@ -299,10 +313,25 @@ internal sealed partial class MainForm : Form
             ptt.SetSource(PttSource.VR, false);
             ptt.TriggerMode = (PttTrigger)Math.Clamp(config.PttMode, 0, 3);
         }
+        // 临时频道按住默认自动触发 PTT：仅在目标临时频道媒体轨道就绪后接通，连接期间绝不误推到旧频道。
+        ptt.SetSource(PttSource.TEMP, borrow.IsTempReady);
+        ptt.SetSource(PttSource.KEYBOARD, keyboardHeld && txReady);
+        ptt.SetSource(PttSource.MOUSE, (buttonHeld || sideMouseHeld) && txReady);
+
         ptt.ObserveSafety(raw, ptt.ManualPtt);
         ptt.Update(raw);
         state.Talking = ptt.IsOn; state.PttSafeOff = ptt.State == PttState.SAFE_OFF;
-        state.PttStatus = ptt.State + " · " + ptt.Reason;
+        if (borrow.IsTempConnecting)
+            state.PttStatus = "临时连接中 · " + state.ChannelName(borrow.ActiveTempChannel ?? "");
+        else if (app.IsSwitchingTx)
+            state.PttStatus = "切换中 · " + state.ChannelName(app.PendingChannelId ?? "");
+        else if (wantsTalk && !txReady)
+            state.PttStatus = "媒体连接中 · " + state.ChannelName(app.TxChannelId ?? "");
+        else
+            state.PttStatus = ptt.State + " · " + ptt.Reason;
+        state.IsTempBorrowed = borrow.Borrowed;
+        state.IsTempConnecting = borrow.IsTempConnecting;
+        state.TempTargetChannel = borrow.ActiveTempChannel ?? "";
         state.VrStatus = raw.Status; state.VrReady = raw.HmdValid;
         state.LeftDistance = float.IsFinite(raw.LeftDist) ? raw.LeftDist : null;
         state.RightDistance = float.IsFinite(raw.RightDist) ? raw.RightDist : null;
@@ -326,19 +355,46 @@ internal sealed partial class MainForm : Form
     static string? CallsignError(string callsign) => callsign.Length is < 2 or > 16
         ? "呼号长度需为 2–16 个字符"
         : callsign.Any(char.IsControl) ? "呼号不能包含控制字符" : null;
-    // 临时频道借用：按住时把发射目标切到该频道，松开/离开范围切回原目标。
-    // 借用不改变成员关系（只 select 已加入频道），也不走强制释键路径。
+    // 临时频道：未加入时按住会临时加入并设为发射，松开自动退出并恢复原频道；
+    // 按住期间默认自动触发 PTT（就绪即推流，无需另按 PTT 键）。
     void OnTemporaryChanged(string? channel)
     {
-        if (channel != null && !CanBorrowChannel(channel)) return;
-        TriggerHudHintHighlight("temporary");
-        vr.Overlay.EnqueueHaptic(VrHapticEvent.SwitchChannel);
-        if (channel == null) borrow.Release(); else borrow.Borrow(channel, app.TxChannelId);
+        if (channel != null)
+        {
+            if (!CanBorrowChannel(channel, out string? reason))
+            {
+                if (!string.IsNullOrEmpty(reason)) ShowToast(reason);
+                return;
+            }
+            TriggerHudHintHighlight("temporary");
+            bool alreadyJoined = app.Listening.Contains(channel);
+            borrow.Borrow(channel, app.TxChannelId, alreadyJoined);
+        }
+        else
+        {
+            ptt.SetSource(PttSource.TEMP, false);
+            borrow.Release();
+        }
+        UpdatePtt();
         _ = borrow.PumpAsync();
-        PushHudState(force: true);
+        SyncState();
     }
-    bool CanBorrowChannel(string channel) => app.Connected && app.Listening.Contains(channel)
-        && !(currentRecipe?.Talk is { } target && app.Channels.FirstOrDefault(c => c.Id == target.ChannelId)?.Kind == "broadcast");
+    bool CanBorrowChannel(string channel, out string? reason)
+    {
+        reason = null;
+        if (!app.Connected) { reason = "未连接，无法切换临时频道"; return false; }
+        var row = app.Channels.FirstOrDefault(c => c.Id == channel);
+        if (row == null) { reason = "临时频道不存在"; return false; }
+        if (row.Kind != "voice") { reason = "广播频道不支持临时切入"; return false; }
+        if (!row.CanEnter) { reason = "无权进入该临时频道"; return false; }
+        if (!row.CanTransmit) { reason = "该临时频道无发射权限"; return false; }
+        if (app.Channels.Any(c => c.Kind == "broadcast" && app.Listening.Contains(c.Id)))
+        {
+            reason = "广播进行中，无法切入临时频道";
+            return false;
+        }
+        return true;
+    }
     void OnUi(Action action)
     {
         if (shuttingDown || IsDisposed || !IsHandleCreated) return;
@@ -370,68 +426,27 @@ internal sealed partial class MainForm : Form
     }
     async Task ApplyRecipeAsync(Recipe recipe, JoinResult session)
     {
-        // 借用期间的配方切换是预期内的发射目标转移，不强制释键；
-        // 权限/媒体资格仍由安全块兜底。
-        if (!tempBorrowing) ptt.ReleaseForRouteChange("频道配方更新，请释放 PTT");
+        string? prevTx = currentRecipe?.Talk?.ChannelId;
+        string? nextTx = recipe.Talk?.ChannelId;
+        bool txChanged = prevTx != nextTx || (currentRecipe?.Talk?.TalkAllowed != recipe.Talk?.TalkAllowed);
+        // 仅在非临时借用且实际发射目标变更时保护性断开普通 PTT，收听增减或配方刷新不打断说话。
+        if (txChanged && !tempBorrowing && !borrow.Borrowed)
+            ptt.ReleaseForRouteChange("频道变更，请释放 PTT");
         audio.SetBroadcastChannels(app.Channels.Where(c => c.Kind == "broadcast").Select(c => c.Id));
         audio.SetVoiceChannels(app.Channels.Where(c => c.Kind != "broadcast").Select(c => c.Id));
         currentRecipe = recipe;
-        await voice.ApplyRecipeAsync(recipe.Rooms(), session.Identity, session.ServerWs);
+        await voice.ApplyRecipeAsync(recipe.MediaRooms(), session.Identity, session.ServerWs);
         SyncBgms(recipe);
+        UpdatePtt();
     }
     async Task SelectAsync(string id)
     {
-        await control.SelectWithFeedbackAsync(id, AnnounceChannel, async () =>
-        {
-            // 播报已触发；先放弃借用，再让已发出的借用包跑完。
-            borrow.Release(); borrow.Reset();
-            ptt.ReleaseForRouteChange("切换频道，请释放 PTT");
-            await WaitForBorrowIdleAsync();
-        });
+        borrow.Reset();
+        ptt.SetSource(PttSource.TEMP, false);
+        ptt.ReleaseForRouteChange("切换频道，请释放 PTT");
+        await control.ChangeChannelAsync("select", id);
+        UpdatePtt();
         SyncState();
-    }
-
-    /// <summary>
-    /// 等借用的在途切换收尾。
-    ///
-    /// 控制层同一时刻只允许一个频道操作（Busy），借用包没落地就切台会被直接丢弃，
-    /// 但也不能无限等：泵最多等 PublisherTimeoutMs 的发射房间，再留一轮重试的余量。
-    /// 超时就继续切台——用户的手动选择优先于一次没落地的借用。
-    /// </summary>
-    async Task WaitForBorrowIdleAsync()
-    {
-        var deadline = DateTime.UtcNow.AddMilliseconds(ChannelBorrowPump.PublisherTimeoutMs + ChannelBorrowPump.RetryDelayMs * 2);
-        while (borrow.Pumping && DateTime.UtcNow < deadline)
-            await Task.Delay(ChannelBorrowPump.PublisherPollMs);
-    }
-
-    /// <summary>
-    /// 换台播报。鼠标点列表、键盘切换、VR 握持/摇杆切换都会走到这里。
-    ///
-    /// 模式来自设置页「切台播报」：0 关 / 1 提示音 / 2 简称 / 3 全名 / 4 提示音+简称。
-    /// 只走本机扬声器（SAPI），绝不进麦克风帧——播报内容不能被队友听到。
-    /// </summary>
-    void AnnounceChannel(string id)
-    {
-        try
-        {
-            string full = state.ChannelName(id);
-            channelSounds.Stop();
-            feedback.Play(config.Feedback,
-                ChannelAnnouncement.ShortName(id, full, config.ShortNames), full);
-        }
-        catch (Exception ex) { Log.Warn("换台播报失败：" + ex.GetType().Name); }
-    }
-    void AnnounceTemporaryChannel(string id)
-    {
-        try
-        {
-            string full = state.ChannelName(id);
-            channelSounds.Enabled = config.TempFeedback != 0;
-            channelSounds.PlayChannel(id, config.TempSounds.GetValueOrDefault(id), config.Feedback,
-                ChannelAnnouncement.ShortName(id, full, config.ShortNames), full);
-        }
-        catch (Exception ex) { Log.Warn("临时频道播报失败：" + ex.GetType().Name); }
     }
     async void Activate(Hit hit, bool shift = false, bool controlKey = false)
     {
@@ -467,8 +482,10 @@ internal sealed partial class MainForm : Form
                     else { state.Selected = hit.Value; }
                     break;
                 case "join-tx": await SelectAsync(state.Selected); break;
-                case "join-listen": ptt.ReleaseForRouteChange("频道变更，请释放 PTT"); state.CloseMenu(); await this.control.ChangeChannelAsync("join", state.Selected); break;
-                case "leave": ptt.ReleaseForRouteChange("离开频道，请释放 PTT"); state.CloseMenu(); await this.control.ChangeChannelAsync("leave", state.Selected); break;
+                case "join-listen": state.CloseMenu(); await this.control.ChangeChannelAsync("join", state.Selected); break;
+                case "leave":
+                    if (app.TxChannelId == state.Selected) ptt.ReleaseForRouteChange("离开频道，请释放 PTT");
+                    state.CloseMenu(); await this.control.ChangeChannelAsync("leave", state.Selected); break;
                 case "channel-up":
                 case "channel-down":
                     var ordered = app.Channels.FirstOrDefault(c => c.Id == hit.Value);
@@ -484,9 +501,10 @@ internal sealed partial class MainForm : Form
                     var channels = app.Channels.Where(c => c.Kind != "broadcast" && c.CanEnter && c.CanTransmit && app.Listening.Contains(c.Id)).ToArray();
                     if (channels.Length > 0)
                     {
-                        int i = Array.FindIndex(channels, c => c.Id == app.TxChannelId);
+                        // 以当前目标（优先 PendingChannelId）为起点递增，快速连切不原地踏步。
+                        string? pivot = app.IsSwitchingTx ? app.PendingChannelId : app.TxChannelId;
+                        int i = Array.FindIndex(channels, c => c.Id == pivot);
                         string nextId = channels[(i + (hit.Value == "next" ? 1 : channels.Length - 1) + channels.Length) % channels.Length].Id;
-                        vr.Overlay.EnqueueHaptic(VrHapticEvent.SwitchChannel);
                         TriggerHudHintHighlight(hit.Value == "next" ? "next" : "previous");
                         await SelectAsync(nextId);
                     }
@@ -513,14 +531,11 @@ internal sealed partial class MainForm : Form
                     preferences.LoadDevices(AudioService.InputDevices(), AudioService.OutputDevices()); ApplyBgmCacheLimit(); ShowToast("已取消更改"); break;
                 case "click" when hit.Value == "tone":
                     if (!audio.PlayTestTone()) ShowToast("音频输出未就绪"); break;
-                case "channel-pan": case "channel-effect": case "radio-effect": case "temporary-sound":
-                case "toggle" when hit.Value == "temp-feedback":
+                case "channel-pan": case "channel-effect": case "radio-effect":
                     state.Activate(hit);
                     preferences.SaveAudioPreferences();
                     audio.ApplyChannelPans(config.ChannelPans);
                     audio.ApplyRadioEffects(config.RadioEffectChannels, config.RadioEffect);
-                    channelSounds.Enabled = config.TempFeedback != 0;
-                    if (!channelSounds.Enabled) channelSounds.Stop();
                     break;
                 case "temporary-menu": case "add-temporary": case "delete-temporary":
                     state.Activate(hit);
@@ -575,7 +590,7 @@ internal sealed partial class MainForm : Form
                     state.Activate(hit, shift, controlKey);
                     if (hit.Action == "modal" && hit.Value == "vr-overlay") SyncOverlayControlsFromConfig();
                     if (hit.Action == "toggle" && hit.Value.StartsWith("ovl-")) SaveOverlaySlidersAndToggles(liveDrag: false);
-                    if (hit.Action == "hand" || hit.Action == "toggle" && (hit.Value.StartsWith("map:") || hit.Value.StartsWith("temp:")) || hit.Action == "radio" && hit.Value.StartsWith("announce|"))
+                    if (hit.Action == "hand" || hit.Action == "toggle" && (hit.Value.StartsWith("map:") || hit.Value.StartsWith("temp:")))
                         SaveMappingPreferences();
                     break;
                 default: ShowToast("此功能将在后续接入"); break;
@@ -793,7 +808,7 @@ internal sealed partial class MainForm : Form
     protected override void OnKeyUp(KeyEventArgs e) { base.OnKeyUp(e); if (e.KeyCode == Keys.F12) emergencyKeyHeld = false; if (e.KeyCode == PttKey) { keyboardHeld = false; UpdatePtt(); Invalidate(); } }
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { frame.Stop(); frame.Dispose(); statusTip.Dispose(); FinishEdit(); channelSounds.Dispose(); feedback.Dispose(); wristMirror.Dispose(); }
+        if (disposing) { frame.Stop(); frame.Dispose(); statusTip.Dispose(); FinishEdit(); wristMirror.Dispose(); }
         base.Dispose(disposing);
     }
 }

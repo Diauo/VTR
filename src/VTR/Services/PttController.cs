@@ -18,7 +18,7 @@ public enum PttTrigger
 /// 追踪失效、松手、断连都必须立刻回到 OFF。
 /// </summary>
 public enum PttState { IDLE, TRANSMITTING, SAFE_OFF }
-public enum PttSource { ALL, KEYBOARD, MOUSE, VR }
+public enum PttSource { ALL, KEYBOARD, MOUSE, VR, TEMP }
 
 public sealed class PttController
 {
@@ -144,7 +144,8 @@ public sealed class PttController
         }
     }
 
-    string ManualReason() => _sources.Contains(PttSource.VR) ? "VR 手势" : "手动 PTT";
+    string ManualReason() => _sources.Contains(PttSource.TEMP) ? "临时频道自动 PTT"
+        : _sources.Contains(PttSource.VR) ? "VR 手势" : "手动 PTT";
 
     private bool EvaluateVr(VrSnapshot s, out string reason)
     {

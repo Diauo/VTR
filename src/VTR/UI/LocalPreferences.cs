@@ -7,7 +7,6 @@ public sealed class LocalPreferences(AppConfig config, ShellState state)
 {
     public static readonly string[] Functions = ["发射", "向前循环切换", "向后循环切换"];
     static readonly string[] Codes = ["ptt", "next", "previous"];
-    static readonly string[] Announcements = ["关", "提示音", "简称", "全名", "提示音+简称"];
     public InputMapping Mapping { get; private set; } = new() { Bindings = config.Bindings };
 
     public void Load()
@@ -25,12 +24,9 @@ public sealed class LocalPreferences(AppConfig config, ShellState state)
         state.Sliders["cache"] = config.CacheLimitMb; state.Sliders["enter"] = (float)config.OnM;
         state.Sliders["exit"] = (float)config.OffM; state.Sliders["debounce"] = config.DebounceMs;
         state.Sliders["volume"] = config.BgmVolume; state.Switches["bgm-local"] = config.BgmLocal;
-        state.Switches["temp-feedback"] = config.TempFeedback != 0;
-        state.TempSounds.Clear(); foreach (var pair in config.TempSounds) state.TempSounds[pair.Key] = pair.Value;
         state.ChannelPans.Clear(); foreach (var pair in config.ChannelPans) state.ChannelPans[pair.Key] = pair.Value;
         state.RadioEffect = config.RadioEffect;
         state.RadioEffectChannels.Clear(); foreach (var pair in config.RadioEffectChannels) state.RadioEffectChannels[pair.Key] = pair.Value;
-        state.Choices["announce"] = Announcements[Math.Clamp(config.Feedback, 0, 4)];
         state.TemporaryChannels.Clear(); state.TemporaryChannels.AddRange(config.TemporaryChannels.Distinct());
         foreach (var key in state.Switches.Keys.Where(k => k.StartsWith("map:") || k.StartsWith("temp:")).ToArray()) state.Switches.Remove(key);
         foreach (var binding in config.Bindings.Where(b => b.Valid))
@@ -61,15 +57,13 @@ public sealed class LocalPreferences(AppConfig config, ShellState state)
         foreach (string channel in state.TemporaryChannels) Add("temp:" + channel, "temporary", channel);
         config.Bindings = bindings.ToArray(); config.TemporaryChannels = bindings.Where(b => b.Func == "temporary").Select(b => b.ChannelId!).ToArray();
         config.OnM = state.Sliders["enter"]; config.OffM = Math.Max(config.OnM, state.Sliders["exit"]);
-        config.DebounceMs = (int)state.Sliders["debounce"]; config.Feedback = Math.Max(0, Array.IndexOf(Announcements, state.Choices["announce"]));
+        config.DebounceMs = (int)state.Sliders["debounce"];
         config.Save(path); Rebuild();
         return missing ? "未选择手柄的行未保存" : "映射已保存";
     }
 
     public void SaveAudioPreferences(string? path = null)
     {
-        config.TempFeedback = state.Switches.GetValueOrDefault("temp-feedback") ? 1 : 0;
-        config.TempSounds = new(state.TempSounds);
         config.ChannelPans = new(state.ChannelPans);
         config.RadioEffect = state.RadioEffect;
         config.RadioEffectChannels = new(state.RadioEffectChannels);

@@ -606,10 +606,15 @@ internal sealed partial class MainForm
             .Where(c => c.Kind != "broadcast" && c.CanEnter && c.CanTransmit && app.Listening.Contains(c.Id))
             .ToArray();
 
-        string txId = app.TxChannelId ?? "";
+        bool isTemp = borrow?.Borrowed == true && !string.IsNullOrEmpty(borrow.ActiveTempChannel);
+        bool txConnecting = app.Connected && (borrow?.IsTempConnecting == true || app.IsSwitchingTx
+            || (!string.IsNullOrEmpty(app.TxChannelId) && !app.TxMediaReady));
+        // 切换中或临时切入时优先展示目标频道名 + 连接中徽章，让用户操作瞬间即见响应，同时明确未就绪前勿开口。
+        string txId = isTemp ? (borrow?.ActiveTempChannel ?? "")
+            : app.IsSwitchingTx ? (app.PendingChannelId ?? app.TxChannelId ?? "")
+            : (app.TxChannelId ?? "");
         var currentRow = app.Channels.FirstOrDefault(c => c.Id == txId);
         bool currentIsBroadcast = currentRow?.Kind == "broadcast";
-        bool isTemp = !string.IsNullOrEmpty(preferences.Mapping.TemporaryChannel);
 
         string prevName = "";
         string nextName = "";
@@ -702,7 +707,8 @@ internal sealed partial class MainForm
             Speakers: speakerRows,
             Hints: hints,
             HintHighlightProgress: highlightProgress,
-            HighlightActionCode: activeCode);
+            HighlightActionCode: activeCode,
+            TxConnecting: txConnecting);
 
         if (hudState.VisualEquals(lastPushedHudState)) return;
         lastPushedHudState = hudState;

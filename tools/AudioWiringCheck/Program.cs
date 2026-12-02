@@ -205,20 +205,68 @@ Check(!stickMap.TransmitHeld, "Releasing must drop the combo");
 var legacy = empty with { HmdValid = true, LeftDist = .1f };
 Check(!legacy.LeftStick && !legacy.RightStick, "Legacy snapshots must default the stick to released");
 
-// ── 换台播报：档位与简称 ──────────────────────────────────────────
-// 两档必须念出不同的东西，否则「简称」和「全名」是同一个设置。
-Check(ChannelAnnouncement.ShortName("ch", "指挥频道", null) == "指挥", "Short name must drop the 频道 suffix");
-Check(ChannelAnnouncement.ShortName("ch", "全体广播", null) == "全体", "Short name must drop the 广播 suffix");
-Check(ChannelAnnouncement.ShortName("ch", "红队", null) == "红队", "Short name must not mangle names without a suffix");
-Check(ChannelAnnouncement.ShortName("ch", "蓝队频道", null) == "蓝队", "Short name must keep at least two characters of meaning");
-var overrides = new Dictionary<string, string> { ["ch"] = "指挥" };
-Check(ChannelAnnouncement.ShortName("ch", "完全不同的名字", overrides) == "指挥", "Local override must win over the derived name");
-Check(ChannelAnnouncement.ShortName("ch2", "后勤频道", overrides) == "后勤", "Override must apply per channel id only");
-Check(!ChannelAnnouncement.Speaks(ChannelAnnouncement.Off) && !ChannelAnnouncement.Beeps(ChannelAnnouncement.Off), "Off must stay silent");
-Check(ChannelAnnouncement.Beeps(ChannelAnnouncement.Beep) && !ChannelAnnouncement.Speaks(ChannelAnnouncement.Beep), "Beep-only must not speak");
-Check(ChannelAnnouncement.Speaks(ChannelAnnouncement.Short) && ChannelAnnouncement.Speaks(ChannelAnnouncement.Full), "Both name modes must speak");
-Check(ChannelAnnouncement.Beeps(ChannelAnnouncement.BeepThenShort) && ChannelAnnouncement.Speaks(ChannelAnnouncement.BeepThenShort), "Combined mode must beep then speak");
-Check(Enumerable.Range(0, 5).Count(ChannelAnnouncement.Speaks) == 3, "Exactly three of the five modes speak");
+// ── InputMapping 迟滞区间回归（修复 _near[hand] 漏写 bug） ─────────
+{
+    long t = 5000;
+    var hyst = new InputMapping(() => t)
+    {
+        Bindings = [new InputBinding { Func = "temporary", Hand = "left", Trigger = true, ChannelId = "temp1" }]
+    };
+    int tempChanges = 0;
+    hyst.TemporaryChanged += _ => tempChanges++;
+    hyst.Update(empty with { HmdValid = true, LeftDist = .18f, LeftTrigger = true });
+    t += InputMapping.DebounceMs;
+    hyst.Update(empty with { HmdValid = true, LeftDist = .18f, LeftTrigger = true });
+    Check(hyst.TemporaryChannel == "temp1" && tempChanges == 1, "Temp channel must activate after debounce inside 0.20m");
+    // 漂移到 [0.20m, 0.28m] 迟滞带内时必须保持稳定，不反复触发或退出。
+    for (int i = 0; i < 5; i++)
+    {
+        t += 20;
+        hyst.Update(empty with { HmdValid = true, LeftDist = .25f, LeftTrigger = true });
+        Check(hyst.TemporaryChannel == "temp1" && tempChanges == 1, "Hysteresis band (0.20m..0.28m) must keep hand near without flicker");
+    }
+    t += 20;
+    hyst.Update(empty with { HmdValid = true, LeftDist = .29f, LeftTrigger = true });
+    Check(hyst.TemporaryChannel == null && tempChanges == 2, "Exceeding 0.28m exit threshold must release temp channel");
+}
+
+// ── RoomVoice 预热房间零重连切发射目标 ───────────────────────────────
+{
+    var prewarmRooms = new ConcurrentDictionary<string, FakeRoom>();
+    int createdCount = 0;
+    await using var voice = new RoomVoice(() =>
+    {
+        Interlocked.Increment(ref createdCount);
+        return new FakeRoom(r => prewarmRooms[r.Token] = r);
+    });
+    var pcm = Enumerable.Repeat((short)6000, MicFrames.FrameSamples).ToArray();
+    await voice.ApplyRecipeAsync([
+        ("cmd", "指挥", 50, "tok-cmd", true, true),
+        ("red", "红队", 50, "tok-red", true, false),
+    ], "self", "ws://test");
+    await Until(() => voice.ConnectedRoomCount == 2);
+    Check(createdCount == 2 && voice.IsChannelPublisherReady("cmd") && !voice.IsChannelPublisherReady("red"),
+        "Only active TX channel should report publisher ready even when listen room is prewarmed");
+    voice.SetTalking(true);
+    voice.PushMicFrame(pcm);
+    Check(prewarmRooms["tok-cmd"].Frames == 1 && prewarmRooms["tok-red"].Frames == 0,
+        "Prewarmed listen room must never receive mic frames while inactive");
+
+    // 切发射目标 cmd -> red：两个房间都保持连接，0 重建、0 断连，瞬间就绪！
+    await voice.ApplyRecipeAsync([
+        ("cmd", "指挥", 50, "tok-cmd", true, false),
+        ("red", "红队", 50, "tok-red", true, true),
+    ], "self", "ws://test");
+    Check(createdCount == 2 && !prewarmRooms["tok-cmd"].Disposed && !prewarmRooms["tok-red"].Disposed,
+        "Prewarmed TX switch must not disconnect or rebuild either WebRTC room");
+    Check(voice.IsChannelPublisherReady("red") && !voice.IsChannelPublisherReady("cmd") && !prewarmRooms["tok-cmd"].Talking,
+        "Prewarmed TX switch must immediately hand off active publisher readiness and mute old TX");
+    voice.SetTalking(true);
+    voice.PushMicFrame(pcm);
+    Check(prewarmRooms["tok-cmd"].Frames == 1 && prewarmRooms["tok-red"].Frames == 1,
+        "After zero-reconnect switch, mic frames must route exclusively to new TX room");
+    await voice.LeaveAllAsync();
+}
 
 // ── 临时频道借用：松手必须切回原频道 ──────────────────────────────
 // 真实故障：松开按键后偶尔切不回原频道。原因是归还请求在泵的 await 期间
@@ -390,65 +438,112 @@ Check(Enumerable.Range(0, 5).Count(ChannelAnnouncement.Speaks) == 3, "Exactly th
     Check(actual == "医疗" && pump.IsSettled, "The next lifecycle must return to its own Home");
 }
 
-// 使用假输出端验证真实 ChannelSounds 的决策；所有文件都是本次测试独占的。
+// ── 临时频道：未加入时按住临时加入、松开先回原频道再退出 + 自动 PTT 就绪门控 + 防抖 ──
 {
-    string soundName = "test-" + Guid.NewGuid();
-    string root = Path.Combine(AppContext.BaseDirectory, "data", "sounds");
-    Directory.CreateDirectory(root);
-    string wav = Path.Combine(root, soundName + ".wav"), exact = Path.Combine(root, soundName);
-    string custom = Path.Combine(Path.GetTempPath(), soundName + ".wav");
-    File.WriteAllBytes(wav, [0]); File.WriteAllBytes(exact, [0]); File.WriteAllBytes(custom, [0]);
-    var output = System.Media.SoundPlayer.Calls;
-    var spoken = new ChannelFeedback();
-    long clock = 1000;
-    using var sounds = new ChannelSounds(spoken, () => clock);
-    try
-    {
-        sounds.Enabled = false;
-        output.Clear(); sounds.Play(soundName, 4, "指挥", "指挥频道");
-        Check(output.Count == 0 && spoken.Calls.Count == 0, "Temporary feedback off must not play fixed or generic output");
-        sounds.Enabled = true;
-        sounds.Play(soundName, 0, "指挥", "指挥频道");
-        Check(output.SequenceEqual(["stop", "speech-stop", "load:" + wav, "play:" + wav]) && spoken.Calls.Count == 0,
-            "Fixed sound must stop previous output, prefer name.wav and work independently of generic feedback off");
-        output.Clear(); sounds.Play(custom, 2, "指挥", "指挥频道");
-        Check(output.Last() == "play:" + custom, "Existing absolute sound path must take precedence");
-        output.Clear(); sounds.Play(soundName + ".wav", 2, "指挥", "指挥频道");
-        Check(output.Last() == "play:" + wav, "Built-in names with the wav extension must resolve");
-        File.Delete(wav);
-        output.Clear(); sounds.Play(soundName, 2, "指挥", "指挥频道");
-        Check(output.Last() == "play:" + exact, "Exact file name must be used when name.wav is absent");
-        foreach (int mode in Enumerable.Range(0, 5))
+    string? actual = "指挥";
+    var joined = new HashSet<string> { "指挥" };
+    var readyRooms = new HashSet<string> { "指挥" };
+    var ops = new List<string>();
+    var pump = new ChannelBorrowPump(
+        select: target =>
         {
-            sounds.Play(null, mode, "指挥", "指挥频道");
-            Check(spoken.Calls.Last() == (mode, "指挥", "指挥频道"), "Generic fallback must retain all five announcement modes and names");
-        }
-        int before = spoken.Calls.Count;
-        sounds.Play(soundName + "-missing", 3, "后勤", "后勤频道");
-        Check(spoken.Calls.Count == before + 1 && spoken.Calls.Last() == (3, "后勤", "后勤频道"), "Missing fixed sound must fall back to the destination announcement");
-        System.Media.SoundPlayer.FailLoad = true;
-        sounds.Play(custom, 4, "后勤", "后勤频道");
-        Check(spoken.Calls.Count == before + 2, "Invalid wav load must fall back to generic feedback");
-        System.Media.SoundPlayer.FailLoad = false; System.Media.SoundPlayer.FailPlay = true;
-        sounds.Play(custom, 4, "后勤", "后勤频道");
-        Check(spoken.Calls.Count == before + 3, "Playback failure must fall back to generic feedback");
-        System.Media.SoundPlayer.FailPlay = false;
-        before = spoken.Calls.Count;
-        sounds.PlayChannel("command", null, 2, "指挥", "指挥频道");
-        clock += 299;
-        sounds.PlayChannel("command", null, 2, "指挥", "指挥频道");
-        Check(spoken.Calls.Count == before + 1, "Same-channel feedback within 300ms must be suppressed");
-        sounds.PlayChannel("logistics", null, 2, "后勤", "后勤频道");
-        Check(spoken.Calls.Count == before + 2, "Returning to a different channel must not be suppressed");
-        clock++;
-        sounds.PlayChannel("command", null, 2, "指挥", "指挥频道");
-        Check(spoken.Calls.Count == before + 3, "Same-channel feedback may repeat at 300ms");
-    }
-    finally
-    {
-        System.Media.SoundPlayer.FailLoad = System.Media.SoundPlayer.FailPlay = false;
-        File.Delete(wav); File.Delete(exact); File.Delete(custom);
-    }
+            ops.Add("select:" + target);
+            joined.Add(target);
+            actual = target;
+            return Task.CompletedTask;
+        },
+        actual: () => actual,
+        connected: () => true,
+        publisherReady: () => actual != null && readyRooms.Contains(actual),
+        transferring: _ => { },
+        delay: _ => { if (actual != null) readyRooms.Add(actual); return Task.CompletedTask; },
+        settled: () => { },
+        leave: target =>
+        {
+            ops.Add("leave:" + target);
+            joined.Remove(target);
+            readyRooms.Remove(target);
+            if (actual == target) actual = null;
+            return Task.CompletedTask;
+        },
+        isJoined: id => joined.Contains(id),
+        channelPublisherReady: id => readyRooms.Contains(id));
+
+    // 1. 未加入的后勤频道：按住临时加入，未就绪前 IsTempReady=false，就绪后自动 PTT 就绪。
+    pump.Borrow("后勤", actual, alreadyJoined: false);
+    Check(pump.IsTempConnecting && !pump.IsTempReady, "Auto-PTT must wait until temp room publisher is ready");
+    await pump.PumpAsync();
+    Check(actual == "后勤" && joined.Contains("后勤") && pump.IsTempReady, "Temp channel must join and become auto-PTT ready");
+    var tempPtt = new PttController { ManualOnly = true, DebounceMs = 0 };
+    tempPtt.SetSource(PttSource.TEMP, pump.IsTempReady);
+    tempPtt.Update(empty);
+    Check(tempPtt.IsOn && tempPtt.Reason == "临时频道自动 PTT", "Holding ready temp channel must auto-activate PTT");
+
+    // 2. 松开后先切回指挥再退出后勤，且 Home 清零、IsSettled=true。
+    pump.Release();
+    tempPtt.SetSource(PttSource.TEMP, pump.IsTempReady);
+    tempPtt.Update(empty);
+    Check(!tempPtt.IsOn && tempPtt.State == PttState.IDLE, "Releasing temp key must immediately stop auto-PTT cleanly");
+    await pump.PumpAsync();
+    Check(actual == "指挥" && joined.SetEquals(["指挥"]) && pump.IsSettled,
+        "Releasing temporarily-joined channel must restore Home and leave temp channel");
+    Check(ops.SequenceEqual(["select:后勤", "select:指挥", "leave:后勤"]),
+        "Return must select Home before leaving temp channel to prevent TX flicker");
+
+    // 3. 原本无发射目标（Home == null）时按住未加入临时频道，松开后直接退出并归位。
+    actual = null; joined.Clear(); readyRooms.Clear(); ops.Clear();
+    pump.Borrow("后勤", actual, alreadyJoined: false);
+    await pump.PumpAsync();
+    Check(actual == "后勤" && joined.Contains("后勤"), "Temp join from idle must enter temp channel");
+    pump.Release();
+    await pump.PumpAsync();
+    Check(actual == null && joined.Count == 0 && pump.IsSettled && ops.SequenceEqual(["select:后勤", "leave:后勤"]),
+        "Releasing temp join from idle must leave temp channel and settle cleanly");
+
+    // 4. 原本已加入的频道：松开后只切回 Home，不得退出该频道。
+    actual = "指挥"; joined.UnionWith(["指挥", "红队"]); readyRooms.UnionWith(["指挥", "红队"]); ops.Clear();
+    pump.Borrow("红队", actual, alreadyJoined: true);
+    await pump.PumpAsync();
+    pump.Release();
+    await pump.PumpAsync();
+    Check(actual == "指挥" && joined.SetEquals(["指挥", "红队"]) && ops.SequenceEqual(["select:红队", "select:指挥"]),
+        "Releasing an already-joined temp channel must NOT leave it");
+}
+
+// ── 临时频道防误触：松手防抖窗口内双击复用原连接，不退房不重进 ────
+{
+    string? actual = "指挥";
+    var joined = new HashSet<string> { "指挥" };
+    var ops = new List<string>();
+    var pump = new ChannelBorrowPump(
+        select: target => { ops.Add("select:" + target); joined.Add(target); actual = target; return Task.CompletedTask; },
+        actual: () => actual,
+        connected: () => true,
+        publisherReady: () => true,
+        transferring: _ => { },
+        delay: _ => Task.CompletedTask,
+        settled: () => { },
+        leave: target => { ops.Add("leave:" + target); joined.Remove(target); if (actual == target) actual = null; return Task.CompletedTask; },
+        isJoined: id => joined.Contains(id),
+        channelPublisherReady: _ => true,
+        releaseDebounceMs: 120);
+
+    pump.Borrow("后勤", actual, alreadyJoined: false);
+    await pump.PumpAsync();
+    pump.Release();
+    var graceRun = pump.PumpAsync();
+    await Task.Delay(25);
+    // 25ms 内再次按下：取消松手防抖，直接延续后勤连接，零额外网络请求！
+    pump.Borrow("后勤", actual, alreadyJoined: false);
+    await pump.PumpAsync();
+    await graceRun;
+    Check(actual == "后勤" && pump.IsTempReady && pump.Home == "指挥" && ops.SequenceEqual(["select:后勤"]),
+        "Double-tapping within release debounce must reuse temp channel without leaving or polluting Home");
+    pump.Release();
+    await pump.PumpAsync();
+    Check(actual == "指挥" && joined.SetEquals(["指挥"]) && pump.IsSettled
+        && ops.SequenceEqual(["select:后勤", "select:指挥", "leave:后勤"]),
+        "Final release after debounce must cleanly return Home and leave temp channel");
 }
 
 // Inject mono PCM into the production playback graph; no sound card is opened.

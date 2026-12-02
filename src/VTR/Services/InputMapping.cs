@@ -63,6 +63,7 @@ public sealed class InputMapping(Func<long>? clock = null)
             if (!inZone) _armStart[hand] = 0;
             else if (!wasNear && _armStart[hand] == 0) _armStart[hand] = now;
             bool near = inZone && (wasNear || now - _armStart[hand] >= DebounceMs);
+            _near[hand] = near;
             bool trigger = hand == 0 ? s.LeftTrigger || s.LeftTriggerAxis > .5f : s.RightTrigger || s.RightTriggerAxis > .5f;
             bool grip = hand == 0 ? s.LeftGrip : s.RightGrip;
             bool stick = hand == 0 ? s.LeftStick : s.RightStick;

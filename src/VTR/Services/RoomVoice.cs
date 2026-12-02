@@ -7,7 +7,7 @@ public sealed class RoomVoice : IAsyncDisposable
     {
         public required string ChannelId, Name, Token;
         public int Priority;
-        public bool CanPublish, Ready;
+        public bool CanPublish, IsActiveTx, Ready;
         public IVoiceRoomConnection? Connection;
         public readonly CancellationTokenSource Stop = new();
         public Task Worker = Task.CompletedTask;
@@ -19,6 +19,7 @@ public sealed class RoomVoice : IAsyncDisposable
     readonly Dictionary<string, Entry> rooms = new();
     readonly Dictionary<string, Remote> remotes = new();
     readonly Dictionary<string, string> selected = new();
+    readonly List<Task> backgroundStops = new();
     readonly Func<IVoiceRoomConnection> factory;
     readonly Func<TimeSpan, CancellationToken, Task> delay;
     readonly TimeSpan timeout;
@@ -42,7 +43,18 @@ public sealed class RoomVoice : IAsyncDisposable
     public event Action? ConnectionLost;
     public event Action<string>? Connected;
     public event Action<string>? CaptureFailed;
-    public bool PublisherReady { get { lock (gate) return rooms.Values.Any(e => e.Ready && e.CanPublish); } }
+    public bool PublisherReady { get { lock (gate) return rooms.Values.Any(e => e.Ready && e.CanPublish && e.IsActiveTx); } }
+    public string? ReadyTxChannelId { get { lock (gate) return rooms.Values.FirstOrDefault(e => e.Ready && e.CanPublish && e.IsActiveTx)?.ChannelId; } }
+    public bool IsChannelPublisherReady(string? channelId)
+    {
+        if (string.IsNullOrEmpty(channelId)) return false;
+        lock (gate) return rooms.TryGetValue(channelId, out var e) && e.Ready && e.CanPublish && e.IsActiveTx;
+    }
+    public bool IsChannelConnected(string? channelId)
+    {
+        if (string.IsNullOrEmpty(channelId)) return false;
+        lock (gate) return rooms.TryGetValue(channelId, out var e) && e.Ready;
+    }
     public int RoomCount { get { lock (gate) return rooms.Count; } }
     public int ConnectedRoomCount { get { lock (gate) return rooms.Values.Count(e => e.Ready); } }
     public IReadOnlySet<string> ConnectedIds { get { lock (gate) return rooms.Values.Where(e => e.Ready).Select(e => e.ChannelId).ToHashSet(); } }
@@ -53,7 +65,11 @@ public sealed class RoomVoice : IAsyncDisposable
     public long VoiceFramesSent => Interlocked.Read(ref voiceFrames);
     public float TxPeak => txPeak;
 
-    public async Task ApplyRecipeAsync(IEnumerable<(string ChannelId, string Name, int Priority, string Token, bool CanPublish)> specs,
+    public Task ApplyRecipeAsync(IEnumerable<(string ChannelId, string Name, int Priority, string Token, bool CanPublish)> specs,
+        string identity, string url)
+        => ApplyRecipeAsync(specs.Select(s => (s.ChannelId, s.Name, s.Priority, s.Token, s.CanPublish, s.CanPublish)), identity, url);
+
+    public async Task ApplyRecipeAsync(IEnumerable<(string ChannelId, string Name, int Priority, string Token, bool CanPublish, bool IsActiveTx)> specs,
         string identity, string url)
     {
         await recipes.WaitAsync();
@@ -61,27 +77,66 @@ public sealed class RoomVoice : IAsyncDisposable
         {
             if (disposed) return;
             var wanted = specs.DistinctBy(s => s.ChannelId).ToDictionary(s => s.ChannelId);
-            List<Entry> removed;
+            List<Entry> rebuilt;
+            List<Entry> leaving;
             lock (gate)
             {
-                SetTalking(false);
                 bool reset = this.url != url || this.identity != identity;
                 this.url = url; this.identity = identity;
-                removed = rooms.Values.Where(e => reset || !wanted.TryGetValue(e.ChannelId, out var s) || s.CanPublish != e.CanPublish).ToList();
+                var removed = rooms.Values.Where(e => reset || !wanted.TryGetValue(e.ChannelId, out var s) || s.CanPublish != e.CanPublish).ToList();
+                rebuilt = removed.Where(e => wanted.ContainsKey(e.ChannelId)).ToList();
+                leaving = removed.Where(e => !wanted.ContainsKey(e.ChannelId)).ToList();
+
+                // 仅当活跃发射路由发生变化时中断当前推流，避免收听频道变更或配方刷新打断正在说话的语音。
+                bool txChanged = reset || removed.Any(e => e.IsActiveTx) ||
+                    wanted.Values.Any(s => s.IsActiveTx != (rooms.TryGetValue(s.ChannelId, out var cur) && cur.IsActiveTx));
+                if (txChanged) SetTalking(false);
+
                 foreach (var e in removed) Detach(e);
-            }
-            await StopAsync(removed);
-            lock (gate)
-            {
+                var rebuiltIds = rebuilt.Select(e => e.ChannelId).ToHashSet();
+
+                // 未重建的保留房间（含 prewarm 预发布房间）原位更新活跃发射标记，零重连切换；
+                // 新增房间立即并行启动连接，不被离开房间的销毁阻塞。
                 foreach (var s in wanted.Values)
                 {
+                    if (rebuiltIds.Contains(s.ChannelId)) continue;
                     if (rooms.TryGetValue(s.ChannelId, out var existing))
-                    { existing.Name = s.Name; existing.Priority = s.Priority; existing.Token = s.Token; continue; }
-                    var e = new Entry { ChannelId = s.ChannelId, Name = s.Name, Token = s.Token, Priority = s.Priority, CanPublish = s.CanPublish };
+                    {
+                        existing.Name = s.Name; existing.Priority = s.Priority; existing.Token = s.Token;
+                        existing.IsActiveTx = s.IsActiveTx;
+                        continue;
+                    }
+                    var e = new Entry
+                    {
+                        ChannelId = s.ChannelId, Name = s.Name, Token = s.Token,
+                        Priority = s.Priority, CanPublish = s.CanPublish, IsActiveTx = s.IsActiveTx
+                    };
                     rooms[e.ChannelId] = e;
                     e.Worker = Task.Run(() => RunAsync(e));
                 }
+                if (leaving.Count > 0) TrackBackgroundStop(StopAsync(leaving));
                 foreach (var person in remotes.Values.Select(r => r.Identity).Distinct().ToArray()) Choose(person);
+            }
+            // 同房间 CanPublish 角色变化（如旧服务端切台或禁言变更）必须先等旧连接断开再重连，避免 LiveKit DUPLICATE_IDENTITY。
+            if (rebuilt.Count > 0)
+            {
+                await StopAsync(rebuilt);
+                lock (gate)
+                {
+                    if (disposed) return;
+                    foreach (var old in rebuilt)
+                    {
+                        if (!wanted.TryGetValue(old.ChannelId, out var s) || rooms.ContainsKey(s.ChannelId)) continue;
+                        var e = new Entry
+                        {
+                            ChannelId = s.ChannelId, Name = s.Name, Token = s.Token,
+                            Priority = s.Priority, CanPublish = s.CanPublish, IsActiveTx = s.IsActiveTx
+                        };
+                        rooms[e.ChannelId] = e;
+                        e.Worker = Task.Run(() => RunAsync(e));
+                    }
+                    foreach (var person in remotes.Values.Select(r => r.Identity).Distinct().ToArray()) Choose(person);
+                }
             }
             Changed?.Invoke();
         }
@@ -111,7 +166,7 @@ public sealed class RoomVoice : IAsyncDisposable
                         if (e.Connection != active) return;
                         // Invalidate references before allowing either a retry or another mic frame.
                         e.Connection = null; e.Ready = false;
-                        if (e.CanPublish) talking = false;
+                        if (e.CanPublish && e.IsActiveTx) talking = false;
                         ClearRemotes(e); lost.TrySetResult();
                     }
                     ConnectionLost?.Invoke(); Changed?.Invoke();
@@ -154,7 +209,7 @@ public sealed class RoomVoice : IAsyncDisposable
                 {
                     if (!Current(e) || e.Connection != connection) throw new IOException("Room disconnected during connection");
                     e.Ready = true;
-                    connection.SetTalking(talking && e.CanPublish);
+                    connection.SetTalking(talking && e.CanPublish && e.IsActiveTx);
                 }
                 attempt = 0;
                 Log?.Invoke($"[{e.Name}] 已连接"); Connected?.Invoke(e.ChannelId); Changed?.Invoke();
@@ -203,10 +258,13 @@ public sealed class RoomVoice : IAsyncDisposable
         try { e.Connection?.SetTalking(false); } catch { }
         e.Connection = null; ClearRemotes(e);
     }
-    static async Task StopAsync(IEnumerable<Entry> removed)
+    void TrackBackgroundStop(Task task)
     {
-        foreach (var e in removed) { await e.Worker; e.Stop.Dispose(); }
+        backgroundStops.Add(task);
+        _ = task.ContinueWith(t => { lock (gate) backgroundStops.Remove(t); }, TaskScheduler.Default);
     }
+    static Task StopAsync(IEnumerable<Entry> removed)
+        => Task.WhenAll(removed.Select(async e => { try { await e.Worker; } finally { e.Stop.Dispose(); } }));
     public void SetTalking(bool on)
     {
         string? failure = null;
@@ -214,7 +272,7 @@ public sealed class RoomVoice : IAsyncDisposable
         {
             if (talking == on) return;
             talking = on;
-            var targets = rooms.Values.Where(e => e.Ready).Select(e => (e.Connection, e.CanPublish)).ToArray();
+            var targets = rooms.Values.Where(e => e.Ready).Select(e => (e.Connection, Publish: e.CanPublish && e.IsActiveTx)).ToArray();
             foreach (var (connection, publish) in targets)
             {
                 try { connection?.SetTalking(on && publish); }
@@ -237,7 +295,7 @@ public sealed class RoomVoice : IAsyncDisposable
         lock (gate)
         {
             if (!talking || disposed) return;
-            foreach (var e in rooms.Values.Where(e => e.Ready && e.CanPublish && e.Connection != null))
+            foreach (var e in rooms.Values.Where(e => e.Ready && e.CanPublish && e.IsActiveTx && e.Connection != null))
             {
                 // At most one frame per room in flight. A stalled room cannot queue stale speech.
                 if (Interlocked.CompareExchange(ref e.Sending, 1, 0) != 0) continue;
@@ -260,8 +318,17 @@ public sealed class RoomVoice : IAsyncDisposable
         try
         {
             List<Entry> removed;
-            lock (gate) { SetTalking(false); removed = rooms.Values.ToList(); foreach (var e in removed) Detach(e); }
-            await StopAsync(removed); Changed?.Invoke();
+            Task[] pending;
+            lock (gate)
+            {
+                SetTalking(false);
+                removed = rooms.Values.ToList();
+                foreach (var e in removed) Detach(e);
+                pending = backgroundStops.ToArray();
+            }
+            await StopAsync(removed);
+            if (pending.Length > 0) await Task.WhenAll(pending);
+            Changed?.Invoke();
         }
         finally { recipes.Release(); }
     }

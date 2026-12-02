@@ -152,7 +152,7 @@ public sealed class VrHudRenderer : IDisposable
         var chanRect = new RectangleF(PadX, PadTop, contentW, ChannelBlockH);
         Color frameAccent = s.EmergencyMuted ? TacRed
             : s.Transmitting ? TacRed
-            : s.IsTemporaryBorrow ? TacAmber
+            : s.TxConnecting || s.IsTemporaryBorrow ? TacAmber
             : s.Connected ? TacGreen : TextMuted;
 
         DrawTacticalBlock(g, chanRect, backdropAlpha, frameAccent, cornerSize: 12f);
@@ -180,23 +180,24 @@ public sealed class VrHudRenderer : IDisposable
         // 顶部微字状态眉标
         string statusTag = !s.Connected ? "VTR // OFFLINE"
             : s.EmergencyMuted ? "VTR // EMERGENCY MUTE"
+            : s.TxConnecting ? (s.IsTemporaryBorrow ? "VTR // TEMP CONNECTING" : "VTR // CONNECTING")
             : s.SafeOff ? "VTR // SAFE-OFF"
             : s.IsTemporaryBorrow ? "VTR // TEMP OVERRIDE"
             : s.Transmitting ? "VTR // TRANSMITTING"
             : "VTR // COMMS STANDBY";
         Color statusColor = !s.Connected ? TextMuted
             : s.EmergencyMuted || s.Transmitting ? TacRed
-            : s.IsTemporaryBorrow ? TacAmber : Color.FromArgb(180, TacGreen);
+            : s.TxConnecting || s.IsTemporaryBorrow ? TacAmber : Color.FromArgb(180, TacGreen);
         DrawText(g, statusTag, _fontSmall, statusColor, new RectangleF(x, rect.Y + 7f, w * 0.65f, 18f));
 
         // 滚轮第 1 行：上一频道（暗色小字）
         string prevText = string.IsNullOrEmpty(s.PrevChannelName) ? "▲  —" : "▲  " + s.PrevChannelName;
         DrawText(g, prevText, _fontChannelSub, TextMuted, new RectangleF(x + 12f, rect.Y + 26f, w - 120f, 22f));
 
-        // 滚轮第 2 行：当前发射频道（高亮大字 + 左侧频道色条 + 右侧 TX/TMP/MUTE 徽章）
+        // 滚轮第 2 行：当前发射频道（高亮大字 + 左侧频道色条 + 右侧 TX/连接中/TMP/MUTE 徽章）
         float mainY = rect.Y + 50f;
         float mainH = 40f;
-        Color barColor = s.Transmitting ? TacRed : s.CurrentChannelColor;
+        Color barColor = s.Transmitting ? TacRed : s.TxConnecting ? TacAmber : s.CurrentChannelColor;
         using (var barBrush = new SolidBrush(barColor))
             g.FillRectangle(barBrush, x, mainY + 4f, 4.5f, mainH - 8f);
 
@@ -204,16 +205,21 @@ public sealed class VrHudRenderer : IDisposable
         string currentTitle = string.IsNullOrEmpty(s.CurrentChannelName) ? "无发射目标" : s.CurrentChannelName;
         Color titleColor = !s.Connected ? TextDim
             : s.Transmitting ? Color.FromArgb(255, 248, 248)
+            : s.TxConnecting ? TacAmber
             : TextBright;
         DrawText(g, currentTitle, _fontChannelMain, titleColor, new RectangleF(x + 14f, mainY, w - badgeReserve - 16f, mainH));
 
-        // 右侧 TX / TMP / MUTE 徽章
+        // 右侧 TX / 连接中 / TMP / MUTE 徽章
         float badgeX = rect.Right - 18f - 82f;
         float badgeY = mainY + 6f;
         var badgeRect = new RectangleF(badgeX, badgeY, 82f, 28f);
         if (s.EmergencyMuted)
         {
             DrawBadge(g, badgeRect, "MUTE", TacRed, filled: true);
+        }
+        else if (s.TxConnecting)
+        {
+            DrawBadge(g, badgeRect, "连接中", TacAmber, filled: true);
         }
         else if (s.Transmitting)
         {

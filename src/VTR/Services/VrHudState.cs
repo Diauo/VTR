@@ -45,7 +45,8 @@ public sealed record VrHudState(
     IReadOnlyList<VrHudSpeakerRow> Speakers,
     IReadOnlyList<VrHudHintItem> Hints,
     float HintHighlightProgress,
-    string HighlightActionCode)
+    string HighlightActionCode,
+    bool TxConnecting = false)
 {
     /// <summary>按视觉内容做值比对，避免无变化帧触发多余重绘与 GPU 上传。</summary>
     public bool VisualEquals(VrHudState? other)
@@ -59,6 +60,7 @@ public sealed record VrHudState(
             || SafeOff != other.SafeOff
             || CurrentIsBroadcast != other.CurrentIsBroadcast
             || IsTemporaryBorrow != other.IsTemporaryBorrow
+            || TxConnecting != other.TxConnecting
             || CurrentChannelColor.ToArgb() != other.CurrentChannelColor.ToArgb()
             || PrevChannelName != other.PrevChannelName
             || CurrentChannelId != other.CurrentChannelId

@@ -853,7 +853,7 @@ def reload_session(c: sqlite3.Connection, sid: str) -> sqlite3.Row:
     return c.execute("SELECT * FROM sessions WHERE sid=?", (sid,)).fetchone()
 
 
-def build_recipe(c: sqlite3.Connection, s: sqlite3.Row) -> dict:
+def build_recipe(c: sqlite3.Connection, s: sqlite3.Row, prewarm: bool = False) -> dict:
     """按当前多频道成员关系生成客户端配方。
 
     talk     —— 唯一主频道（可能为 null）
@@ -908,9 +908,16 @@ def build_recipe(c: sqlite3.Connection, s: sqlite3.Row) -> dict:
         elif ch["id"] in bound_ids:
             continue          # 已作为绑定广播下发，避免重复订阅
         else:
-            listen.append({"channelId": ch["id"], "name": ch["name"], "kind": ch["kind"],
-                           "priority": ch["priority"], "talkAllowed": False, "muted": muted,
-                           "token": checked_media_token(c, s["sid"], ch["id"])})
+            # 启用 prewarm 时，已加入且有发射权、未禁言的语音频道提前签发可发布凭证，
+            # 客户端保持静音预发布轨道；后续在这些频道间切发射目标无需重连 WebRTC。
+            prewarm_pub = (prewarm and ch["kind"] == "voice"
+                           and bool(permissions_for(c, s["user_id"], ch)["transmit"]) and not muted)
+            item = {"channelId": ch["id"], "name": ch["name"], "kind": ch["kind"],
+                    "priority": ch["priority"], "talkAllowed": False, "muted": muted,
+                    "token": checked_media_token(c, s["sid"], ch["id"], prewarm_pub)}
+            if prewarm_pub:
+                item["prewarmPublish"] = True
+            listen.append(item)
 
     return {"version": recipe_version(c, s), "txChannelId": tx_id,
             "talk": talk, "listen": listen, "bindings": bindings,
@@ -962,6 +969,7 @@ class UserCreateIn(BaseModel):
 class ChannelRefIn(BaseModel):
     sid: str
     channel_id: str
+    prewarm: bool = False
 
 
 class SelectIn(ChannelRefIn):
@@ -1342,7 +1350,7 @@ def select_channel(body: SelectIn):
             set_tx(c, s["sid"], ch["id"] if can_tx else None)
             if replace:
                 clear_other_channels(c, s, ch["id"])
-            out = build_recipe(c, reload_session(c, s["sid"]))
+            out = build_recipe(c, reload_session(c, s["sid"]), prewarm=body.prewarm)
         return out
 
 
@@ -1363,7 +1371,7 @@ def join_channel(body: ChannelRefIn):
                 enter_broadcast_exclusive(c, s, ch)
             else:
                 add_member(c, s["sid"], ch["id"])
-            out = build_recipe(c, reload_session(c, s["sid"]))
+            out = build_recipe(c, reload_session(c, s["sid"]), prewarm=body.prewarm)
         out.update({"ok": True, "already": already})
         return out
 
@@ -1385,16 +1393,16 @@ def leave_channel(body: ChannelRefIn):
                                 (s["sid"], ch["id"])).rowcount > 0
             if s["tx_channel_id"] == ch["id"]:
                 set_tx(c, s["sid"], None)
-            out = build_recipe(c, reload_session(c, s["sid"]))
+            out = build_recipe(c, reload_session(c, s["sid"]), prewarm=body.prewarm)
         out.update({"ok": True, "left": removed})
         return out
 
 
 @app.get("/api/session/recipe")
-def my_recipe(sid: str):
+def my_recipe(sid: str, prewarm: bool = False):
     """Refresh checked media credentials without changing channel relationships."""
     with tx() as c:
-        return build_recipe(c, get_session(c, sid))
+        return build_recipe(c, get_session(c, sid), prewarm=prewarm)
 
 
 @app.get("/api/session/channels")

@@ -66,11 +66,7 @@ var vrFixture = DemoState.Fixture("vr");
 Require(Draw(vrFixture).Count(h => h.Action is "toggle" or "hand" && h.Value.StartsWith("map:")) == 15, "Need three function mapping combinations");
 Require(vrFixture.Switches["map:发射:left"] && vrFixture.Switches["map:发射:trigger"] && vrFixture.Switches["map:向前循环切换:right"] && vrFixture.Switches["map:向后循环切换:trigger"], "Function mapping fixture is incorrect");
 Require(vrFixture.TemporaryChannels.SequenceEqual(new[] { "指挥频道", "后勤频道" }), "Temporary fixture missing");
-foreach (string option in new[] { "关", "提示音", "简称", "全名", "提示音+简称" })
-{
-    Click(vrFixture, "radio", "announce|" + option);
-    Require(vrFixture.Choices["announce"] == option, "Announcement choice did not replace previous choice");
-}
+Require(Draw(vrFixture).All(h => h.Action != "temporary-sound" && h.Value != "temp-feedback" && !h.Value.StartsWith("announce|")), "Legacy voice announcement and cue controls must be removed from VR page");
 Require(PrototypeScene.MappingHover(vrFixture, 260, 290, 960) == "map:发射" && PrototypeScene.MappingHover(vrFixture, 680, 360, 960) == "temporary-function", "Function row hover misses blank space");
 Require(PrototypeScene.MappingHover(vrFixture, 260, 410, 960) == "temp:指挥频道", "Temporary row hover missing");
 vrFixture.Hover = "map:发射"; Draw(vrFixture); vrFixture.Hover = "temporary-function"; Draw(vrFixture);
@@ -225,38 +221,57 @@ try
     var config = new VTR.Config.AppConfig { RememberLogin = false, TemporaryChannels = ["red", "blue"] };
     var cueState = DemoState.Fixture("vr");
     var preferences = new LocalPreferences(config, cueState); preferences.Load();
-    foreach (var expected in new[] { "ding", "pop", "buzz", "click", "radio", "" })
-    {
-        Click(cueState, "temporary-sound", "red"); preferences.SaveAudioPreferences(audioPrefsPath);
-        var loaded = VTR.Config.AppConfig.Load(audioPrefsPath);
-        Require(cueState.TempSounds.GetValueOrDefault("red", "") == expected && loaded.TempSounds.GetValueOrDefault("red", "") == expected, "Cue cycle/persistence order incorrect");
-        Require(Find(cueState, "temporary-sound", "red").Label == "提示音:" + (expected == "" ? "无" : expected), "Cue button label incorrect");
-        Require(!loaded.TempSounds.ContainsKey("blue"), "Cue choice changed another channel");
-    }
-    Require(!config.TempSounds.ContainsKey("red") && !VTR.Config.AppConfig.Load(audioPrefsPath).TempSounds.ContainsKey("red"), "None must remove the config key");
-    Click(cueState, "toggle", "temp-feedback"); preferences.SaveAudioPreferences(audioPrefsPath);
-    Require(config.TempFeedback == 0 && VTR.Config.AppConfig.Load(audioPrefsPath).TempFeedback == 0, "Temporary feedback off must persist");
-    Click(cueState, "toggle", "temp-feedback"); preferences.SaveAudioPreferences(audioPrefsPath);
-    Require(config.TempFeedback == 1, "Temporary feedback must turn back on");
     foreach (var width in new[] { 960, 1120, 1680 })
     foreach (var height in new[] { 700, 760 })
     foreach (var unavailable in new[] { false, true })
     {
         cueState.VrUnavailable = unavailable; cueState.VrNeedsElevation = unavailable;
         var hits = Draw(cueState, width, height);
-        Require(hits.Count(h => h.Action == "temporary-sound" && h.Enabled) == 2, "Both cue controls must remain clickable");
-        foreach (var cue in hits.Where(h => h.Action == "temporary-sound"))
-        {
-            var delete = hits.Single(h => h.Action == "delete-temporary" && h.Value == cue.Value);
-            Require(cue.Bounds.Width == 74 && delete.Bounds.Left - cue.Bounds.Right == 2, "Cue/delete need a 2px gap");
-        }
+        Require(hits.All(h => h.Action != "temporary-sound" && h.Value != "temp-feedback"), "Legacy cue controls must not appear");
+        Require(hits.Count(h => h.Action == "delete-temporary" && h.Enabled) == 2, "Both temporary delete buttons must remain clickable");
         var canvas = new CheckingCanvas();
         using var scene = new Scene(canvas, new Size(width, height), 1, cueState); PrototypeScene.Draw(scene, cueState);
         var recognition = canvas.TextBounds.Where(t => t.Text.StartsWith("当前识别") || t.Text.StartsWith("→ 发射")).ToArray();
         Require(recognition.Length == 2 && recognition.All(t => t.Bounds.Bottom <= height - 28), "Recognition must remain above footer");
-        var feedback = hits.Single(h => h.Action == "toggle" && h.Value == "temp-feedback");
-        Require(recognition.All(t => t.Bounds.Top > feedback.Bounds.Bottom), "Recognition overlaps temporary feedback");
+        var radioEffect = hits.Single(h => h.Action == "radio-effect");
+        Require(recognition.All(t => t.Bounds.Top > radioEffect.Bounds.Bottom), "Recognition overlaps radio effect button");
         Require(canvas.TextBounds.Where(t => t.Text.StartsWith("SteamVR 未运行")).All(t => recognition.All(r => !r.Bounds.IntersectsWith(t.Bounds))), "SteamVR notice overlaps recognition");
+    }
+    // 未加入但可进入且可发射的语音频道也必须能添加到临时频道菜单。
+    var tempMenuLive = DemoState.Fixture("vr");
+    tempMenuLive.TemporaryChannels.Clear();
+    tempMenuLive.Live = new AppState
+    {
+        Connected = true,
+        Channels =
+        [
+            new() { Id = "joined", Name = "指挥频道", Kind = "voice", CanEnter = true, CanTransmit = true },
+            new() { Id = "unjoined", Name = "后勤频道", Kind = "voice", CanEnter = true, CanTransmit = true },
+            new() { Id = "rxonly", Name = "只收频道", Kind = "voice", CanEnter = true, CanTransmit = false },
+            new() { Id = "bcst", Name = "全体广播", Kind = "broadcast", CanEnter = true, CanTransmit = true },
+        ],
+        Listening = ["joined"],
+        TxChannelId = "joined",
+        PendingOperation = "select",
+        PendingChannelId = "unjoined",
+        TxMediaReady = false,
+    };
+    using (var liveVrScene = new Scene(new CheckingCanvas(), new Size(1120, 760), 1, tempMenuLive))
+    {
+        PrototypeScene.Draw(liveVrScene, tempMenuLive);
+        var menuBtn = liveVrScene.Hits.Single(h => h.Action == "temporary-menu");
+        tempMenuLive.Activate(menuBtn);
+        Require(tempMenuLive.MenuItems.Select(m => m.Value).SequenceEqual(["joined", "unjoined"]),
+            "Temporary menu must include both joined and unjoined transmittable voice channels");
+    }
+    tempMenuLive.CloseMenu();
+    tempMenuLive.Page = "lobby";
+    var liveLobbyCanvas = new CheckingCanvas();
+    using (var liveLobbyScene = new Scene(liveLobbyCanvas, new Size(1120, 760), 1, tempMenuLive))
+    {
+        PrototypeScene.Draw(liveLobbyScene, tempMenuLive);
+        Require(liveLobbyCanvas.Texts.Contains("[切换中]") && liveLobbyCanvas.Texts.Contains("[连接中]"),
+            "Live lobby must render switching and connecting channel states");
     }
     var pans = DemoState.Fixture("lobby");
     pans.Live = new AppState();

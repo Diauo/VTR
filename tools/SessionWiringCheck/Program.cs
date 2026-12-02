@@ -85,12 +85,14 @@ foreach (var mode in new[] { "匿名", "令牌", "账号" })
     await controller.ChangeChannelAsync("select", "receive");
     Check(server.Requests.Count == before && toast == "无发射权限", "Listen-only voice channel sent select request");
 
+    int recipeBeforeChange = server.Requests.Count(r => r == "/api/session/recipe");
     await controller.ChangeChannelAsync("join", "receive");
     await controller.ChangeChannelAsync("select", "voice");
     Check(app.Listening.SetEquals(new[] { "voice", "receive" }) && app.TxChannelId == "voice" && recipes == 3, "Join/select lost relationships or media recipe");
     await controller.ChangeChannelAsync("leave", "receive");
     Check(app.Listening.SetEquals(new[] { "voice" }) && app.TxChannelId == "voice", "Leave changed transmitter");
     await controller.ChangeChannelAsync("join", "receive");
+    Check(server.Requests.Count(r => r == "/api/session/recipe") == recipeBeforeChange, "Channel changes must apply returned recipe directly without redundant GET /recipe");
 
     // Exactly 500 ms channel / 1000 ms member cadence, with no overlapping requests.
     int membersBefore = server.Requests.Count(r => r == "/api/presence");
@@ -101,9 +103,10 @@ foreach (var mode in new[] { "匿名", "令牌", "账号" })
     Check(server.Requests.Count(r => r == "/api/presence") == membersBefore + 1, "Members not polled at 1000 ms");
 
     int appliedBefore = recipes;
+    int periodicBefore = server.Requests.Count(r => r == "/api/session/recipe");
     for (int i = 0; i < 58; i++) { pending.Complete(); pending = await clock.NextAsync(); }
     Check(recipes == appliedBefore, "Unchanged 30s recipe reconnected media");
-    Check(server.Requests.Count(r => r == "/api/session/recipe") >= 6, "Missing periodic recipe read");
+    Check(server.Requests.Count(r => r == "/api/session/recipe") >= periodicBefore + 1, "Missing periodic recipe read");
     server.RecipeVersion++;
     for (int i = 0; i < 60; i++) { pending.Complete(); pending = await clock.NextAsync(); }
     Check(recipes == appliedBefore + 1, "Changed 30s recipe was not applied exactly once");

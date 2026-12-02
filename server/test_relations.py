@@ -167,6 +167,28 @@ class RelationsTests(unittest.TestCase):
         self.assertEqual(out['channels'], [self.cid])
         self.assertEqual(self.select(self.users[0])['version'], out['version'])
 
+    def test_prewarm_listen_tokens_and_mute_revocation(self):
+        sid = self.users[0]['sid']
+        joined = api.join_channel(api.ChannelRefIn(sid=sid, channel_id='second', prewarm=True))
+        listen = {ch['channelId']: ch for ch in joined['listen']}
+        self.assertIn('second', listen)
+        self.assertTrue(listen['second'].get('prewarmPublish'))
+        self.assertFalse(listen['second']['talkAllowed'])
+        self.assertTrue(test_penalty.claims(listen['second']['token'])['canPublish'])
+        self.assertTrue(all(not test_penalty.claims(ch['token'])['canPublish'] for ch in joined['bindings']))
+        # Legacy callers (default prewarm=False) keep read-only listen tokens.
+        legacy = api.my_recipe(sid)
+        self.assertTrue(all(not test_penalty.claims(ch['token'])['canPublish'] for ch in legacy['listen']))
+        # Prewarmed recipe via GET ?prewarm=1 preserves prewarmPublish, and mute revokes it.
+        code, _, data = test_roles.asgi_request('GET', '/api/session/recipe?sid=' + sid + '&prewarm=1')
+        self.assertEqual(code, 200)
+        prewarmed = json.loads(data)
+        self.assertTrue(prewarmed['listen'][0].get('prewarmPublish'))
+        api.admin_mute(api.MuteIn(sid=self.admin['sid'], target=sid, muted=True), self.request)
+        muted_recipe = api.my_recipe(sid, prewarm=True)
+        self.assertFalse(muted_recipe['listen'][0].get('prewarmPublish', False))
+        self.assertFalse(test_penalty.claims(muted_recipe['listen'][0]['token'])['canPublish'])
+
 
 if __name__ == '__main__':
     unittest.main()
