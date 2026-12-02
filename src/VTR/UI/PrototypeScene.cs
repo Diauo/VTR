@@ -485,7 +485,9 @@ public static class PrototypeScene
     }
     static void Vr(Scene c, ShellState s, float x, float y, float w)
     {
-        Heading(c, s.Target.Length > 0 ? "发射目标：" + s.ChannelName(s.Target) : "无发射目标", x, y, w);
+        c.Label(s.Target.Length > 0 ? "发射目标：" + s.ChannelName(s.Target) : "无发射目标", x, y, w - 134, 30, 20);
+        c.Button("覆层设置/校准", x + w - 128, y, 128, "modal", "vr-overlay", h: 30);
+        c.Line(x, y + 36, x + w, y + 36);
         bool switching = s.Live == null ? s.Target != "全体广播" : !s.BroadcastBusy;
         c.Button("上一台", x, y + 48, 76, "switch-channel", "prev", enabled: switching);
         c.Button("下一台", x + 82, y + 48, 76, "switch-channel", "next", enabled: switching);
@@ -726,10 +728,11 @@ public static class PrototypeScene
         // Only the top modal receives input; the mask blocks every background control.
         c.Hits.Clear(); c.Box(0, 0, c.Width, c.Height - 28, s.Live?.Reconnecting == true ? System.Drawing.Color.FromArgb(180, 225, 225, 225) : System.Drawing.Color.FromArgb(225, 225, 225));
         float editWidth = s.BindPanel.Length > 0 ? 860 : 620;
-        float w = Math.Min(s.Modal == "edit" ? editWidth : 560, c.Width - 64), h = s.Modal == "edit" ? 520 : s.Modal == "login" ? 520 : s.Modal == "account" ? 470 : s.Modal == "upload" ? 340 : s.Modal == "callsign" ? 300 : 260;
+        float w = Math.Min(s.Modal == "edit" ? editWidth : s.Modal == "vr-overlay" ? 640 : 560, c.Width - 64);
+        float h = s.Modal == "vr-overlay" ? 560 : s.Modal == "edit" ? 520 : s.Modal == "login" ? 520 : s.Modal == "account" ? 470 : s.Modal == "upload" ? 340 : s.Modal == "callsign" ? 300 : 260;
         float x = (c.Width - w) / 2, y = (c.Height - 28 - h) / 2;
         c.Box(x, y, w, h, Scene.Background, Scene.Border);
-        string title = s.Modal switch { "login" => "登录", "account" => "账号", "callsign" => "设置呼号", "edit" => "频道编辑", "confirm" => "处罚确认", "roles-delete" => "删除角色", "channel-delete" => "删除频道", "upload" => "BGM 上传", "error" => "错误详情", _ => "连接已断开" };
+        string title = s.Modal switch { "login" => "登录", "account" => "账号", "callsign" => "设置呼号", "edit" => "频道编辑", "confirm" => "处罚确认", "roles-delete" => "删除角色", "channel-delete" => "删除频道", "upload" => "BGM 上传", "error" => "错误详情", "vr-overlay" => "VR 覆层设置与校准", _ => "连接已断开" };
         c.Label(title, x + 20, y + 16, w - 120, 32, 20);
         if (s.Modal != "roles-delete") c.Button("关闭", x + w - 80, y + 16, 60, "close", enabled: s.Live?.Reconnecting != true); c.Line(x + 20, y + 60, x + w - 20, y + 60);
         float xx = x + 20, ww = w - 40;
@@ -836,12 +839,118 @@ public static class PrototypeScene
                 c.Label(s.Live == null ? "原因：示例服务器不可用。" : s.ErrorText, xx, y + 128, ww);
                 c.Button("复制", xx + ww - 184, y + h - 54, 84, "click", "copy"); c.Button("关闭", xx + ww - 92, y + h - 54, 92, "close");
                 break;
+            case "vr-overlay":
+                DrawVrOverlayModal(c, s, xx, y, ww, h);
+                break;
             case "disconnect":
                 c.Label(s.Live?.Reconnecting == true ? "连接中断，正在重连" : "连接已断开", xx, y + 84, ww, 36, 20);
                 c.Label(s.Live?.Reconnecting == true ? "恢复连接后将自动恢复频道关系。" : "请选择重连或退出。", xx, y + 132, ww, 28, 12);
                 c.Button("重连", xx + ww - 184, y + h - 54, 84, "reconnect", enabled: s.Live?.Reconnecting != true); c.Button("退出", xx + ww - 92, y + h - 54, 92, "logout");
                 break;
         }
+    }
+    static void DrawVrOverlayModal(Scene c, ShellState s, float xx, float y, float ww, float h)
+    {
+        string tab = s.OverlayTab == "debug" && !s.Admin ? "basic" : s.OverlayTab;
+
+        // 顶部分栏：普通用户仅见「覆层设置 / 手背校准」，管理员额外可见「位姿调试」
+        c.Button("覆层设置", xx, y + 68, 108, "ovl-tab", "basic", 28, selected: tab == "basic", active: tab == "basic");
+        c.Button("手背校准", xx + 116, y + 68, 108, "ovl-tab", "wrist", 28, selected: tab == "wrist", active: tab == "wrist");
+        if (s.Admin)
+            c.Button("位姿调试(管理)", xx + 232, y + 68, 132, "ovl-tab", "debug", 28, selected: tab == "debug", active: tab == "debug");
+        c.Line(xx, y + 102, xx + ww, y + 102);
+
+        if (tab == "basic")
+        {
+            float tw = (ww - 18) / 4;
+            c.Toggle("启用覆层", "ovl-enabled", xx, y + 108, tw);
+            c.Toggle("头显 HUD", "ovl-hud-enabled", xx + tw + 6, y + 108, tw);
+            c.Toggle("手背 UI", "ovl-wrist-enabled", xx + (tw + 6) * 2, y + 108, tw);
+            c.Toggle("手柄震动", "ovl-haptics-enabled", xx + (tw + 6) * 3, y + 108, tw);
+
+            c.Label("头显战术 HUD（手柄靠近 20cm 时显示）", xx, y + 142, ww, 20, 12, Scene.Secondary);
+            c.Slider("HUD 大小", "ovl-hud-width", xx, y + 164, ww, 0.25f, 0.80f);
+            c.Slider("HUD 距离", "ovl-hud-dist", xx, y + 196, ww, 0.45f, 1.20f);
+            c.Slider("HUD 弧度", "ovl-hud-curve", xx, y + 228, ww, 0.00f, 0.50f);
+            c.Slider("HUD 透明", "ovl-hud-alpha", xx, y + 260, ww, 20f, 100f);
+            c.Slider("HUD 左右", "ovl-hud-ox", xx, y + 292, ww, -0.30f, 0.30f);
+            c.Slider("HUD 上下", "ovl-hud-oy", xx, y + 324, ww, -0.25f, 0.25f);
+
+            c.Label("手背桌面 UI（翻手可见，另一只手激光对准并扳机点击 / 握持右键）", xx, y + 360, ww - 116, 22, 12, Scene.Secondary);
+            c.Toggle("辅助激光", "ovl-laser-enabled", xx + ww - 108, y + 356, 108);
+            c.Slider("手背大小", "ovl-wrist-width", xx, y + 386, ww, 0.15f, 0.90f);
+            c.Slider("手背透明", "ovl-wrist-alpha", xx, y + 418, ww, 20f, 100f);
+            c.Slider("射线距离", "ovl-wrist-ray", xx, y + 450, ww, 0.20f, 0.55f);
+
+            c.Label("所有改动立即热生效并保存至 data\\vr_overlay.json", xx, y + h - 48, ww - 220, 30, 12, Scene.Muted);
+            c.Button("恢复全部默认", xx + ww - 204, y + h - 48, 120, "ovl-reset-all", h: 30);
+            c.Button("关闭", xx + ww - 76, y + h - 48, 76, "close", h: 30);
+            return;
+        }
+
+        if (tab == "wrist")
+        {
+            c.Box(xx, y + 108, ww, 62, Scene.Panel, Scene.Border);
+            c.Label("1. 手背校准：点左侧按钮后戴头显自然抬手看表，5 秒后自动对齐角度；", xx + 12, y + 114, ww - 24, 22, 12, Scene.Secondary);
+            c.Label("2. 激光校准：翻手看面板并用另一只手自然指向面板中央，5 秒后自动对齐激光。", xx + 12, y + 140, ww - 24, 22, 12, Scene.Secondary);
+
+            float bw3 = (ww - 16) / 3;
+            c.Button("绑定手柄：" + s.OverlayWristHandLabel, xx, y + 178, bw3, "ovl-wrist-hand", h: 28);
+            c.Button("挂载面：" + s.OverlayWristSideLabel, xx + bw3 + 8, y + 178, bw3, "ovl-wrist-side", h: 28);
+            c.Button("常驻预览：" + (s.OverlayWristAlwaysShow ? "开" : "关"), xx + (bw3 + 8) * 2, y + 178, bw3, "ovl-wrist-always", h: 28, active: s.OverlayWristAlwaysShow);
+
+            float cb1 = 232, cb2 = 232, cb3 = ww - cb1 - cb2 - 16;
+            string calLabel = s.OverlayAutoCalSeconds > 0
+                ? $"手背校准 {s.OverlayAutoCalSeconds}s（点此取消）"
+                : "5 秒自动校准手背姿势";
+            string rayCalLabel = s.OverlayAutoRayCalSeconds > 0
+                ? $"激光校准 {s.OverlayAutoRayCalSeconds}s（点此取消）"
+                : "5 秒自动校准激光指向";
+            c.Button(calLabel, xx, y + 214, cb1, "ovl-auto-cal", h: 32, active: s.OverlayAutoCalSeconds > 0);
+            c.Button(rayCalLabel, xx + cb1 + 8, y + 214, cb2, "ovl-auto-ray-cal", h: 32, active: s.OverlayAutoRayCalSeconds > 0);
+            c.Button("恢复默认", xx + cb1 + cb2 + 16, y + 214, cb3, "ovl-wrist-reset", h: 32);
+
+            c.Label("眼前距离保险（防放腿上误显）、激光角度与位置微调", xx, y + 254, ww, 20, 12, Scene.Secondary);
+            c.Slider("显示距离", "ovl-wrist-maxdist", xx, y + 276, ww, 0.30f, 0.85f);
+            c.Slider("激光俯仰", "ovl-ray-pitch", xx, y + 306, ww, -60f, 30f);
+            c.Slider("激光偏航", "ovl-ray-yaw", xx, y + 336, ww, -45f, 45f);
+            c.Slider("左右偏移", "ovl-wrist-ox", xx, y + 366, ww, -0.25f, 0.25f);
+            c.Slider("上下偏移", "ovl-wrist-oy", xx, y + 396, ww, -0.25f, 0.25f);
+            c.Slider("前后偏移", "ovl-wrist-oz", xx, y + 426, ww, -0.25f, 0.25f);
+            c.Slider("翻手夹角", "ovl-wrist-show", xx, y + 456, ww, 15f, 65f);
+
+            c.Label("手背离头显超过「显示距离」时自动隐藏；激光刷新率可在配置调整（默认 60Hz）", xx, y + h - 48, ww - 90, 30, 12, Scene.Muted);
+            c.Button("关闭", xx + ww - 76, y + h - 48, 76, "close", h: 30);
+            return;
+        }
+
+        // 管理员位姿与射线调试页
+        c.Label("实时设备位姿（世界坐标 · 单位：米 / 度）", xx, y + 108, ww, 20, 12, Scene.Secondary);
+        c.Box(xx, y + 130, ww, 88, Scene.Panel, Scene.Border);
+        c.Label(s.OverlayDebugHmd, xx + 10, y + 136, ww - 20, 22, 12);
+        c.Label(s.OverlayDebugLeft, xx + 10, y + 162, ww - 20, 22, 12);
+        c.Label(s.OverlayDebugRight, xx + 10, y + 188, ww - 20, 22, 12);
+
+        c.Label("手背判定、短距射线与反算推荐角", xx, y + 226, ww, 20, 12, Scene.Secondary);
+        c.Box(xx, y + 248, ww, 134, Scene.Panel, Scene.Border);
+        c.Label(s.OverlayDebugWristStatus, xx + 10, y + 254, ww - 20, 22, 12);
+        c.Label(s.OverlayDebugWristAngles, xx + 10, y + 278, ww - 20, 22, 12);
+        c.Label(s.OverlayDebugWristConfig, xx + 10, y + 302, ww - 20, 22, 12);
+        c.Label(s.OverlayDebugRay, xx + 10, y + 326, ww - 20, 22, 12);
+        c.Label(s.OverlayDebugRecommended, xx + 10, y + 352, ww - 20, 24, 12);
+
+        float dw3 = (ww - 16) / 3;
+        c.Button("HUD常驻:" + (s.OverlayHudAlwaysShow ? "开" : "关"), xx, y + 394, dw3, "ovl-hud-always", h: 30, active: s.OverlayHudAlwaysShow);
+        c.Toggle("HUD 垂直翻转", "ovl-hud-flip", xx + dw3 + 8, y + 394, dw3);
+        c.Toggle("手背垂直翻转", "ovl-wrist-flip", xx + (dw3 + 8) * 2, y + 394, dw3);
+
+        float db1 = 196, db2 = 196, db3 = ww - db1 - db2 - 16;
+        c.Button("立即采用推荐角度", xx, y + 434, db1, "ovl-apply-rec", h: 30);
+        c.Button("复制调试与推荐数据", xx + db1 + 8, y + 434, db2, "ovl-copy-debug", h: 30);
+        c.Button("恢复默认手背", xx + db1 + db2 + 16, y + 434, db3, "ovl-wrist-reset", h: 30);
+
+        c.Label(s.OverlayConfigPathHint, xx, y + h - 48, ww - 90, 30, 12, Scene.Muted);
+        c.Button("关闭", xx + ww - 76, y + h - 48, 76, "close", h: 30);
     }
     // Shared geometry keeps hover treatment aligned with the production mapping rows.
     public static string MappingHover(ShellState s, float x, float y, float width)

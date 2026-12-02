@@ -7,12 +7,13 @@ using VTR.UI;
 namespace VTR.Services;
 
 /// <summary>
-/// SteamVR 后台应用：以 VRApplication_Background 初始化 OpenVR，
-/// 定时读取 HMD / 左右手柄姿态与按键，计算手柄到头显的距离。
+/// SteamVR 覆层应用：以 VRApplication_Overlay 初始化 OpenVR，
+/// 在同一工作线程中读取 HMD / 左右手柄姿态与按键、驱动内覆层 HUD 与触觉反馈。
 /// 任何一步失败都不抛出到 UI 线程，只把状态写进快照。
 /// </summary>
 public sealed class VrInputService : IDisposable
 {
+    public VrOverlayController Overlay { get; } = new();
     static VrInputService() => PreloadNative();
 
     /// <summary>分发布局里 openvr_api.dll 放在 data/（单文件 exe 不会把它放在同目录）；先按路径加载，DllImport 会复用同名模块。</summary>
@@ -155,7 +156,7 @@ public sealed class VrInputService : IDisposable
             // 不再逐次调用 IsRuntimeInstalled / IsHmdPresent：
             // 它们内部同样要跟 SteamVR 握手，重试期间会把失败次数成倍放大。
             var err = EVRInitError.None;
-            OpenVR.InitInternal2(ref err, EVRApplicationType.VRApplication_Background, "vtr");
+            OpenVR.InitInternal2(ref err, EVRApplicationType.VRApplication_Overlay, "vtr");
             _initError = err;
             if (err != EVRInitError.None)
             {
@@ -220,7 +221,9 @@ public sealed class VrInputService : IDisposable
                 Log.Info("VR 动作层已就绪（8 个动作，/actions/radio）");
             }
 
-            Log.Info($"OpenVR 已就绪（后台模式），接口 {OpenVR.IVRSystem_Version}");
+            Overlay.OnSessionReady();
+
+            Log.Info($"OpenVR 已就绪（覆层模式），接口 {OpenVR.IVRSystem_Version}");
             return true;
         }
         catch (DllNotFoundException)
@@ -332,6 +335,9 @@ public sealed class VrInputService : IDisposable
                 float lDist = Dist(sys, poses, li, hmdOk, hmd, actionOk, ref lTrig, ref lGrip, ref lAxis);
                 float rDist = Dist(sys, poses, ri, hmdOk, hmd, actionOk, ref rTrig, ref rGrip, ref rAxis);
 
+                // 同线程复用刚采样的 poses[] 驱动覆层 HUD、手背投射、短距射线与触觉脉冲（零重复采样 / 零额外 OpenVR 线程）。
+                Overlay.Tick(sys, poses, hmdOk, li, ri, lDist, rDist, lTrig, rTrig, lGrip, rGrip);
+
                 string status = !hmdOk
                     ? "HMD 姿态无效"
                     : (float.IsNaN(lDist) && float.IsNaN(rDist) ? "手柄姿态无效" : "追踪正常");
@@ -346,6 +352,7 @@ public sealed class VrInputService : IDisposable
                 LastError = ex.Message;
                 ready = false;
                 // 唯一允许 Shutdown 的地方之一：本线程持有的会话出问题时
+                try { Overlay.OnSessionShutdown(); } catch { }
                 try { OpenVR.ShutdownInternal(); } catch { }
                 lock (_gate) { _system = null; _initialized = false; }
             }
@@ -359,6 +366,7 @@ public sealed class VrInputService : IDisposable
         // 会话」时调用，且失败也只是记录——进程退出时 OS 会回收句柄，比卡住用户强。
         if (ready)
         {
+            try { Overlay.OnSessionShutdown(); } catch { }
             try { OpenVR.ShutdownInternal(); } catch { }
             lock (_gate) { _system = null; _initialized = false; }
         }
@@ -502,6 +510,7 @@ public sealed class VrInputService : IDisposable
         // 退出路径用更长的窗口等 Shutdown 完成：进程直接消失会把 SteamVR 命名空间入口
         // 留在 CLOSING，之后所有新客户端都拿 121（2026-11-03 事故）。
         StopAndWait(TimeSpan.FromSeconds(8));
+        Overlay.Dispose();
         lock (_gate) { _system = null; _initialized = false; }
         _actions = null;
     }

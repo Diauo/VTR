@@ -106,6 +106,22 @@ public class ShellState
     public bool VrNeedsElevation;
     public string VrHint = "", VrDebug = "L — R — · 命中：无 · PTT 待机", VrDebugTarget = "→ 无命中";
     public float? LeftDistance, RightDistance;
+    // VR 覆层校准设置与管理员位姿调试面板状态
+    public string OverlayTab = "basic";
+    public string OverlayDebugHmd = "HMD   未追踪";
+    public string OverlayDebugLeft = "左手  未追踪";
+    public string OverlayDebugRight = "右手  未追踪";
+    public string OverlayDebugWristStatus = "状态：等待 SteamVR · 绑定：— · 挂载面：手背(back) · Alpha 0.00";
+    public string OverlayDebugWristAngles = "面板法线夹角：—（<35°显示 / >50°隐藏） · 头显注视角：—（≤60°）";
+    public string OverlayDebugWristConfig = "偏移 (0.000, 0.045, 0.080)m · 旋转 P 12.0° Y -96.0° R -158.0° · 宽 0.48m";
+    public string OverlayDebugRay = "短距射线：未命中（上限 0.38m，仅手背可见时生效）";
+    public string OverlayDebugRecommended = "推荐值：请戴头显并保持手柄可见，摆出自然看表姿势…";
+    public string OverlayWristHandLabel = "auto";
+    public string OverlayWristSideLabel = "手背";
+    public bool OverlayWristAlwaysShow, OverlayHudAlwaysShow;
+    public int OverlayAutoCalSeconds;
+    public int OverlayAutoRayCalSeconds;
+    public string OverlayConfigPathHint = "配置：data\\vr_overlay.json（修改即热重载）";
     public readonly Dictionary<string, float> MemberLevels = new();
     public VTR.Services.ChannelRow? CurrentChannel => Live?.Channels.FirstOrDefault(c => c.Id == Selected);
     public string ChannelName(string id) => Live?.Channels.FirstOrDefault(c => c.Id == id)?.Name ?? id;
@@ -195,8 +211,22 @@ public class ShellState
     {
         ["input"] = "系统默认麦克风", ["output"] = "系统默认扬声器", ["auth"] = "匿名", ["kind"] = "voice", ["access"] = "public", ["announce"] = "简称",
     };
-    public readonly Dictionary<string, bool> Switches = new() { ["temp-feedback"] = true, ["bgm-local"] = true, ["listen"] = true, ["transmit"] = true, ["remember"] = true, ["auto"] = false, ["startup"] = false };
-    public readonly Dictionary<string, float> Sliders = new() { ["volume"] = 65, ["cache"] = 200, ["enter"] = .20f, ["exit"] = .28f, ["debounce"] = 80 };
+    public readonly Dictionary<string, bool> Switches = new()
+    {
+        ["temp-feedback"] = true, ["bgm-local"] = true, ["listen"] = true, ["transmit"] = true, ["remember"] = true, ["auto"] = false, ["startup"] = false,
+        ["ovl-enabled"] = true, ["ovl-hud-enabled"] = true, ["ovl-wrist-enabled"] = true, ["ovl-haptics-enabled"] = true,
+        ["ovl-laser-enabled"] = true, ["ovl-hud-flip"] = false, ["ovl-wrist-flip"] = false,
+    };
+    public readonly Dictionary<string, float> Sliders = new()
+    {
+        ["volume"] = 65, ["cache"] = 200, ["enter"] = .20f, ["exit"] = .28f, ["debounce"] = 80,
+        ["ovl-hud-width"] = 0.44f, ["ovl-hud-dist"] = 0.75f, ["ovl-hud-curve"] = 0.18f, ["ovl-hud-alpha"] = 92f,
+        ["ovl-hud-ox"] = -0.10f, ["ovl-hud-oy"] = -0.08f,
+        ["ovl-wrist-width"] = 0.48f, ["ovl-wrist-alpha"] = 95f, ["ovl-wrist-ray"] = 0.38f,
+        ["ovl-wrist-maxdist"] = 0.55f, ["ovl-ray-pitch"] = -15f, ["ovl-ray-yaw"] = 0f,
+        ["ovl-wrist-ox"] = 0.00f, ["ovl-wrist-oy"] = 0.045f, ["ovl-wrist-oz"] = 0.08f,
+        ["ovl-wrist-show"] = 35f, ["ovl-wrist-hide"] = 50f,
+    };
     public string ErrorText = "", Punishment = "移出服务器";
     public string Member = "";
     public void Notify(string label)
@@ -348,6 +378,24 @@ public class ShellState
             case "playback": Playback = value; break;
             case "broadcast-busy": BroadcastBusy = !BroadcastBusy; break;
             case "upload": Sliders["upload"] = 100; break;
+            case "ovl-tab":
+                if (value != "debug" || Admin) OverlayTab = value;
+                break;
+            case "ovl-wrist-hand":
+                OverlayWristHandLabel = OverlayWristHandLabel switch { "auto" => "左手", "左手" => "右手", _ => "auto" };
+                break;
+            case "ovl-wrist-side":
+                OverlayWristSideLabel = OverlayWristSideLabel == "手背" ? "内侧" : "手背";
+                break;
+            case "ovl-wrist-always": OverlayWristAlwaysShow = !OverlayWristAlwaysShow; break;
+            case "ovl-hud-always": OverlayHudAlwaysShow = !OverlayHudAlwaysShow; break;
+            case "ovl-auto-cal": OverlayAutoCalSeconds = OverlayAutoCalSeconds > 0 ? 0 : 5; OverlayAutoRayCalSeconds = 0; break;
+            case "ovl-auto-ray-cal": OverlayAutoRayCalSeconds = OverlayAutoRayCalSeconds > 0 ? 0 : 5; OverlayAutoCalSeconds = 0; break;
+            case "ovl-apply-rec":
+            case "ovl-copy-debug":
+            case "ovl-wrist-reset":
+            case "ovl-reset-all":
+                break;
         }
     }
     public void OpenDropdown(string key, RectangleF bounds)
@@ -435,7 +483,11 @@ public class ShellState
     }
     public string Number(string key) => key switch
     {
-        "enter" or "exit" => Sliders[key].ToString("0.00", CultureInfo.InvariantCulture) + "m",
+        "enter" or "exit" or "ovl-hud-width" or "ovl-hud-dist" or "ovl-hud-ox" or "ovl-hud-oy"
+            or "ovl-wrist-width" or "ovl-wrist-ray" or "ovl-wrist-maxdist" or "ovl-wrist-ox" or "ovl-wrist-oy" or "ovl-wrist-oz"
+            => Sliders[key].ToString("0.00", CultureInfo.InvariantCulture) + "m",
+        "ovl-hud-curve" => Sliders[key].ToString("0.00", CultureInfo.InvariantCulture),
+        "ovl-wrist-show" or "ovl-wrist-hide" or "ovl-ray-pitch" or "ovl-ray-yaw" => MathF.Round(Sliders[key]) + "°",
         "debounce" => MathF.Round(Sliders[key]) + "ms",
         "cache" => MathF.Round(Sliders[key]) + "MB",
         _ => MathF.Round(Sliders[key]) + "%"

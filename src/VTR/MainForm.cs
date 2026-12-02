@@ -18,10 +18,14 @@ internal sealed partial class MainForm : Form
     readonly RoomVoice voice = new();
     readonly AudioService audio = new();
     readonly ConcurrentDictionary<string, (float Peak, DateTime Until)> speakers = new();
+    readonly VoiceActivityTracker voiceActivity = new();
     readonly PttController ptt = new();
     readonly VrInputService vr = new();
     readonly Dictionary<string, BgmService> bgms = new();
     readonly ConcurrentDictionary<string, DateTime> remoteActivity = new();
+    long hudHintHighlightUntilMs;
+    string hudHintHighlightAction = "";
+    bool lastPttTransmitting;
     VrSnapshot vrSample = new(false, float.NaN, float.NaN, false, false, false, false, 0, 0, "等待 SteamVR");
     DateTime vrSampleAt;
     Recipe? currentRecipe;
@@ -53,6 +57,7 @@ internal sealed partial class MainForm : Form
         Task.Run(feedback.WarmUp);
         state.Live = app;
         preferences = new LocalPreferences(config, state); preferences.Load();
+        SyncOverlayPreferences();
         audio.ApplyChannelPans(config.ChannelPans);
         audio.ApplyRadioEffects(config.RadioEffectChannels, config.RadioEffect);
         preferences.LoadDevices(AudioService.InputDevices(), AudioService.OutputDevices());
@@ -81,6 +86,13 @@ internal sealed partial class MainForm : Form
             voice.SetTalking(ptt.IsOn);
             state.PttStatus = ptt.State + " · " + ptt.Reason;
             state.PttSafeOff = ptt.State == PttState.SAFE_OFF;
+            if (ptt.IsOn != lastPttTransmitting)
+            {
+                lastPttTransmitting = ptt.IsOn;
+                vr.Overlay.EnqueueHaptic(ptt.IsOn ? VrHapticEvent.PttPress : VrHapticEvent.PttRelease);
+                TriggerHudHintHighlight("ptt");
+                PushHudState(force: true);
+            }
         };
         voice.ConnectionLost += () => OnUi(() =>
         {
@@ -101,16 +113,22 @@ internal sealed partial class MainForm : Form
         preferences.Mapping.Switch += SwitchFromVr;
         preferences.Mapping.TemporaryChanged += OnTemporaryChanged;
         voice.RemoteStarted += (key, _) => audio.AddRemote(key);
-        voice.RemoteEnded += key => { audio.RemoveRemote(key); speakers.TryRemove(key, out _); };
+        voice.RemoteEnded += key => { audio.RemoveRemote(key); speakers.TryRemove(key, out _); voiceActivity.Remove(key); };
         voice.RemoteAudio += (key, pcm) =>
         {
             audio.PushRemote(key, pcm);
             float peak = pcm.Length == 0 ? 0 : pcm.Max(sample => Math.Abs((int)sample)) / 32768f;
             speakers[key] = (peak, DateTime.UtcNow.AddMilliseconds(150));
+            voiceActivity.PushRemoteRms(key, AudioService.RmsLevel(pcm));
             if (peak > .005f) remoteActivity[key] = DateTime.UtcNow;
         };
         audio.FrameReady += pcm => { if (ptt.IsOn) voice.PushMicFrame(pcm); };
-        audio.MicLevel += level => Volatile.Write(ref micPeak, level);
+        audio.MicLevel += level =>
+        {
+            Volatile.Write(ref micPeak, level);
+            if (app.Session?.Identity is string selfId)
+                voiceActivity.PushSelfRms(app.TxChannelId ?? "", selfId, level, ptt.IsOn);
+        };
         AutoScaleMode = AutoScaleMode.None; DoubleBuffered = true; KeyPreview = true;
         ClientSize = new Size(S(config.WindowWidth), S(config.WindowHeight));
         UpdateMinimum(); BackColor = Scene.Background; ForeColor = Scene.Text;
@@ -122,6 +140,10 @@ internal sealed partial class MainForm : Form
             foreach (var bgm in bgms.Values) { bgm.DuckingEnabled = state.Switches.GetValueOrDefault("duck"); bgm.Volume = state.Sliders["volume"] / 100; bgm.SetDucked(BgmDucking.ShouldDuck(bgm.ChannelId, ptt.IsOn, app.TxChannelId, remoteActivity, DateTime.UtcNow)); bgm.TickPlayback(); }
             if (DateTime.UtcNow - lastBgmRefresh >= TimeSpan.FromMilliseconds(100)) { lastBgmRefresh = DateTime.UtcNow; _ = RefreshBgmsAsync(); }
             if (DateTime.UtcNow - lastLevels >= TimeSpan.FromMilliseconds(200)) { lastLevels = DateTime.UtcNow; SyncState(); }
+            if (vr.Overlay.WantsHudUpdates) PushHudState(force: false);
+            TickWristRayInput();
+            if (vr.Overlay.WantsWristUpdates) PushWristMirror(force: false);
+            TickOverlayDebugUi();
         };
         Shown += (_, _) =>
         {
@@ -200,6 +222,7 @@ internal sealed partial class MainForm : Form
                 else if (dragging.Action == "bgm-seek") state.BgmProgress = Math.Clamp((e.X / ScaleFactor - dragging.Bounds.Left) / dragging.Bounds.Width, 0, 1);
                 else state.Drag(dragging, e.X / ScaleFactor);
                 if (dragging.Value == "cache") ApplyBgmCacheLimit();
+                if (dragging.Value.StartsWith("ovl-")) SaveOverlaySlidersAndToggles(liveDrag: true);
                 Invalidate(); return;
             }
             var hit = At(e.Location);
@@ -236,7 +259,11 @@ internal sealed partial class MainForm : Form
         voice.SetTalking(false);
         OnUi(() => { ptt.SetSafetyBlock("capture", reason); SyncState(); });
     }
-    void SwitchFromVr(int direction) => Activate(new Hit { Action = "switch-channel", Value = direction > 0 ? "next" : "prev" });
+    void SwitchFromVr(int direction)
+    {
+        TriggerHudHintHighlight(direction > 0 ? "next" : "previous");
+        Activate(new Hit { Action = "switch-channel", Value = direction > 0 ? "next" : "prev" });
+    }
     void UpdatePtt()
     {
         if (shuttingDown) return;
@@ -304,8 +331,11 @@ internal sealed partial class MainForm : Form
     void OnTemporaryChanged(string? channel)
     {
         if (channel != null && !CanBorrowChannel(channel)) return;
+        TriggerHudHintHighlight("temporary");
+        vr.Overlay.EnqueueHaptic(VrHapticEvent.SwitchChannel);
         if (channel == null) borrow.Release(); else borrow.Borrow(channel, app.TxChannelId);
         _ = borrow.PumpAsync();
+        PushHudState(force: true);
     }
     bool CanBorrowChannel(string channel) => app.Connected && app.Listening.Contains(channel)
         && !(currentRecipe?.Talk is { } target && app.Channels.FirstOrDefault(c => c.Id == target.ChannelId)?.Kind == "broadcast");
@@ -334,6 +364,8 @@ internal sealed partial class MainForm : Form
         // 广播页只能从广播频道进入；离开广播就回大厅（v1.5）。
         if (state.Page == "broadcast" && !(state.IsBroadcast && state.Listening)) state.Page = "lobby";
         SyncBgmView();
+        PushHudState(force: true);
+        if (state.Modal == "vr-overlay") TickOverlayDebugUi();
         Invalidate();
     }
     async Task ApplyRecipeAsync(Recipe recipe, JoinResult session)
@@ -407,6 +439,7 @@ internal sealed partial class MainForm : Form
         try
         {
             if (await ActivateBgmAsync(hit)) { SyncState(); return; }
+            if (ActivateOverlayDebug(hit)) { SyncState(); return; }
             if (await adminActions.ActivateAsync(hit)) { SyncState(); return; }
             switch (hit.Action)
             {
@@ -449,13 +482,20 @@ internal sealed partial class MainForm : Form
                     break;
                 case "switch-channel":
                     var channels = app.Channels.Where(c => c.Kind != "broadcast" && c.CanEnter && c.CanTransmit && app.Listening.Contains(c.Id)).ToArray();
-                    if (channels.Length > 0) { int i = Array.FindIndex(channels, c => c.Id == app.TxChannelId); await SelectAsync(channels[(i + (hit.Value == "next" ? 1 : channels.Length - 1) + channels.Length) % channels.Length].Id); }
+                    if (channels.Length > 0)
+                    {
+                        int i = Array.FindIndex(channels, c => c.Id == app.TxChannelId);
+                        string nextId = channels[(i + (hit.Value == "next" ? 1 : channels.Length - 1) + channels.Length) % channels.Length].Id;
+                        vr.Overlay.EnqueueHaptic(VrHapticEvent.SwitchChannel);
+                        TriggerHudHintHighlight(hit.Value == "next" ? "next" : "previous");
+                        await SelectAsync(nextId);
+                    }
                     break;
                 case "logout":
                     ptt.ForceOff("已退出"); keyboardHeld = sideMouseHeld = buttonHeld = false; ptt.ReleaseSource(PttSource.ALL);
                     borrow.Reset();
                     await voice.LeaveAllAsync(); audio.StopCapture(); audio.StopPlayback(); StopBgms(); currentRecipe = null;
-                    await this.control.LogoutAsync(); state.Modals.Clear(); state.Open("login"); state.ErrorText = ""; speakers.Clear(); remoteActivity.Clear(); break;
+                    await this.control.LogoutAsync(); state.Modals.Clear(); state.Open("login"); state.ErrorText = ""; speakers.Clear(); voiceActivity.Clear(); remoteActivity.Clear(); PushHudState(force: true); break;
                 case "reconnect": this.control.Disconnect(); break;
                 case "click" when hit.Value == "save-settings":
                     preferences.SaveSettings();
@@ -533,6 +573,8 @@ internal sealed partial class MainForm : Form
                 case "member": case "roster": case "admin-channel": case "temporary-scroll":
                     if (hit.Action == "close" && app.Session == null && state.Modal == "login") break;
                     state.Activate(hit, shift, controlKey);
+                    if (hit.Action == "modal" && hit.Value == "vr-overlay") SyncOverlayControlsFromConfig();
+                    if (hit.Action == "toggle" && hit.Value.StartsWith("ovl-")) SaveOverlaySlidersAndToggles(liveDrag: false);
                     if (hit.Action == "hand" || hit.Action == "toggle" && (hit.Value.StartsWith("map:") || hit.Value.StartsWith("temp:")) || hit.Action == "radio" && hit.Value.StartsWith("announce|"))
                         SaveMappingPreferences();
                     break;
@@ -636,8 +678,10 @@ internal sealed partial class MainForm : Form
         }
         if (clicked is not null && !clicked.Hold && dragging is null && clicked.Bounds.Contains(e.X / ScaleFactor, e.Y / ScaleFactor)) Activate(clicked, (ModifierKeys & Keys.Shift) != 0, (ModifierKeys & Keys.Control) != 0);
         bool saveMapping = dragging?.Action == "slider" && dragging.Value is "enter" or "exit" or "debounce";
+        bool saveOverlay = dragging?.Action == "slider" && dragging.Value.StartsWith("ovl-");
         ReleasePointer();
         if (saveMapping) SaveMappingPreferences();
+        if (saveOverlay) SaveOverlaySlidersAndToggles(liveDrag: false);
         Invalidate();
     }
     int DropIndex(float y, string kind, string dragId)
@@ -664,7 +708,7 @@ internal sealed partial class MainForm : Form
     void SaveMappingPreferences()
     {
         // Mapping 实例在保存后保持不变，Switch / TemporaryChanged 订阅依然有效。
-        try { ShowToast(preferences.SaveMappings()); }
+        try { ShowToast(preferences.SaveMappings()); SyncOverlayPreferences(); }
         catch (Exception ex) { ShowToast("保存失败：" + ex.Message); }
     }
     void ReleasePointer()
@@ -720,7 +764,7 @@ internal sealed partial class MainForm : Form
         {
             float step = (focused.Max - focused.Min) / 100;
             state.Sliders[focused.Value] = Math.Clamp(state.Sliders[focused.Value] + (keyData == Keys.Left ? -step : step), focused.Min, focused.Max);
-            state.Notify(focused.Label); if (focused.Value == "cache") ApplyBgmCacheLimit(); if (focused.Value is "enter" or "exit" or "debounce") SaveMappingPreferences(); Invalidate(); return true;
+            state.Notify(focused.Label); if (focused.Value == "cache") ApplyBgmCacheLimit(); if (focused.Value is "enter" or "exit" or "debounce") SaveMappingPreferences(); if (focused.Value.StartsWith("ovl-")) SaveOverlaySlidersAndToggles(liveDrag: false); Invalidate(); return true;
         }
         if (keyData == Keys.Enter && focused is not null)
         {
@@ -749,7 +793,7 @@ internal sealed partial class MainForm : Form
     protected override void OnKeyUp(KeyEventArgs e) { base.OnKeyUp(e); if (e.KeyCode == Keys.F12) emergencyKeyHeld = false; if (e.KeyCode == PttKey) { keyboardHeld = false; UpdatePtt(); Invalidate(); } }
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { frame.Stop(); frame.Dispose(); statusTip.Dispose(); FinishEdit(); channelSounds.Dispose(); feedback.Dispose(); }
+        if (disposing) { frame.Stop(); frame.Dispose(); statusTip.Dispose(); FinishEdit(); channelSounds.Dispose(); feedback.Dispose(); wristMirror.Dispose(); }
         base.Dispose(disposing);
     }
 }

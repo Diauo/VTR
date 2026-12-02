@@ -321,6 +321,27 @@ try
     Require(VTR.Config.AppConfig.Load(audioPrefsPath).RadioEffect == "off", "Invalid global preset must fall back to off");
 }
 finally { File.Delete(audioPrefsPath); }
+// VR 覆层设置与校准弹窗：覆盖四档分辨率、管理员/普通用户权限与全部三页签，确保零重叠与合法字号。
+foreach (var (width, height, scale) in new[] { (1120, 760, 1f), (1680, 1140, 1.5f), (960, 700, 1f), (1440, 1050, 1.5f) })
+foreach (bool admin in new[] { true, false })
+foreach (string tab in new[] { "basic", "wrist", "debug" })
+{
+    var ovl = DemoState.Fixture("vr");
+    ovl.Admin = admin;
+    ovl.OverlayTab = tab;
+    ovl.Open("vr-overlay");
+    var ovlHits = Draw(ovl, width, height, scale);
+    if (!admin) Require(!ovlHits.Any(h => h.Action == "ovl-tab" && h.Value == "debug"), "Non-admin must not see overlay debug tab");
+    foreach (var hit in ovlHits.Where(h => h.Enabled && h.Action is not ("field" or "slider")))
+    {
+        var copy = DemoState.Fixture("vr");
+        copy.Admin = admin;
+        copy.OverlayTab = tab;
+        copy.Open("vr-overlay");
+        copy.Activate(hit);
+        Require(copy.LastAction.Length > 0, "Unresponsive overlay calibration button: " + hit.Label);
+    }
+}
 Console.WriteLine($"V4_CHECK assertions={checks} failures=0");
 
 Console.WriteLine($"PASS {checks} layout and interaction assertions");

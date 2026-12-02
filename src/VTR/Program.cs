@@ -46,6 +46,37 @@ internal static class Program
             else Environment.ExitCode = Selftest.RunAsync(args[1], args[2]).GetAwaiter().GetResult();
             return;
         }
+        if (args.Length > 0 && args[0] == "--d3d11check")
+        {
+            bool ok = VrD3D11OverlaySurface.SelfTest(out string detail);
+            Console.WriteLine(detail);
+            Environment.ExitCode = ok ? 0 : 1;
+            return;
+        }
+        if (args.Length >= 2 && args[0] == "--render-hud")
+        {
+            try
+            {
+                var cfg = new VTR.Config.VrOverlayConfig.HudOverlaySettings();
+                if (args.Length >= 3)
+                {
+                    var wh = args[2].ToLowerInvariant().Split('x');
+                    if (wh.Length == 2 && int.TryParse(wh[0], out int w) && int.TryParse(wh[1], out int h))
+                    {
+                        cfg.TextureWidth = Math.Clamp(w, 512, 1280);
+                        cfg.TextureHeight = Math.Clamp(h, 320, 768);
+                    }
+                }
+                int demoSpeakers = 3;
+                if (args.Length >= 4 && int.TryParse(args[3], out int sc))
+                    demoSpeakers = Math.Clamp(sc, 0, 30);
+                using var renderer = new VrHudRenderer();
+                renderer.RenderToPng(VrHudState.DemoFixture(demoSpeakers), cfg, args[1]);
+                Console.WriteLine($"RENDER_HUD_OK {args[1]} {renderer.Width}x{renderer.Height} speakers={demoSpeakers}");
+            }
+            catch (Exception ex) { Console.Error.WriteLine("RENDER_HUD_FAIL " + ex.Message); Environment.ExitCode = 1; }
+            return;
+        }
         ApplicationConfiguration.Initialize();
         if (args.Length > 0)
         {
