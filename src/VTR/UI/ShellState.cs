@@ -169,7 +169,7 @@ public class ShellState
     public bool IsBroadcast => Live == null ? Selected == "全体广播" : CurrentChannel?.Kind == "broadcast";
     public bool CanEnter => Live == null || CurrentChannel?.CanEnter == true;
     public bool CanSelect => CanEnter && (Live == null || IsBroadcast || CurrentChannel?.CanTransmit == true);
-    public static readonly string[] Screens = ["login", "lobby", "broadcast", "vr", "admin", "roles", "roles-delete", "settings", "account", "confirm", "upload", "error", "disconnect", "lobby2", "lobby2b", "edit2", "roles2"];
+    public static readonly string[] Screens = ["login", "lobby", "broadcast", "vr", "admin", "roles", "roles-delete", "settings", "account", "confirm", "upload", "error", "disconnect", "about", "lobby2", "lobby2b", "edit2", "roles2"];
     public string Page = "lobby", Selected = "", Target = "", AdminChannel = "";
     public bool Admin, Talking, Emergency, BroadcastBusy;
     public static readonly string[] RoleNames = ["战争铁匠", "凡人辅助军", "后勤辎重队", "前线督导"];
@@ -284,11 +284,32 @@ public class ShellState
     {
         if (!h.Enabled) return;
         LastAction = h.Action + "|" + h.Value;
-        if (h.Action is not ("dropdown" or "grant-menu")) CloseMenu();
+        if (h.Action is not ("dropdown" or "grant-menu" or "inline-grant-user")) CloseMenu();
         string value = h.Value;
         switch (h.Action)
         {
             case "page": if (value is not ("admin" or "roles") || Admin) { Page = value; Focus = ""; } break;
+            case "toggle-roster": RosterOpen = !RosterOpen; break;
+            case "roster-filter": RosterFilter = value is "online" or "all" ? value : "online"; RosterScrollPx = 0f; break;
+            case "toggle-user-admin": ExpandedUserId = ExpandedUserId == value ? "" : value; break;
+            case "toggle-channel-admin": ExpandedAdminChannelId = ExpandedAdminChannelId == value ? "" : value; break;
+            case "toggle-audio-drawer": AudioExpanded = !AudioExpanded; break;
+            case "toggle-channel-expand": ToggleCollapsed(value); break;
+            case "expand-all-channels": Collapsed.Clear(); break;
+            case "collapse-all-channels":
+                foreach (string cid in RealChannelIds) Collapsed.Add(cid);
+                break;
+            case "select-channel": Selected = value; break;
+            case "close-menu": CloseMenu(); break;
+            case "vr-subtab": if (value != "debug" || Admin) VrSubTab = value; VrScrollPx = 0f; break;
+            case "inline-grant-user":
+                SelectUser(value);
+                CloseMenu();
+                MenuKey = "grant-inline";
+                MenuAt = new PointF(h.Bounds.X, h.Bounds.Bottom + 2f);
+                foreach (string role in CatalogRoles)
+                    MenuItems.Add(((SelectedUserRows.All(r => r.RoleIds.Contains(role)) ? "✓ " : "") + RoleLabel(role), "grant-user", role, Admin));
+                break;
             case "channel": Selected = value; if (value == "全体广播") Page = "broadcast"; break;
             case "admin-channel": AdminChannel = value; break;
             case "member": SelectMember(value, shift, control); break;
@@ -403,6 +424,7 @@ public class ShellState
             case "menu-action": CloseMenu(); break;
             case "new-channel": EditRoleScroll = 0; Fields["capacity"] = "80"; EditingChannel = ""; Fields["channel-name"] = ""; Fields["description"] = "";                Choices["kind"] = "voice"; EditRoles.Clear(); EditBindings.Clear(); BindPanel = ""; Open("edit"); break;
             case "edit-channel":
+                if (value.Length > 0) AdminChannel = value;
                 EditRoleScroll = 0;
                 var channelDraft = Live?.Channels.FirstOrDefault(c => c.Id == AdminChannel);
                 if (Live != null && channelDraft == null) break;

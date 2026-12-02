@@ -125,28 +125,11 @@ public sealed class VtrGdiPool : IDisposable
     private readonly Dictionary<int, SolidBrush> _brushes = new();
     private readonly Dictionary<(int Argb, int WidthDeci), Pen> _pens = new();
 
-    public StringFormat FmtLeft { get; } = new(StringFormatFlags.NoWrap)
-    {
-        Trimming = StringTrimming.EllipsisCharacter,
-        Alignment = StringAlignment.Near,
-        LineAlignment = StringAlignment.Center,
-    };
+    public StringFormat FmtLeft { get; } = CreateTypoFormat(StringAlignment.Near);
+    public StringFormat FmtCenter { get; } = CreateTypoFormat(StringAlignment.Center);
+    public StringFormat FmtRight { get; } = CreateTypoFormat(StringAlignment.Far);
 
-    public StringFormat FmtCenter { get; } = new(StringFormatFlags.NoWrap)
-    {
-        Trimming = StringTrimming.EllipsisCharacter,
-        Alignment = StringAlignment.Center,
-        LineAlignment = StringAlignment.Center,
-    };
-
-    public StringFormat FmtRight { get; } = new(StringFormatFlags.NoWrap)
-    {
-        Trimming = StringTrimming.EllipsisCharacter,
-        Alignment = StringAlignment.Far,
-        LineAlignment = StringAlignment.Center,
-    };
-
-    public StringFormat FmtWrap { get; } = new()
+    public StringFormat FmtWrap { get; } = new(StringFormat.GenericTypographic)
     {
         Trimming = StringTrimming.EllipsisWord,
         Alignment = StringAlignment.Near,
@@ -154,6 +137,16 @@ public sealed class VtrGdiPool : IDisposable
     };
 
     public StringFormat FmtTypographic { get; } = (StringFormat)StringFormat.GenericTypographic.Clone();
+
+    private static StringFormat CreateTypoFormat(StringAlignment align)
+    {
+        var fmt = (StringFormat)StringFormat.GenericTypographic.Clone();
+        fmt.FormatFlags |= StringFormatFlags.NoWrap;
+        fmt.Trimming = StringTrimming.EllipsisCharacter;
+        fmt.Alignment = align;
+        fmt.LineAlignment = StringAlignment.Center;
+        return fmt;
+    }
 
     public Font Font(float sizePx, bool bold = false, bool mono = false)
     {

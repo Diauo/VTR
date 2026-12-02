@@ -40,12 +40,14 @@ public sealed class DemoState : ShellState
         ]);
         SelectRole(SelectedRole);
         JoinedChannels.Add("公共频道");
+        JoinedChannels.Add("指挥频道");
+        ChannelPans["指挥频道"] = "left";
     }
     public static DemoState Fixture(string screen)
     {
         if (!Screens.Contains(screen)) throw new ArgumentException("Unknown screen: " + screen);
         var s = new DemoState();
-        if (screen is "lobby" or "broadcast" or "vr" or "admin" or "roles" or "settings" or "lobby2" or "lobby2b" or "edit2" or "roles2") s.Page = screen;
+        if (screen is "lobby" or "broadcast" or "vr" or "admin" or "roles" or "settings" or "about" or "lobby2" or "lobby2b" or "edit2" or "roles2") s.Page = screen;
         else s.Modals.Add(screen);
         if (screen == "roles-delete") { s.Page = "roles"; s.PendingDeleteRole = s.SelectedRole; }
         if (screen == "admin") s.Activate(new Hit { Action = "edit-channel", Enabled = true });

@@ -87,8 +87,11 @@ internal static class Program
                 var state = request.Source == "demo" ? DemoState.Fixture(request.Screen) : ApiStateAsync(client!, request.Screen).GetAwaiter().GetResult();
                 using var bitmap = new Bitmap(request.Width, request.Height);
                 using (var graphics = Graphics.FromImage(bitmap))
-                using (var canvas = new GdiCanvas(graphics))
-                using (var scene = new Scene(canvas, bitmap.Size, request.Scale, state)) PrototypeScene.Draw(scene, state);
+                using (var pool = new VtrGdiPool())
+                {
+                    var draw = new VtrDraw(graphics, pool, bitmap.Size, request.Scale, state, vrMode: false);
+                    VtrShellRenderer.Draw(draw);
+                }
                 Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(request.Output))!);
                 bitmap.Save(request.Output, System.Drawing.Imaging.ImageFormat.Png);
                 Console.WriteLine($"RENDER_OK {request.Output} {request.Width}x{request.Height} scale={request.Scale.ToString(CultureInfo.InvariantCulture)} screen={request.Screen}");

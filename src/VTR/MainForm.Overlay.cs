@@ -10,7 +10,7 @@ namespace VTR;
 internal sealed partial class MainForm
 {
     VrHudState? lastPushedHudState;
-    PrototypeWristSurface? wristSurface;
+    VtrWristSurface? wristSurface;
     long lastWristCaptureMs;
     long overlayAutoCalDeadlineMs;
     long overlayAutoRayCalDeadlineMs;
@@ -130,19 +130,15 @@ internal sealed partial class MainForm
         var hit = rayHits.LastOrDefault(h => h.Enabled && h.Bounds.Contains(uiX, uiY));
         var rayTarget = pointerEv.RayHand == "right" ? VrHandTarget.Right : VrHandTarget.Left;
 
-        // 另一只手握持键上升沿：在手背 UI 上模拟右键打开上下文菜单
-        if (pointerEv.GripDown && !wristRayWasGrip)
+        // 实时激光悬停反馈（VR 手背 2px 电光青描边高亮）
+        string rayHover = hit?.Key ?? "";
+        if (state.Hover != rayHover)
         {
-            if (hit is not null && hit.Action is "channel" or "member" or "roster")
-            {
-                state.ContextMenu(hit, new PointF(uiX, uiY));
-                vr.Overlay.EnqueueHaptic(VrHapticEvent.WakeHud, rayTarget);
-                PushWristMirror(force: true);
-                Invalidate();
-            }
+            state.Hover = rayHover;
+            PushWristMirror(force: true);
         }
 
-        // 扳机上升沿：按下命中项或开始拖动滑块
+        // 扳机上升沿：按下命中项或开始拖动滑块/滚动条（零右键依赖）
         if (pointerEv.TriggerDown && !wristRayWasTrigger)
         {
             FinishEdit();
@@ -157,12 +153,7 @@ internal sealed partial class MainForm
             }
             else if (hit is not null)
             {
-                if (hit.Action == "channel" && uiX < 30f)
-                {
-                    state.ToggleCollapsed(hit.Value);
-                    vr.Overlay.EnqueueHaptic(VrHapticEvent.WakeHud, rayTarget);
-                }
-                else if (hit.Action is "slider" or "member-scroll" or "roster-scroll" or "roles-channel-scroll" or "bgm-seek")
+                if (hit.Action is "slider" or "scroll-bar" or "bgm-seek")
                 {
                     wristRayDragging = hit;
                     state.Focus = hit.Key;
@@ -192,7 +183,7 @@ internal sealed partial class MainForm
             ApplyWristRayDrag(wristRayDragging, uiX, uiY);
             Invalidate();
         }
-        // 扳机下降沿：提交点击或结束滑块拖动
+        // 扳机下降沿：提交点击/双击或结束滑块拖动
         else if (!pointerEv.TriggerDown && wristRayWasTrigger)
         {
             if (wristRayDragging is { } dragged)
@@ -233,11 +224,9 @@ internal sealed partial class MainForm
                     wristRayLastClickKey = pressed.Key;
                     wristRayLastClickMs = nowMs;
 
-                    if (isDoubleClick && pressed.Action == "channel")
+                    if (isDoubleClick && !string.IsNullOrEmpty(pressed.DoubleClickAction))
                     {
-                        var ch = app.Channels.FirstOrDefault(c => c.Id == pressed.Value);
-                        if (ch == null || !ch.CanEnter) ShowToast("无权进入该频道");
-                        else _ = SelectAsync(ch.Id);
+                        Activate(new Hit { Action = pressed.DoubleClickAction, Value = pressed.DoubleClickValue, Label = pressed.Label, Enabled = pressed.Enabled });
                     }
                     else if (isDoubleClick && pressed.Action == "track")
                     {
@@ -259,10 +248,12 @@ internal sealed partial class MainForm
 
     void ApplyWristRayDrag(Hit dragHit, float uiX, float uiY)
     {
-        if (dragHit.Action == "member-scroll") state.DragMembers(dragHit, uiY);
-        else if (dragHit.Action == "roster-scroll") state.RosterScroll = (int)MathF.Round(Math.Clamp((uiY - dragHit.Bounds.Top) / dragHit.Bounds.Height, 0, 1) * dragHit.Max);
-        else if (dragHit.Action == "roles-channel-scroll") state.RoleChannelScroll = (int)MathF.Round(Math.Clamp((uiY - dragHit.Bounds.Top) / dragHit.Bounds.Height, 0, 1) * dragHit.Max);
-        else if (dragHit.Action == "bgm-seek") { state.Seeking = true; state.BgmProgress = Math.Clamp((uiX - dragHit.Bounds.Left) / dragHit.Bounds.Width, 0, 1); }
+        if (dragHit.Action == "scroll-bar")
+        {
+            float ratio = Math.Clamp((uiY - dragHit.Bounds.Top) / Math.Max(1f, dragHit.Bounds.Height), 0f, 1f);
+            state.SetScrollPx(dragHit.Value, ratio * dragHit.Max);
+        }
+        else if (dragHit.Action == "bgm-seek") { state.Seeking = true; state.BgmProgress = Math.Clamp((uiX - dragHit.Bounds.Left) / Math.Max(1f, dragHit.Bounds.Width), 0, 1); }
         else
         {
             state.Drag(dragHit, uiX);

@@ -39,9 +39,10 @@ internal sealed partial class MainForm : Form
     bool refreshingBgms, refreshingMediaRecipe;
     readonly ToolTip statusTip = new();
     readonly System.Windows.Forms.Timer frame = new() { Interval = 40 };
+    readonly VtrGdiPool gdiPool = new();
     List<Hit> hits = [];
-    Hit? pointer, dragging, channelPress;
-    Point channelPressAt;
+    List<VtrScrollRegion> scrollRegions = [];
+    Hit? pointer, dragging;
     TextBox? editor;
     Font? editorFont;
     bool releasing;
@@ -51,7 +52,7 @@ internal sealed partial class MainForm : Form
     {
         Text = "VTR";
         state.Live = app;
-        wristSurface = new PrototypeWristSurface(state);
+        wristSurface = new VtrWristSurface(state);
         preferences = new LocalPreferences(config, state); preferences.Load();
         audio.ApplyChannelPans(config.ChannelPans);
         audio.ApplyRadioEffects(config.RadioEffectChannels, config.RadioEffect);
@@ -132,7 +133,7 @@ internal sealed partial class MainForm : Form
         };
         AutoScaleMode = AutoScaleMode.None; DoubleBuffered = true; KeyPreview = true;
         ClientSize = new Size(S(config.WindowWidth), S(config.WindowHeight));
-        UpdateMinimum(); BackColor = Scene.Background; ForeColor = Scene.Text;
+        UpdateMinimum(); BackColor = VtrTheme.BgBase; ForeColor = VtrTheme.TextMain;
         frame.Tick += (_, _) =>
         {
             if (state.Toast.Length > 0 && DateTime.UtcNow >= state.ToastUntil) { state.Toast = ""; Invalidate(); }
@@ -158,77 +159,46 @@ internal sealed partial class MainForm : Form
         MouseDoubleClick += async (_, e) =>
         {
             var hit = At(e.Location);
-            if (e.Button != MouseButtons.Left) return;
-            if (hit?.Action == "track") { await RunBgmAsync("play", hit.Value); return; }
-            if (hit?.Action != "channel") return;
-            // 双击＝进入：语音频道加入并发射；广播频道进入广播（独占）。
-            var channel = app.Channels.FirstOrDefault(c => c.Id == hit.Value);
-            if (channel == null || !channel.CanEnter) { ShowToast("无权进入该频道"); return; }
-            // 广播之间切换走 select（服务端负责独占清场），join 在已有广播时会被 403。
-            await SelectAsync(channel.Id);
+            if (e.Button != MouseButtons.Left || hit is null) return;
+            if (!string.IsNullOrEmpty(hit.DoubleClickAction))
+            {
+                Activate(new Hit { Action = hit.DoubleClickAction, Value = hit.DoubleClickValue, Label = hit.Label, Enabled = hit.Enabled });
+                return;
+            }
+            if (hit.Action == "track") { await RunBgmAsync("play", hit.Value); return; }
         };
         MouseWheel += (_, e) =>
         {
             if (app.Reconnecting) return;
-            float mx = e.X / ScaleFactor, my = e.Y / ScaleFactor, width = ClientSize.Width / ScaleFactor;
+            float mx = e.X / ScaleFactor, my = e.Y / ScaleFactor;
             int delta = -Math.Sign(e.Delta);
-            if (state.Modal.Length == 0 && state.MenuKey.Length == 0 && state.Page == "broadcast" && mx >= 296 && mx < width - 276 && my >= 390 && my < 520)
-            { state.BgmScroll = Math.Clamp(state.BgmScroll + delta, 0, Math.Max(0, state.BgmTracks.Count - 3)); Invalidate(); return; }
             if (state.MenuKey.Length > 0)
-            { state.MenuScroll = Math.Clamp(state.MenuScroll + delta, 0, Math.Max(0, state.MenuItems.Count - Math.Max(1, (int)((ClientSize.Height / ScaleFactor - 76) / 32)))); Invalidate(); return; }
-            if (state.MenuKey.Length == 0 && state.Modal == "edit")
-            { state.EditRoleScroll = Math.Clamp(state.EditRoleScroll + delta, 0, Math.Max(0, (state.CatalogRoles.Count() + 3) / 4 - 2)); Invalidate(); return; }
-            if (state.Modal.Length == 0 && state.MenuKey.Length == 0 && state.Page == "roles")
+            { state.MenuScroll = Math.Clamp(state.MenuScroll + delta, 0, Math.Max(0, state.MenuItems.Count - Math.Max(1, (int)((ClientSize.Height / ScaleFactor - 120) / 36)))); Invalidate(); return; }
+            var region = scrollRegions.LastOrDefault(r => r.Bounds.Contains(mx, my));
+            if (region.Key is { Length: > 0 })
             {
-                if (mx < 216) state.RoleScroll = Math.Clamp(state.RoleScroll + delta, 0, Math.Max(0, state.AvailableRoles.Count() - Math.Max(1, (int)((ClientSize.Height / ScaleFactor - 44 - 56 - 100) / 40))));
-                else if (mx >= width - 276) state.RoleMemberScroll = Math.Clamp(state.RoleMemberScroll + delta, 0, Math.Max(0, state.MembersInRole.Count() - Math.Max(1, (int)((ClientSize.Height / ScaleFactor - 44 - 56 - 110) / 36))));
-                else if (my >= 56 + 316 && my < 56 + 474) state.RoleChannelScroll = Math.Clamp(state.RoleChannelScroll + delta, 0, Math.Max(0, app.Channels.Count - 5));
-                Invalidate(); return;
-            }
-            if (state.Modal.Length == 0 && state.MenuKey.Length == 0 && state.Page == "admin" && mx > 280 && mx < width - 260)
-            { state.AdminChannelScroll = Math.Clamp(state.AdminChannelScroll + delta, 0, Math.Max(0, app.Channels.Count - 3)); Invalidate(); return; }
-            if (state.Modal.Length == 0 && state.MenuKey.Length == 0 && mx < 280)
-            { state.ChannelScroll = Math.Max(0, state.ChannelScroll - Math.Sign(e.Delta) * 3); Invalidate(); }
-            if (state.Modal.Length == 0 && state.MenuKey.Length == 0 && mx >= width - 260)
-            {
-                if (state.TreeMode)
-                {
-                    int rows = Math.Max(1, (int)((ClientSize.Height / ScaleFactor - 28 - 108) / 40));
-                    state.RosterScroll = Math.Clamp(state.RosterScroll - Math.Sign(e.Delta) * 3, 0, Math.Max(0, state.Roster.Count - rows));
-                }
-                else state.ScrollMembers(-Math.Sign(e.Delta) * 3, ClientSize.Height / ScaleFactor);
+                state.SetScrollPx(region.Key, state.GetScrollPx(region.Key) + delta * 54f);
                 Invalidate();
             }
         };
         MouseMove += (_, e) =>
         {
-            if (channelPress is { } press && e.Button == MouseButtons.Left)
-            {
-                if (!state.ChannelDragging && Math.Abs(e.X - channelPressAt.X) + Math.Abs(e.Y - channelPressAt.Y) > 8)
-                {
-                    string? kind = app.Channels.FirstOrDefault(c => c.Id == press.Value)?.Kind;
-                    if (kind != null) { state.ChannelDragging = true; state.DragChannel = press.Value; state.DragKind = kind; }
-                }
-                if (state.ChannelDragging)
-                {
-                    state.DragIndex = DropIndex(e.Y / ScaleFactor, state.DragKind, state.DragChannel);
-                    Invalidate(); return;
-                }
-            }
             if (dragging is not null)
             {
-                if (dragging.Action == "member-scroll") state.DragMembers(dragging, e.Y / ScaleFactor);
-                else if (dragging.Action == "roster-scroll") state.RosterScroll = (int)MathF.Round(Math.Clamp((e.Y / ScaleFactor - dragging.Bounds.Top) / dragging.Bounds.Height, 0, 1) * dragging.Max);
-                else if (dragging.Action == "roles-channel-scroll") state.RoleChannelScroll = (int)MathF.Round(Math.Clamp((e.Y / ScaleFactor - dragging.Bounds.Top) / dragging.Bounds.Height, 0, 1) * dragging.Max);
-                else if (dragging.Action == "bgm-seek") state.BgmProgress = Math.Clamp((e.X / ScaleFactor - dragging.Bounds.Left) / dragging.Bounds.Width, 0, 1);
+                if (dragging.Action == "scroll-bar")
+                {
+                    float ratio = Math.Clamp((e.Y / ScaleFactor - dragging.Bounds.Top) / Math.Max(1f, dragging.Bounds.Height), 0f, 1f);
+                    state.SetScrollPx(dragging.Value, ratio * dragging.Max);
+                }
+                else if (dragging.Action == "bgm-seek") state.BgmProgress = Math.Clamp((e.X / ScaleFactor - dragging.Bounds.Left) / Math.Max(1f, dragging.Bounds.Width), 0, 1);
                 else state.Drag(dragging, e.X / ScaleFactor);
                 if (dragging.Value.StartsWith("ovl-")) SaveOverlaySlidersAndToggles(liveDrag: true);
                 Invalidate(); return;
             }
             var hit = At(e.Location);
-            string hover = PrototypeScene.MappingHover(state, e.X / ScaleFactor, e.Y / ScaleFactor, ClientSize.Width / ScaleFactor);
+            string hover = hit?.Key ?? "";
             if (state.Hover != hover) { state.Hover = hover; Invalidate(); }
-            Cursor = hit?.Action == "channel" && app.Channels.FirstOrDefault(c => c.Id == hit.Value)?.CanEnter != true ? Cursors.No : hit?.Action == "field" ? Cursors.IBeam : hit is null ? Cursors.Default : Cursors.Hand;
+            Cursor = hit is null || hit.Action == "noop" ? Cursors.Default : hit.Action == "field" ? Cursors.IBeam : Cursors.Hand;
         };
         MouseLeave += (_, _) => { state.Hover = ""; Invalidate(); };
         MouseCaptureChanged += (_, _) =>
@@ -236,7 +206,7 @@ internal sealed partial class MainForm : Form
             if (!Capture && !releasing)
             {
                 sideMouseHeld = buttonHeld = false; ptt.ReleaseSource(PttSource.MOUSE); ReleasePointer(); UpdatePtt();
-                state.ChannelDragging = false; state.DragChannel = ""; state.DragKind = ""; state.DragIndex = -1; channelPress = null;
+                state.ChannelDragging = false; state.DragChannel = ""; state.DragKind = ""; state.DragIndex = -1;
             }
         };
         Deactivate += (_, _) =>
@@ -484,6 +454,55 @@ internal sealed partial class MainForm : Form
                     if (app.Channels.FirstOrDefault(c => c.Id == hit.Value)?.CanEnter != true) ShowToast("无权进入该频道");
                     else { state.Selected = hit.Value; }
                     break;
+                case "activate-channel":
+                {
+                    var ch = app.Channels.FirstOrDefault(c => c.Id == hit.Value);
+                    if (ch == null || !ch.CanEnter) { ShowToast("无权进入该频道"); break; }
+                    if (ch.Kind == "broadcast")
+                    {
+                        if (app.Listening.Contains(ch.Id)) { ShowToast("已在独占广播「" + ch.Name + "」中"); break; }
+                        state.Selected = ch.Id;
+                        state.Collapsed.Remove(ch.Id);
+                        await SelectAsync(ch.Id);
+                    }
+                    else
+                    {
+                        // 双击当前已处于 TX 的语音频道绝不退出（防误触）
+                        if (app.TxChannelId == ch.Id && app.Listening.Contains(ch.Id)) break;
+                        if (!ch.CanTransmit) { ShowToast("该频道无发射权限"); break; }
+                        state.Selected = ch.Id;
+                        state.Collapsed.Remove(ch.Id);
+                        await SelectAsync(ch.Id);
+                    }
+                    break;
+                }
+                case "join-listen-channel":
+                {
+                    var ch = app.Channels.FirstOrDefault(c => c.Id == hit.Value);
+                    if (ch == null || !ch.CanEnter) { ShowToast("无权进入该频道"); break; }
+                    state.Selected = ch.Id;
+                    state.Collapsed.Remove(ch.Id);
+                    await this.control.ChangeChannelAsync("join", ch.Id);
+                    break;
+                }
+                case "leave-channel":
+                {
+                    string cid = hit.Value.Length > 0 ? hit.Value : state.Selected;
+                    if (app.TxChannelId == cid) ptt.ReleaseForRouteChange("离开频道，请释放 PTT");
+                    await this.control.ChangeChannelAsync("leave", cid);
+                    break;
+                }
+                case "inline-mute-user":
+                case "inline-unmute-user":
+                case "inline-kick-user":
+                    state.SelectUser(hit.Value);
+                    await adminActions.ActivateAsync(new Hit
+                    {
+                        Action = hit.Action["inline-".Length..],
+                        Value = hit.Value,
+                        Enabled = true,
+                    });
+                    break;
                 case "join-tx": await SelectAsync(state.Selected); break;
                 case "join-listen": state.CloseMenu(); await this.control.ChangeChannelAsync("join", state.Selected); break;
                 case "leave":
@@ -591,7 +610,12 @@ internal sealed partial class MainForm : Form
                 case "close" when state.Modal is "callsign" or "account": state.ErrorText = ""; state.Activate(hit); break;
                 case "page": case "modal": case "close": case "radio": case "dropdown": case "choose": case "toggle": case "hand":
                 case "member": case "roster": case "admin-channel": case "temporary-scroll":
+                case "toggle-roster": case "roster-filter": case "toggle-user-admin": case "toggle-channel-admin":
+                case "toggle-audio-drawer": case "toggle-channel-expand": case "expand-all-channels": case "collapse-all-channels":
+                case "select-channel": case "close-menu": case "vr-subtab": case "inline-grant-user": case "noop":
+                    if (hit.Action == "noop") break;
                     if (hit.Action == "close" && app.Session == null && state.Modal == "login") break;
+                    if (hit.Action == "edit-channel" && hit.Value.Length > 0) state.AdminChannel = hit.Value;
                     state.Activate(hit, shift, controlKey);
                     if (hit.Action == "choose" && (hit.Value.StartsWith("input|") || hit.Value.StartsWith("output|")))
                     {
@@ -641,9 +665,10 @@ internal sealed partial class MainForm : Form
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        using var canvas = new GdiCanvas(e.Graphics);
-        using var scene = new Scene(canvas, ClientSize, ScaleFactor, state);
-        PrototypeScene.Draw(scene, state); hits = scene.Hits;
+        var draw = new VtrDraw(e.Graphics, gdiPool, ClientSize, ScaleFactor, state, vrMode: false);
+        VtrShellRenderer.Draw(draw);
+        hits = draw.Hits;
+        scrollRegions = draw.ScrollRegions;
     }
     Hit? At(Point p) => hits.LastOrDefault(h => h.Enabled && h.Bounds.Contains(p.X / ScaleFactor, p.Y / ScaleFactor));
     void PointerDown(object? sender, MouseEventArgs e)
@@ -654,36 +679,27 @@ internal sealed partial class MainForm : Form
             return;
         }
         FinishEdit(); Focus();
-        var hit = At(e.Location);
-        if (e.Button == MouseButtons.Left && hit?.Action == "channel" && state.Admin && state.TreeMode)
-        { channelPress = hit; channelPressAt = e.Location; state.ChannelDragging = false; state.DragIndex = -1; }
-        else if (e.Button == MouseButtons.Left) channelPress = null;
-        if (e.Button == MouseButtons.Right)
-        {
-            if (hit is not null) state.ContextMenu(hit, new(e.X / ScaleFactor, e.Y / ScaleFactor));
-            Invalidate(); return;
-        }
         if (e.Button != MouseButtons.Left) return;
+        var hit = At(e.Location);
         if (state.MenuKey.Length > 0 && hit is null)
         {
-            // A disabled menu entry consumes the click without selecting or dismissing it.
             if (hits.Any(h => !h.Enabled && h.Bounds.Contains(e.X / ScaleFactor, e.Y / ScaleFactor))) return;
             state.CloseMenu(); Invalidate(); return;
         }
         if (hit is null) { state.Focus = ""; Invalidate(); return; }
-        // 频道行左侧三角：只折叠/展开，不改变选中。
-        if (hit.Action == "channel" && e.X / ScaleFactor < 30) { channelPress = null; state.ToggleCollapsed(hit.Value); Invalidate(); return; }
         pointer = hit; state.Focus = hit.Key; state.Pressed = hit.Key;
         if (hit.Action == "mic-test") { audio.MonitorMic = true; state.Notify("测试麦克风"); Capture = true; Invalidate(); return; }
         if (hit.Action == "field") { state.Notify(hit.Label); Edit(hit); pointer = null; state.Pressed = ""; }
-        else if (hit.Action is "slider" or "member-scroll" or "roster-scroll" or "roles-channel-scroll" or "bgm-seek")
+        else if (hit.Action is "slider" or "scroll-bar" or "bgm-seek")
         {
             dragging = hit; Capture = true; state.Notify(hit.Label);
-            if (hit.Action == "member-scroll") state.DragMembers(hit, e.Y / ScaleFactor);
-            else if (hit.Action == "roster-scroll") state.RosterScroll = (int)MathF.Round(Math.Clamp((e.Y / ScaleFactor - hit.Bounds.Top) / hit.Bounds.Height, 0, 1) * hit.Max);
-            else if (hit.Action == "roles-channel-scroll") state.RoleChannelScroll = (int)MathF.Round(Math.Clamp((e.Y / ScaleFactor - hit.Bounds.Top) / hit.Bounds.Height, 0, 1) * hit.Max);
-            else if (hit.Action == "bgm-seek") { state.Seeking = true; state.BgmProgress = Math.Clamp((e.X / ScaleFactor - hit.Bounds.Left) / hit.Bounds.Width, 0, 1); }
-            else { state.Drag(hit, e.X / ScaleFactor); if (hit.Value == "cache") ApplyBgmCacheLimit(); }
+            if (hit.Action == "scroll-bar")
+            {
+                float ratio = Math.Clamp((e.Y / ScaleFactor - hit.Bounds.Top) / Math.Max(1f, hit.Bounds.Height), 0f, 1f);
+                state.SetScrollPx(hit.Value, ratio * hit.Max);
+            }
+            else if (hit.Action == "bgm-seek") { state.Seeking = true; state.BgmProgress = Math.Clamp((e.X / ScaleFactor - hit.Bounds.Left) / Math.Max(1f, hit.Bounds.Width), 0, 1); }
+            else { state.Drag(hit, e.X / ScaleFactor); }
         }
         else { Capture = true; if (hit.Hold) Activate(hit); }
         Invalidate();
@@ -694,14 +710,8 @@ internal sealed partial class MainForm : Form
         if (e.Button != MouseButtons.Left) return;
         if (state.ChannelDragging)
         {
-            string kind = state.DragKind, moved = state.DragChannel;
-            var ids = app.Channels.Where(c => c.Kind == kind).Select(c => c.Id).ToList();
-            ids.Remove(moved);
-            ids.Insert(Math.Clamp(state.DragIndex, 0, ids.Count), moved);
             state.ChannelDragging = false; state.DragChannel = ""; state.DragKind = ""; state.DragIndex = -1;
-            channelPress = null; ReleasePointer();
-            _ = ReorderAsync(kind, ids);
-            Invalidate(); return;
+            ReleasePointer(); Invalidate(); return;
         }
         var clicked = pointer;
         if (clicked?.Action == "mic-test") { audio.MonitorMic = false; ReleasePointer(); Invalidate(); return; }
@@ -764,8 +774,8 @@ internal sealed partial class MainForm : Form
         editor = new TextBox
         {
             Text = state.Fields.GetValueOrDefault(hit.Value, ""), Font = editorFont, BorderStyle = BorderStyle.None,
-            BackColor = Scene.Background, ForeColor = Scene.Text, AccessibleName = hit.Label,
-            Bounds = new Rectangle(S(hit.Bounds.X + 8), S(hit.Bounds.Y + 7), S(hit.Bounds.Width - 16), S(22)),
+            BackColor = VtrTheme.BgInput, ForeColor = VtrTheme.TextMain, AccessibleName = hit.Label,
+            Bounds = new Rectangle(S(hit.Bounds.X + 8), S(hit.Bounds.Y + 8), S(hit.Bounds.Width - 16), S(Math.Max(20, hit.Bounds.Height - 14))),
             UseSystemPasswordChar = hit.Value is "password" or "password2" or "old_password" or "new_password" or "new_password2" or "token", MaxLength = 32767,
         };
         editor.TextChanged += (_, _) => { if (editor is not null) state.Fields[hit.Value] = editor.Text; };
@@ -833,7 +843,7 @@ internal sealed partial class MainForm : Form
     protected override void OnKeyUp(KeyEventArgs e) { base.OnKeyUp(e); if (e.KeyCode == Keys.F12) emergencyKeyHeld = false; if (e.KeyCode == PttKey) { keyboardHeld = false; UpdatePtt(); Invalidate(); } }
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { frame.Stop(); frame.Dispose(); statusTip.Dispose(); FinishEdit(); wristSurface?.Dispose(); }
+        if (disposing) { frame.Stop(); frame.Dispose(); statusTip.Dispose(); FinishEdit(); wristSurface?.Dispose(); gdiPool.Dispose(); }
         base.Dispose(disposing);
     }
 }

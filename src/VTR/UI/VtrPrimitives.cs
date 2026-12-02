@@ -250,7 +250,7 @@ public sealed class VtrDraw
     public float MeasureText(string text, float sizePx, bool bold = false, bool mono = false)
     {
         if (string.IsNullOrEmpty(text)) return 0f;
-        return Graphics.MeasureString(text, Pool.Font(sizePx, bold, mono), 2000, Pool.FmtTypographic).Width;
+        return MathF.Ceiling(Graphics.MeasureString(text, Pool.Font(sizePx, bold, mono), 2000, Pool.FmtTypographic).Width) + 2f;
     }
 
     // ── 矢量图标（DPI 无关，无位图依赖） ──────────────────────────────────────
