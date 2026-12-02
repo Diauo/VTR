@@ -50,7 +50,6 @@ internal sealed partial class MainForm
 
         state.Sliders["ovl-wrist-width"] = cfg.Wrist.WidthM;
         state.Sliders["ovl-wrist-alpha"] = MathF.Round(cfg.Wrist.Alpha * 100f);
-        state.Sliders["ovl-wrist-ray"] = cfg.Wrist.RayMaxDistanceM;
         state.Sliders["ovl-ray-oz"] = cfg.Wrist.RayOffsetZM;
         state.Sliders["ovl-wrist-maxdist"] = cfg.Wrist.MaxDistanceM;
         state.Sliders["ovl-ray-pitch"] = cfg.Wrist.RayPitchDeg;
@@ -93,7 +92,6 @@ internal sealed partial class MainForm
 
             c.Wrist.WidthM = MathF.Round(state.Sliders["ovl-wrist-width"], 2);
             c.Wrist.Alpha = MathF.Round(state.Sliders["ovl-wrist-alpha"] / 100f, 2);
-            c.Wrist.RayMaxDistanceM = MathF.Round(state.Sliders["ovl-wrist-ray"], 2);
             c.Wrist.RayOffsetZM = MathF.Round(state.Sliders["ovl-ray-oz"], 3);
             c.Wrist.MaxDistanceM = MathF.Round(state.Sliders["ovl-wrist-maxdist"], 2);
             c.Wrist.RayPitchDeg = MathF.Round(state.Sliders["ovl-ray-pitch"], 1);
@@ -438,8 +436,7 @@ internal sealed partial class MainForm
             : "右手  未追踪";
 
         string modeText = !dbg.OverlayReady ? "覆层未就绪"
-            : dbg.WristVisible && dbg.InCommsMode ? "翻手显示中（与 HUD 共存）"
-            : dbg.WristVisible ? "翻手显示中"
+            : dbg.WristVisible ? "翻手显示中（已暂停 HUD）"
             : dbg.InCommsMode ? "HUD 显示中（手背待机）" : "待机隐藏";
         string sideLabel = cfg.Wrist.MountSide == "inner" ? "手腕内侧(inner)" : "手背(back)";
         string wDist = float.IsFinite(dbg.WristDistanceM) ? F2(dbg.WristDistanceM) + "m" : "—";
@@ -454,7 +451,7 @@ internal sealed partial class MainForm
         string rayRec = dbg.HasRecommendedRay ? $" · 推荐激光 P {F1(dbg.RecRayPitchDeg)}° Y {F1(dbg.RecRayYawDeg)}°" : "";
         state.OverlayDebugRay = dbg.RayHit
             ? $"短距射线：命中 {F2(dbg.RayDistM)}m UV({F2(dbg.RayU)},{F2(dbg.RayV)}) · 激光 P {F1(cfg.Wrist.RayPitchDeg)}° Y {F1(cfg.Wrist.RayYawDeg)}°{rayRec}"
-            : $"短距射线：未命中（上限 {F2(cfg.Wrist.RayMaxDistanceM)}m） · 激光 P {F1(cfg.Wrist.RayPitchDeg)}° Y {F1(cfg.Wrist.RayYawDeg)}°{rayRec}";
+            : $"短距射线：未命中 · 激光 P {F1(cfg.Wrist.RayPitchDeg)}° Y {F1(cfg.Wrist.RayYawDeg)}°{rayRec}";
 
         state.OverlayDebugRecommended = dbg.HasRecommendedEuler
             ? $"推荐手背旋转：rot_pitch_deg = {F1(dbg.RecPitchDeg)}  |  rot_yaw_deg = {F1(dbg.RecYawDeg)}  |  rot_roll_deg = {F1(dbg.RecRollDeg)}"
@@ -556,7 +553,6 @@ internal sealed partial class MainForm
                     c.Wrist.HideAngleDeg = def.HideAngleDeg;
                     c.Wrist.HmdGazeMaxDeg = def.HmdGazeMaxDeg;
                     c.Wrist.MaxDistanceM = def.MaxDistanceM;
-                    c.Wrist.RayMaxDistanceM = def.RayMaxDistanceM;
                     c.Wrist.RayOffsetXM = def.RayOffsetXM;
                     c.Wrist.RayOffsetYM = def.RayOffsetYM;
                     c.Wrist.RayOffsetZM = def.RayOffsetZM;

@@ -85,6 +85,8 @@ public sealed class VrOverlayController : IDisposable
     private const int LaserBeamTexH = 256; // 高宽比 16:1，使 TexelAspect 稳定在 0.15..2.0 安全区间
     private const float LaserDotWidthM = 0.015f;
     private const int LaserDotTexSize = 64;
+    private const float RayHitMaxDistanceM = 1.20f;
+    private const float RayIdleBeamLengthM = 0.45f;
 
     private readonly VrOverlayConfigWatcher _configWatcher;
     private readonly VrHudRenderer _hudRenderer = new();
@@ -471,28 +473,35 @@ public sealed class VrOverlayController : IDisposable
         var cfg = _configWatcher.Current;
         string dominantHand = ResolveDominantHand(cfg.DominantHand);
 
-        // 1. 20cm / 24cm 沟通态迟滞判定（最高优先级）
-        EvaluateCommsProximity(cfg, dominantHand, hmdOk, leftDist, rightDist);
+        if (_overlayReady && _overlay is not null)
+        {
+            if (configReloaded || _appliedConfigVersion != _configWatcher.Version)
+            {
+                ApplyCommsConfig(_overlay, cfg.Hud);
+                ApplyWristConfig(_overlay, cfg.Wrist);
+                _appliedConfigVersion = _configWatcher.Version;
+                _lastRenderedStateVersion = -1;
+                if (configReloaded) Log.Info("已热重载 VR 覆层配置: " + _configWatcher.FilePath);
+            }
 
-        // 2. 消费手柄触觉脉冲队列
+            // 1. 手背 UI 优先：先更新手背面板；手背激活期间暂时禁用头显 HUD，避免操作手背时误触 HUD
+            UpdateWristOverlay(_overlay, poses, hmdOk, leftIndex, rightIndex, dominantHand, cfg, dt);
+        }
+
+        bool wristPriorityActive = _wristCurrentlyActive || _wristVisible;
+
+        // 2. 20cm / 24cm 头显 HUD 靠近判定（手背激活时暂停触发，退出手背后立即恢复）
+        EvaluateCommsProximity(cfg, dominantHand, hmdOk, leftDist, rightDist, suppressByWrist: wristPriorityActive);
+
+        // 3. 消费手柄触觉脉冲队列
         _haptics.Flush(sys, leftIndex, rightIndex, _inCommsMode ? _activeTriggerHand : dominantHand, cfg.Haptics);
 
         if (!_overlayReady || _overlay is null) return;
 
-        if (configReloaded || _appliedConfigVersion != _configWatcher.Version)
-        {
-            ApplyCommsConfig(_overlay, cfg.Hud);
-            ApplyWristConfig(_overlay, cfg.Wrist);
-            _appliedConfigVersion = _configWatcher.Version;
-            _lastRenderedStateVersion = -1;
-            if (configReloaded) Log.Info("已热重载 VR 覆层配置: " + _configWatcher.FilePath);
-        }
+        // 4. 更新头显 HUD（手背激活时自动淡出隐藏，保留 Debug 常驻校准开关）
+        UpdateCommsHud(_overlay, poses, hmdOk, cfg, dt, suppressByWrist: wristPriorityActive);
 
-        // 3. 双面板独立共存更新：头显 HUD 与手背 UI 互不强行打断，手背层级高于 HUD
-        UpdateCommsHud(_overlay, poses, hmdOk, cfg, dt);
-        UpdateWristOverlay(_overlay, poses, hmdOk, leftIndex, rightIndex, dominantHand, cfg, dt);
-
-        // 4. 另一只手短距射线交互检测 + 可配刷新率（默认 60Hz）3D 辅助激光与独立光斑
+        // 5. 另一只手短距射线交互检测 + 可配刷新率（默认 60Hz）3D 辅助激光与独立光斑
         long nowMs = Environment.TickCount64;
         long laserIntervalMs = Math.Max(10, 1000 / Math.Clamp(cfg.Wrist.LaserRefreshFps, 20, 90));
         VrWristRayState ray;
@@ -572,7 +581,7 @@ public sealed class VrOverlayController : IDisposable
             cfg.Wrist.FlipVertical,
             origin,
             dir,
-            cfg.Wrist.RayMaxDistanceM,
+            RayHitMaxDistanceM,
             out Vector3 hitPoint,
             out float hitDist,
             out float hitU,
@@ -596,9 +605,8 @@ public sealed class VrOverlayController : IDisposable
             }
             else
             {
-                float beamLen = MathF.Max(0.10f, cfg.Wrist.RayMaxDistanceM);
-                Vector3 beamEnd = origin + dir * beamLen;
-                UpdateLaserBeam(overlay, origin, beamEnd, beamLen, hmdPos, false, trig, _wristAlpha);
+                Vector3 beamEnd = origin + dir * RayIdleBeamLengthM;
+                UpdateLaserBeam(overlay, origin, beamEnd, RayIdleBeamLengthM, hmdPos, false, trig, _wristAlpha);
                 HideLaserDot(overlay);
             }
         }
@@ -847,8 +855,14 @@ public sealed class VrOverlayController : IDisposable
     private static bool IsValidDevice(uint idx) =>
         idx > 0 && idx < OpenVR.k_unMaxTrackedDeviceCount && idx != OpenVR.k_unTrackedDeviceIndexInvalid;
 
-    private void EvaluateCommsProximity(VrOverlayConfig cfg, string dominantHand, bool hmdOk, float leftDist, float rightDist)
+    private void EvaluateCommsProximity(VrOverlayConfig cfg, string dominantHand, bool hmdOk, float leftDist, float rightDist, bool suppressByWrist)
     {
+        if (suppressByWrist)
+        {
+            _inCommsMode = false;
+            return;
+        }
+
         // 左右手均可触发头显 HUD：取双手中较近一侧，任一手进入 CommsEnterM 即唤起，双手均离开 CommsExitM 后退出。
         float dist;
         string candidateHand;
@@ -896,11 +910,11 @@ public sealed class VrOverlayController : IDisposable
         }
     }
 
-    private void UpdateCommsHud(CVROverlay overlay, TrackedDevicePose_t[] poses, bool hmdOk, VrOverlayConfig cfg, float dt)
+    private void UpdateCommsHud(CVROverlay overlay, TrackedDevicePose_t[] poses, bool hmdOk, VrOverlayConfig cfg, float dt, bool suppressByWrist)
     {
         if (_commsHandle == 0) return;
 
-        bool wantVisible = cfg.Enabled && cfg.Hud.Enabled && hmdOk && (_inCommsMode || cfg.Hud.AlwaysShow);
+        bool wantVisible = cfg.Enabled && cfg.Hud.Enabled && hmdOk && ((_inCommsMode && !suppressByWrist) || cfg.Hud.AlwaysShow);
         float targetAlpha = wantVisible ? cfg.Hud.Alpha : 0f;
 
         float speed = targetAlpha > _hudAlpha ? cfg.Hud.FadeInSpeed : cfg.Hud.FadeOutSpeed;
@@ -992,7 +1006,7 @@ public sealed class VrOverlayController : IDisposable
     {
         if (_wristHandle == 0) return;
 
-        // 手背面板与头显 HUD 支持共存，不因任一手触发 HUD 而强制隐藏手背 UI。
+        // 手背面板优先级高于头显 HUD：只要翻手触发条件满足即正常显示，并暂时抑制头显 HUD。
         if (!cfg.Enabled || !cfg.Wrist.Enabled || !hmdOk)
         {
             HideWristImmediate(overlay);

@@ -210,10 +210,6 @@ public sealed class VrOverlayConfig
         [JsonPropertyName("refresh_fps")]
         public int RefreshFps { get; set; } = 12;
 
-        /// <summary>另一只手射线交互有效距离上限（米，建议 0.35–0.40m）。</summary>
-        [JsonPropertyName("ray_max_distance_m")]
-        public float RayMaxDistanceM { get; set; } = 0.38f;
-
         /// <summary>手背打开时是否显示另一只手的 3D 辅助激光与独立落点光斑。</summary>
         [JsonPropertyName("laser_enabled")]
         public bool LaserEnabled { get; set; } = true;
@@ -304,7 +300,6 @@ public sealed class VrOverlayConfig
         Wrist.FadeSpeed = Math.Clamp(Wrist.FadeSpeed, 1f, 30f);
         Wrist.RefreshFps = Math.Clamp(Wrist.RefreshFps, 4, 24);
         Wrist.LaserRefreshFps = Math.Clamp(Wrist.LaserRefreshFps, 20, 90);
-        Wrist.RayMaxDistanceM = Math.Clamp(Wrist.RayMaxDistanceM, 0.15f, 0.80f);
         Wrist.RayOffsetXM = Math.Clamp(Wrist.RayOffsetXM, -0.15f, 0.15f);
         Wrist.RayOffsetYM = Math.Clamp(Wrist.RayOffsetYM, -0.15f, 0.15f);
         Wrist.RayOffsetZM = Math.Clamp(Wrist.RayOffsetZM, -0.20f, 0.15f);

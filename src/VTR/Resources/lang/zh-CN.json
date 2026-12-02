@@ -209,7 +209,6 @@
   "vr.overlay.wrist_title": "手背面板参数",
   "vr.overlay.wrist_width": "面板宽度",
   "vr.overlay.wrist_alpha": "透明度",
-  "vr.overlay.wrist_ray": "激光有效射程",
   "vr.overlay.ray_oz": "激光起点前后",
   "vr.overlay.wrist_maxdist": "最远显示距离",
   "vr.overlay.reset_all": "恢复全部默认",

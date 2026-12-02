@@ -326,8 +326,17 @@ internal sealed partial class MainForm : Form
         if (config.MappingEnabled)
         {
             // 四功能映射接管 VR：发射/切换/临时频道都由 InputMapping 判定（固定门控）。
+            // 当激光正在指向手背 UI 时，屏蔽射线手的扳机/握持，避免点击手背按钮时误触切台或 PTT。
+            var mappingRaw = raw;
+            var ray = vr.Overlay.WristRay;
+            if (ray.Active)
+            {
+                mappingRaw = ray.RayHand == "right"
+                    ? raw with { RightTrigger = false, RightGrip = false, RightTriggerAxis = 0f }
+                    : raw with { LeftTrigger = false, LeftGrip = false, LeftTriggerAxis = 0f };
+            }
             ptt.ManualOnly = true;
-            preferences.Mapping.Update(raw);
+            preferences.Mapping.Update(mappingRaw);
             ptt.SetSource(PttSource.VR, preferences.Mapping.TransmitHeld && txReady);
         }
         else
