@@ -125,21 +125,21 @@ foreach (var vp in viewports)
     Check(!bgmHits.Any(h => h.Action == "open-upload"), "player/broadcast: must NOT expose open-upload");
 }
 
-// ── 4. 通讯台等宽对齐 + 零右键内联管理 + 双击直切契约 ────────────────────────
+// ── 4. 通讯台等宽对齐 + 统一用户多选/用户菜单（音量0-300% + 管理员）+ 双击直切 ──
 {
     var st = DemoState.Fixture("lobby");
     st.Admin = true;
     st.JoinedChannels.Add("指挥频道");
     st.ChannelPans["指挥频道"] = "left";
-    var probeHits = RenderAndInspect(st, 1680, 1140, 1.5f, "admin/lobby-probe");
-    string firstUserId = probeHits.FirstOrDefault(h => h.Action == "toggle-user-admin")?.Value ?? "";
-    Check(firstUserId.Length > 0, "admin/lobby: expected at least one toggle-user-admin button in roster");
-
     st.ExpandedAdminChannelId = "公共频道";
-    st.ExpandedUserId = firstUserId;
     st.AudioExpanded = true;
 
     var hits = RenderAndInspect(st, 1680, 1140, 1.5f, "admin/lobby-expanded");
+
+    // 频道内成员与右侧名册均必须支持选中（user-item）
+    var userHits = hits.Where(h => h.Action == "user-item").ToList();
+    Check(userHits.Count >= 10, $"lobby: expected >=10 clickable user-item hits across channels and roster, got {userHits.Count}");
+    Check(hits.Any(h => h.Action == "toggle-multi-select"), "roster: missing toggle-multi-select chip");
 
     // TX/RX 发射状态槽必须等宽（104px）且 X 严格对齐
     var txHits = hits.Where(h =>
@@ -172,17 +172,52 @@ foreach (var vp in viewports)
     Check(hits.Any(h => h.Action == "select-channel" && h.DoubleClickAction == "activate-channel"),
         "lobby: voice channel card must bind DoubleClickAction=activate-channel");
 
-    // 零右键内联管理：展开频道管理条与成员管理条
+    // 零右键内联频道管理
     Check(hits.Any(h => h.Action == "edit-channel" && h.Value == "公共频道"), "lobby: expanded channel admin missing edit-channel");
     Check(hits.Any(h => h.Action == "channel-up" && h.Value == "公共频道"), "lobby: expanded channel admin missing channel-up");
     Check(hits.Any(h => h.Action == "channel-down" && h.Value == "公共频道"), "lobby: expanded channel admin missing channel-down");
     Check(hits.Any(h => h.Action == "delete-channel" && h.Value == "公共频道"), "lobby: expanded channel admin missing delete-channel");
-    Check(hits.Any(h => h.Action == "inline-grant-user"), "roster: expanded user missing inline-grant-user");
-    Check(hits.Any(h => h.Action is "inline-mute-user" or "inline-unmute-user"), "roster: expanded user missing inline-mute/unmute-user");
-    Check(hits.Any(h => h.Action == "inline-kick-user"), "roster: expanded user missing inline-kick-user");
     Check(hits.Any(h => h.Action == "mic-test"), "lobby: expanded audio drawer missing mic-test");
     Check(hits.Any(h => h.Action == "dropdown" && h.Value == "input"), "lobby: expanded audio drawer missing input device dropdown");
     Check(hits.Any(h => h.Action == "dropdown" && h.Value == "output"), "lobby: expanded audio drawer missing output device dropdown");
+
+    // 多选用户（Ctrl+点击）+ 展开批量用户菜单（管理员视角：本地音量0-300% + 授角 + 禁言/解禁/移出）
+    var u1 = userHits[0];
+    var u2 = userHits.First(h => h.Value != u1.Value);
+    st.Activate(u1, shift: false, control: true);
+    st.Activate(u2, shift: false, control: true);
+    Check(st.SelectedUsers.Count == 2, $"multi-select: expected 2 selected users, got {st.SelectedUsers.Count}");
+    // 点击已选成员直接展开批量菜单，不丢弃多选
+    st.Activate(u2, shift: false, control: false);
+    Check(st.MenuKey == "user-menu" && st.SelectedUsers.Count == 2, "user-menu: clicking selected member must preserve multi-selection and open user-menu");
+
+    var adminMenuHits = RenderAndInspect(st, 1680, 1140, 1.5f, "admin/user-menu");
+    Check(adminMenuHits.Any(h => h.Action == "user-vol-slider"), "user-menu: missing 0-300% volume slider");
+    Check(adminMenuHits.Any(h => h.Action == "set-user-vol" && h.Value == "0"), "user-menu: missing 0% mute preset");
+    Check(adminMenuHits.Any(h => h.Action == "set-user-vol" && h.Value == "300"), "user-menu: missing 300% boost preset");
+    Check(adminMenuHits.Any(h => h.Action == "grant-user"), "admin user-menu: missing grant-user role toggles");
+    Check(adminMenuHits.Any(h => h.Action == "mute-user"), "admin user-menu: missing mute-user");
+    Check(adminMenuHits.Any(h => h.Action == "unmute-user"), "admin user-menu: missing unmute-user");
+    Check(adminMenuHits.Any(h => h.Action == "kick-user"), "admin user-menu: missing kick-user");
+
+    // 批量调节音量至 0%（本地静音）与 250%，再恢复 100%
+    st.SetSelectedUsersVolume(0);
+    Check(st.UserVolume(u1.Value) == 0 && st.UserVolume(u2.Value) == 0, "user-vol: batch local mute (0%) failed");
+    st.SetSelectedUsersVolume(250);
+    Check(st.UserVolume(u1.Value) == 250 && st.UserVolume(u2.Value) == 250, "user-vol: batch boost (250%) failed");
+    st.SetSelectedUsersVolume(100);
+    Check(!st.UserVolumes.ContainsKey(u1.Value) && !st.UserVolumes.ContainsKey(u2.Value), "user-vol: 100% should clear override");
+
+    // 普通玩家视角打开用户菜单：有 0-300% 音量调节，绝无任何管理按钮
+    st.Admin = false;
+    var playerMenuHits = RenderAndInspect(st, 1680, 1140, 1.5f, "player/user-menu");
+    Check(playerMenuHits.Any(h => h.Action == "user-vol-slider"), "player user-menu: must expose volume slider");
+    Check(!playerMenuHits.Any(h => h.Action is "grant-user" or "mute-user" or "unmute-user" or "kick-user"),
+        "player user-menu: must NOT expose admin controls");
+
+    // 开发者信息与项目地址校验
+    Check(VtrAboutPage.DeveloperName == "多用途歼击坦克-炎黄", "about: DeveloperName mismatch");
+    Check(VtrAboutPage.RepoUrl == "https://github.com/Diauo/vtr", "about: RepoUrl mismatch");
 }
 
 // ── 5. 底部总控条状态矩阵（SAFE_OFF / MUTE / TEMP / TX）──────────────────────

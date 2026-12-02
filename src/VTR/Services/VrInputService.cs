@@ -344,6 +344,7 @@ public sealed class VrInputService : IDisposable
                 bool lTrig = false, rTrig = false, lGrip = false, rGrip = false;
                 bool lStick = false, rStick = false;
                 float lAxis = 0f, rAxis = 0f;
+                float lStickY = 0f, rStickY = 0f;
                 bool actionOk = _actions?.Ready == true && _actions.UpdateState();
                 if (actionOk)
                 {
@@ -352,13 +353,14 @@ public sealed class VrInputService : IDisposable
                     lGrip = h.GripLeft; rGrip = h.GripRight;
                     lStick = h.StickLeft; rStick = h.StickRight;
                     lAxis = h.TriggerLeftValue; rAxis = h.TriggerRightValue;
+                    lStickY = h.StickLeftY; rStickY = h.StickRightY;
                 }
 
-                float lDist = Dist(sys, poses, li, hmdOk, hmd, actionOk, ref lTrig, ref lGrip, ref lAxis);
-                float rDist = Dist(sys, poses, ri, hmdOk, hmd, actionOk, ref rTrig, ref rGrip, ref rAxis);
+                float lDist = Dist(sys, poses, li, hmdOk, hmd, actionOk, ref lTrig, ref lGrip, ref lAxis, ref lStickY);
+                float rDist = Dist(sys, poses, ri, hmdOk, hmd, actionOk, ref rTrig, ref rGrip, ref rAxis, ref rStickY);
 
                 // 同线程复用刚采样的 poses[] 驱动覆层 HUD、手背投射、短距射线与触觉脉冲（零重复采样 / 零额外 OpenVR 线程）。
-                Overlay.Tick(sys, poses, hmdOk, li, ri, lDist, rDist, lTrig, rTrig, lGrip, rGrip);
+                Overlay.Tick(sys, poses, hmdOk, li, ri, lDist, rDist, lTrig, rTrig, lGrip, rGrip, lStickY, rStickY);
 
                 string status = !hmdOk
                     ? "HMD 姿态无效"
@@ -397,7 +399,7 @@ public sealed class VrInputService : IDisposable
     }
 
     private static float Dist(CVRSystem sys, TrackedDevicePose_t[] poses, uint idx,
-        bool hmdOk, Vec3 hmd, bool actionOk, ref bool trigger, ref bool grip, ref float axis)
+        bool hmdOk, Vec3 hmd, bool actionOk, ref bool trigger, ref bool grip, ref float axis, ref float stickY)
     {
         if (idx == 0 || idx >= MaxDevices) return float.NaN;
         var p = poses[idx];
@@ -407,9 +409,8 @@ public sealed class VrInputService : IDisposable
         var pos = Pos(p.mDeviceToAbsoluteTracking);
         float d = (p.bPoseIsValid && hmdOk) ? Vec3.Distance(pos, hmd) : float.NaN;
 
-        // 动作层已经给出按键时不再读 legacy：两条路混读会让「哪个是真值」说不清，
-        // 也掩盖了动作层到底有没有生效。
-        if (actionOk) return d;
+        // 动作层已经给出按键时不再读 legacy；仅在动作层未提供摇杆轴且 stickY==0 时尝试回退读 rAxis0.y（支持未更新 SteamVR 自定义绑定的老配置）
+        if (actionOk && MathF.Abs(stickY) > 0.01f) return d;
 
         try
         {
@@ -418,11 +419,16 @@ public sealed class VrInputService : IDisposable
             if (sys.GetControllerStateWithPose(ETrackingUniverseOrigin.TrackingUniverseStanding,
                     idx, ref state, ControllerStateSize, ref pose))
             {
-                ulong pressed = state.ulButtonPressed;
-                // k_EButton_Grip = 2, k_EButton_SteamVR_Trigger = k_EButton_Axis1 = 33
-                grip = (pressed & (1UL << 2)) != 0;
-                trigger = (pressed & (1UL << 33)) != 0;
-                axis = state.rAxis1.x;
+                if (!actionOk)
+                {
+                    ulong pressed = state.ulButtonPressed;
+                    // k_EButton_Grip = 2, k_EButton_SteamVR_Trigger = k_EButton_Axis1 = 33
+                    grip = (pressed & (1UL << 2)) != 0;
+                    trigger = (pressed & (1UL << 33)) != 0;
+                    axis = state.rAxis1.x;
+                }
+                if (MathF.Abs(stickY) < 0.01f && MathF.Abs(state.rAxis0.y) > 0.01f)
+                    stickY = state.rAxis0.y;
             }
         }
         catch { /* 按键读取失败不影响距离判定 */ }

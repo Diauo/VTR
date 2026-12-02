@@ -15,9 +15,10 @@ public readonly record struct VrWristRayState(
     float DistanceM,
     bool TriggerDown,
     bool GripDown,
-    string RayHand)
+    string RayHand,
+    float ScrollY = 0f)
 {
-    public static readonly VrWristRayState Inactive = new(false, 0f, 0f, float.NaN, false, false, "");
+    public static readonly VrWristRayState Inactive = new(false, 0f, 0f, float.NaN, false, false, "", 0f);
 }
 
 /// <summary>供桌面端「位姿调试」面板实时显示的只读遥测快照。</summary>
@@ -170,7 +171,7 @@ public sealed class VrOverlayController : IDisposable
     {
         var r = WristRay;
         return r.Active
-            ? new VrWristPointerEvent(true, r.U, r.VTopOrigin, r.TriggerDown, r.GripDown, r.RayHand)
+            ? new VrWristPointerEvent(true, r.U, r.VTopOrigin, r.TriggerDown, r.GripDown, r.RayHand, r.ScrollY)
             : VrWristPointerEvent.Inactive;
     }
     public string ConfigPath => _configWatcher.FilePath;
@@ -457,7 +458,9 @@ public sealed class VrOverlayController : IDisposable
         bool leftTrigger = false,
         bool rightTrigger = false,
         bool leftGrip = false,
-        bool rightGrip = false)
+        bool rightGrip = false,
+        float leftStickY = 0f,
+        float rightStickY = 0f)
     {
         double nowSec = _frameClock.Elapsed.TotalSeconds;
         float dt = (float)Math.Clamp(nowSec - _lastTickSec, 0.001, 0.10);
@@ -502,7 +505,7 @@ public sealed class VrOverlayController : IDisposable
         else if (nowMs - _lastLaserTickMs >= laserIntervalMs)
         {
             _lastLaserTickMs = nowMs;
-            ray = EvaluateWristRayAndLasers(_overlay, poses, hmdOk, leftIndex, rightIndex, leftTrigger, rightTrigger, leftGrip, rightGrip, cfg);
+            ray = EvaluateWristRayAndLasers(_overlay, poses, hmdOk, leftIndex, rightIndex, leftTrigger, rightTrigger, leftGrip, rightGrip, leftStickY, rightStickY, cfg);
             Volatile.Write(ref _wristRayBox, ray.Active ? ray : InactiveRayBox);
         }
         else
@@ -528,6 +531,8 @@ public sealed class VrOverlayController : IDisposable
         bool rightTrigger,
         bool leftGrip,
         bool rightGrip,
+        float leftStickY,
+        float rightStickY,
         VrOverlayConfig cfg)
     {
         if (_wristHandle == 0 || !_wristVisible || _wristAlpha <= 0.15f || _inCommsMode || !IsValidDevice(_boundWristDevice))
@@ -603,7 +608,8 @@ public sealed class VrOverlayController : IDisposable
             DistanceM: hitDist,
             TriggerDown: trig,
             GripDown: grip,
-            RayHand: rayIsRight ? "right" : "left");
+            RayHand: rayIsRight ? "right" : "left",
+            ScrollY: rayIsRight ? rightStickY : leftStickY);
     }
 
     private void UpdateLaserBeam(
@@ -829,38 +835,25 @@ public sealed class VrOverlayController : IDisposable
 
     private void EvaluateCommsProximity(VrOverlayConfig cfg, string dominantHand, bool hmdOk, float leftDist, float rightDist)
     {
+        // 左右手均可触发头显 HUD：取双手中较近一侧，任一手进入 CommsEnterM 即唤起，双手均离开 CommsExitM 后退出。
         float dist;
         string candidateHand;
-
-        if (dominantHand == "left")
+        bool lOk = float.IsFinite(leftDist);
+        bool rOk = float.IsFinite(rightDist);
+        if (lOk && (!rOk || leftDist <= rightDist))
         {
             dist = leftDist;
             candidateHand = "left";
         }
-        else if (dominantHand == "right")
+        else if (rOk)
         {
             dist = rightDist;
             candidateHand = "right";
         }
         else
         {
-            bool lOk = float.IsFinite(leftDist);
-            bool rOk = float.IsFinite(rightDist);
-            if (lOk && (!rOk || leftDist <= rightDist))
-            {
-                dist = leftDist;
-                candidateHand = "left";
-            }
-            else if (rOk)
-            {
-                dist = rightDist;
-                candidateHand = "right";
-            }
-            else
-            {
-                dist = float.NaN;
-                candidateHand = _activeTriggerHand;
-            }
+            dist = float.NaN;
+            candidateHand = _activeTriggerHand;
         }
 
         bool valid = hmdOk && float.IsFinite(dist);

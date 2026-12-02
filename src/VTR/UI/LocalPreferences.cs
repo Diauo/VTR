@@ -29,6 +29,7 @@ public sealed class LocalPreferences(AppConfig config, ShellState state)
         state.ChannelPans.Clear(); foreach (var pair in config.ChannelPans) state.ChannelPans[pair.Key] = pair.Value;
         state.RadioEffect = config.RadioEffect;
         state.RadioEffectChannels.Clear(); foreach (var pair in config.RadioEffectChannels) state.RadioEffectChannels[pair.Key] = pair.Value;
+        state.UserVolumes.Clear(); foreach (var pair in config.UserVolumes) state.UserVolumes[pair.Key] = Math.Clamp(pair.Value, 0, 300);
         state.TemporaryChannels.Clear(); state.TemporaryChannels.AddRange(config.TemporaryChannels.Distinct());
         foreach (var key in state.Switches.Keys.Where(k => k.StartsWith("map:") || k.StartsWith("temp:")).ToArray()) state.Switches.Remove(key);
         foreach (var binding in config.Bindings.Where(b => b.Valid))
@@ -69,6 +70,9 @@ public sealed class LocalPreferences(AppConfig config, ShellState state)
         config.ChannelPans = new(state.ChannelPans);
         config.RadioEffect = state.RadioEffect;
         config.RadioEffectChannels = new(state.RadioEffectChannels);
+        config.UserVolumes = state.UserVolumes
+            .Where(kv => !string.IsNullOrEmpty(kv.Key) && kv.Value != 100)
+            .ToDictionary(kv => kv.Key, kv => Math.Clamp(kv.Value, 0, 300));
         config.Save(path);
     }
 

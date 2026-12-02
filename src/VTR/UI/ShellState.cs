@@ -17,6 +17,34 @@ public class ShellState
     public readonly Dictionary<string, string> ChannelPans = new();
     public string RadioEffect = "off";
     public readonly Dictionary<string, string> RadioEffectChannels = new();
+    /// <summary>单用户本地音量（userId -> 0..300%，未记录则默认 100%）。</summary>
+    public readonly Dictionary<string, int> UserVolumes = new();
+    public bool MultiSelectUsers;
+    public int UserVolume(string userId) => Math.Clamp(UserVolumes.GetValueOrDefault(userId, 100), 0, 300);
+    public int SelectedUsersVolume()
+    {
+        if (SelectedUsers.Count == 0) return 100;
+        int sum = 0;
+        foreach (string uid in SelectedUsers) sum += UserVolume(uid);
+        return Math.Clamp((int)MathF.Round((float)sum / SelectedUsers.Count), 0, 300);
+    }
+    public void SetUserVolume(string userId, int percent)
+    {
+        if (string.IsNullOrEmpty(userId)) return;
+        int clamped = Math.Clamp(percent, 0, 300);
+        if (clamped == 100) UserVolumes.Remove(userId);
+        else UserVolumes[userId] = clamped;
+    }
+    public void SetSelectedUsersVolume(int percent)
+    {
+        foreach (string uid in SelectedUsers) SetUserVolume(uid, percent);
+    }
+    public void OpenUserMenu(PointF at)
+    {
+        CloseMenu();
+        MenuKey = "user-menu";
+        MenuAt = at;
+    }
     public static string EffectLabel(string preset) => preset switch { "walkie" => "对讲机", "combine" => "联合军", _ => "关" };
     public string ChannelEffect(string id)
     {
@@ -111,12 +139,21 @@ public class ShellState
     public bool SelectedAllOnline => SelectedUsers.Count > 0 && SelectedUserRows.All(r => r.Online && r.Identities.Length > 0);
     public void SelectUser(string userId, bool shift = false, bool control = false)
     {
-        int index = Roster.FindIndex(r => r.UserId == userId);
-        if (index < 0) return;
-        if (shift && UserAnchor >= 0)
+        if (string.IsNullOrEmpty(userId)) return;
+        List<string> ordered = Roster.Count > 0
+            ? Roster.Select(r => r.UserId).ToList()
+            : Members.Select(m => m.Name).ToList();
+        int index = ordered.IndexOf(userId);
+        if (index < 0)
         {
             if (!control) SelectedUsers.Clear();
-            for (int i = Math.Min(UserAnchor, index); i <= Math.Max(UserAnchor, index); i++) SelectedUsers.Add(Roster[i].UserId);
+            if (!SelectedUsers.Add(userId) && control) SelectedUsers.Remove(userId);
+            return;
+        }
+        if (shift && UserAnchor >= 0 && UserAnchor < ordered.Count)
+        {
+            if (!control) SelectedUsers.Clear();
+            for (int i = Math.Min(UserAnchor, index); i <= Math.Max(UserAnchor, index); i++) SelectedUsers.Add(ordered[i]);
         }
         else if (control)
         {
@@ -287,13 +324,56 @@ public class ShellState
     {
         if (!h.Enabled) return;
         LastAction = h.Action + "|" + h.Value;
-        if (h.Action is not ("dropdown" or "grant-menu" or "inline-grant-user")) CloseMenu();
+        if (h.Action is not ("dropdown" or "grant-menu" or "inline-grant-user" or "user-item" or "open-user-menu" or "set-user-vol" or "grant-user")) CloseMenu();
         string value = h.Value;
         switch (h.Action)
         {
             case "page": if (value is not ("admin" or "roles") || Admin) { Page = value; Focus = ""; } break;
             case "toggle-roster": RosterOpen = !RosterOpen; break;
             case "toggle-vr-roster": VrRosterOpen = !VrRosterOpen; break;
+            case "toggle-multi-select":
+                MultiSelectUsers = !MultiSelectUsers;
+                if (!MultiSelectUsers && SelectedUsers.Count <= 1) SelectedUsers.Clear();
+                break;
+            case "clear-user-selection":
+                SelectedUsers.Clear();
+                MultiSelectUsers = false;
+                if (MenuKey == "user-menu") CloseMenu();
+                break;
+            case "user-item":
+                if (control || MultiSelectUsers)
+                {
+                    SelectUser(value, shift: false, control: true);
+                }
+                else if (shift)
+                {
+                    SelectUser(value, shift: true, control: false);
+                }
+                else
+                {
+                    if (!(SelectedUsers.Count > 1 && SelectedUsers.Contains(value)))
+                        SelectUser(value, shift: false, control: false);
+                    OpenUserMenu(new PointF(h.Bounds.X, h.Bounds.Bottom + 4f));
+                }
+                break;
+            case "open-user-menu":
+                if (SelectedUsers.Count > 0)
+                    OpenUserMenu(new PointF(h.Bounds.X, h.Bounds.Bottom + 4f));
+                break;
+            case "set-user-vol":
+                if (int.TryParse(value, out int volPct)) SetSelectedUsersVolume(volPct);
+                break;
+            case "grant-user":
+                if (Admin && Live == null && SelectedUsers.Count > 0)
+                {
+                    bool allHave = SelectedUsers.All(uid => MemberRoles.GetValueOrDefault(uid)?.Contains(value) == true);
+                    foreach (string uid in SelectedUsers)
+                    {
+                        if (!MemberRoles.TryGetValue(uid, out var set)) { set = []; MemberRoles[uid] = set; }
+                        if (allHave) set.Remove(value); else set.Add(value);
+                    }
+                }
+                break;
             case "roster-filter": RosterFilter = value is "online" or "all" ? value : "online"; RosterScrollPx = 0f; break;
             case "toggle-user-admin": ExpandedUserId = ExpandedUserId == value ? "" : value; break;
             case "toggle-channel-admin": ExpandedAdminChannelId = ExpandedAdminChannelId == value ? "" : value; break;

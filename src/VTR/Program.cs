@@ -99,10 +99,16 @@ internal static class Program
             catch (Exception ex) { Console.Error.WriteLine("RENDER_FAIL " + ex.Message); Environment.ExitCode = 1; }
             return;
         }
+        bool elevatedRestart = args.Any(a => a == "--elevated-restart");
+        using var singleInstance = SingleInstanceGuard.TryAcquire(waitForHandover: elevatedRestart);
+        if (singleInstance == null) return;
+
         Application.ThreadException += (_, e) => { Log.Crash(e.Exception); MessageBox.Show("发生错误，请查看 logs\\vtr-client.log", "VTR"); };
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Crash(e.ExceptionObject as Exception ?? new Exception(e.ExceptionObject?.ToString() ?? "Unknown"));
         TaskScheduler.UnobservedTaskException += (_, e) => { Log.Error("UNOBSERVED " + e.Exception); e.SetObserved(); };
-        Application.Run(new MainForm());
+        var form = new MainForm();
+        singleInstance.StartWakeListener(() => form.WakeFromAnotherInstance());
+        Application.Run(form);
     }
     static async Task<ShellState> ApiStateAsync(ControlClient client, string screen)
     {

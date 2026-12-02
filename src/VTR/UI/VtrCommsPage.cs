@@ -28,7 +28,7 @@ public static class VtrCommsPage
         string PendingOp,
         bool TxMediaReady,
         string? BoundBroadcastName,
-        List<(string Name, string Role, bool Talking, float Level)> Members);
+        List<(string UserId, string Name, string Role, bool Talking, float Level)> Members);
 
     public static void Draw(VtrDraw d, ShellState s, RectangleF ws)
     {
@@ -204,7 +204,7 @@ public static class VtrCommsPage
                 int rows = 1;
                 foreach (var m in ch.Members)
                 {
-                    float pw = MeasureMemberPillWidth(d, m.Name, m.Role, m.Talking);
+                    float pw = MeasureMemberPillWidth(d, m.Name, m.Role, m.Talking, s.UserVolume(m.UserId));
                     if (cx > 0f && cx + pw > availW) { rows++; cx = 0f; }
                     cx += pw + 8f;
                 }
@@ -214,11 +214,12 @@ public static class VtrCommsPage
         return h;
     }
 
-    private static float MeasureMemberPillWidth(VtrDraw d, string name, string role, bool talking)
+    private static float MeasureMemberPillWidth(VtrDraw d, string name, string role, bool talking, int volumePct)
     {
         float nw = d.MeasureText(name, 13f, bold: true);
         float rw = string.IsNullOrEmpty(role) ? 0f : d.MeasureText($"[{role}]", 11f) + 6f;
-        return MathF.Ceiling((talking ? 26f : 22f) + nw + rw + 18f);
+        float vw = volumePct == 100 ? 0f : d.MeasureText(volumePct == 0 ? Loc.T("user_menu.muted_local") : $"{volumePct}%", 10.5f, bold: true, mono: true) + 12f;
+        return MathF.Ceiling((talking ? 26f : 22f) + nw + rw + vw + 18f);
     }
 
     private static void DrawChannelCard(VtrDraw d, ShellState s, ChannelView ch, RectangleF card)
@@ -411,16 +412,27 @@ public static class VtrCommsPage
             {
                 foreach (var m in ch.Members)
                 {
-                    float pw = MeasureMemberPillWidth(d, m.Name, m.Role, m.Talking);
+                    int vol = s.UserVolume(m.UserId);
+                    float pw = MeasureMemberPillWidth(d, m.Name, m.Role, m.Talking, vol);
                     if (mx > tray.X + 52f && mx + pw > maxRight)
                     {
                         mx = tray.X + 52f;
                         my += 34f;
                     }
                     var pill = new RectangleF(mx, my, Math.Min(pw, maxRight - mx), 28f);
-                    d.BoxRounded(pill, VtrTheme.RadiusSm,
-                        m.Talking ? VtrTheme.RxSoft : Color.FromArgb(20, 28, 43),
-                        m.Talking ? VtrTheme.RxGreen : VtrTheme.Border, 1f);
+                    var mHit = d.AddHit(pill, "user-item", m.UserId, m.Name);
+                    bool selected = s.SelectedUsers.Contains(m.UserId);
+                    bool hov = d.IsHovered(mHit.Key);
+                    Color pBg = selected ? VtrTheme.AccentSoft
+                        : m.Talking ? VtrTheme.RxSoft
+                        : hov ? VtrTheme.BgCardHover
+                        : Color.FromArgb(20, 28, 43);
+                    Color pBorder = selected ? VtrTheme.Accent
+                        : hov && d.VrMode ? VtrTheme.Accent
+                        : m.Talking ? VtrTheme.RxGreen
+                        : hov ? VtrTheme.BorderStrong
+                        : VtrTheme.Border;
+                    d.BoxRounded(pill, VtrTheme.RadiusSm, pBg, pBorder, selected || (hov && d.VrMode) ? 1.5f : 1f);
 
                     float px = pill.X + 9f;
                     if (m.Talking)
@@ -430,14 +442,35 @@ public static class VtrCommsPage
                     }
                     else
                     {
-                        d.Dot(px + 4f, pill.Y + 14f, 3.5f, VtrTheme.RxGreen);
+                        d.Dot(px + 4f, pill.Y + 14f, 3.5f, selected ? VtrTheme.Accent : VtrTheme.RxGreen);
                         px += 13f;
                     }
 
+                    float volReserve = 0f;
+                    string volLabel = "";
+                    if (vol != 100)
+                    {
+                        volLabel = vol == 0 ? Loc.T("user_menu.muted_local") : $"{vol}%";
+                        volReserve = MathF.Ceiling(d.MeasureText(volLabel, 10.5f, bold: true, mono: true)) + 10f;
+                    }
+
                     float nw = d.MeasureText(m.Name, 13f, bold: true) + 4f;
-                    d.Text(m.Name, new RectangleF(px, pill.Y, nw, pill.Height), 13f, m.Talking ? VtrTheme.RxTalkingTxt : VtrTheme.TextMain, bold: true);
-                    if (!string.IsNullOrEmpty(m.Role))
-                        d.Text($"[{m.Role}]", new RectangleF(px + nw + 2f, pill.Y, Math.Max(0, pill.Right - px - nw - 6f), pill.Height), 11f, VtrTheme.TextDim);
+                    float nameAvail = Math.Max(24f, pill.Right - px - volReserve - 6f);
+                    float drawnNw = Math.Min(nw, nameAvail);
+                    d.Text(m.Name, new RectangleF(px, pill.Y, drawnNw, pill.Height), 13f,
+                        selected ? Color.White : m.Talking ? VtrTheme.RxTalkingTxt : VtrTheme.TextMain, bold: true);
+
+                    float rxRole = px + drawnNw + 2f;
+                    float roleAvail = Math.Max(0f, pill.Right - rxRole - volReserve - 6f);
+                    if (!string.IsNullOrEmpty(m.Role) && roleAvail > 16f)
+                        d.Text($"[{m.Role}]", new RectangleF(rxRole, pill.Y, roleAvail, pill.Height), 11f, VtrTheme.TextDim);
+
+                    if (vol != 100)
+                    {
+                        d.Text(volLabel, new RectangleF(pill.Right - volReserve - 4f, pill.Y, volReserve, pill.Height), 10.5f,
+                            vol == 0 ? VtrTheme.DangerRed : (vol > 100 ? VtrTheme.TxAmber : VtrTheme.Accent),
+                            bold: true, mono: true, align: StringAlignment.Far);
+                    }
 
                     mx += pill.Width + 8f;
                 }
@@ -500,7 +533,7 @@ public static class VtrCommsPage
                 if (!isBcast && ch.Bindings.Length > 0 && byId.TryGetValue(ch.Bindings[0], out var bRow))
                     boundName = bRow.Name;
 
-                var members = new List<(string Name, string Role, bool Talking, float Level)>();
+                var members = new List<(string UserId, string Name, string Role, bool Talking, float Level)>();
                 var seen = new HashSet<string>();
                 foreach (var u in s.Live.Presence.Where(u => u.Online && u.Channels.Contains(ch.Id)))
                 {
@@ -509,7 +542,7 @@ public static class VtrCommsPage
                     bool self = s.Live.Session is { } me && me.Identity == id;
                     float lv = s.MemberLevels.GetValueOrDefault(id);
                     bool talking = lv > 0.01f || (self && s.Talking);
-                    members.Add((u.Name, u.Roles.Length > 0 ? u.Roles[0].Name : "", talking, Math.Max(lv, self && s.Talking ? (s.MicLevel ?? 0.5f) : 0f)));
+                    members.Add((u.UserId, u.Name, u.Roles.Length > 0 ? u.Roles[0].Name : "", talking, Math.Max(lv, self && s.Talking ? (s.MicLevel ?? 0.5f) : 0f)));
                 }
 
                 list.Add(new ChannelView(
@@ -536,13 +569,13 @@ public static class VtrCommsPage
             bool isBcast = dr.Kind == "broadcast";
             bool joined = isBcast ? s.BroadcastBusy : s.JoinedChannels.Contains(dr.Id);
             bool isTx = !isBcast && s.Target == dr.Id && joined;
-            var mems = new List<(string Name, string Role, bool Talking, float Level)>();
+            var mems = new List<(string UserId, string Name, string Role, bool Talking, float Level)>();
             for (int i = 0; i < s.Members.Count; i++)
             {
                 if (s.MemberChannel(i) != dr.Id) continue;
                 string st = s.MemberStatus(i);
                 string role = s.MemberRoles.GetValueOrDefault(s.Members[i].Name)?.FirstOrDefault() is string r ? s.RoleLabel(r) : "";
-                mems.Add((s.Members[i].Name, role, st == "发射中", st == "发射中" ? 0.72f : 0f));
+                mems.Add((s.Members[i].Name, s.Members[i].Name, role, st == "发射中", st == "发射中" ? 0.72f : 0f));
             }
             list.Add(new ChannelView(dr.Id, dr.Id, dr.Kind, dr.Desc, dr.Cap, true, true, joined, isTx, isBcast && s.BroadcastBusy, "", true, dr.Bound, mems));
         }

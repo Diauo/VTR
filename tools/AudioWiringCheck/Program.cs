@@ -747,6 +747,34 @@ foreach (var id in new[] { "broadcast", "voice", "missing" })
     Check(!panShell.RadioEffectChannels.ContainsKey(id), "Stale effect actions must be rejected for ineligible channels");
 }
 
+// ── 单用户本地音量 0%（静音）～ 300%（增益防削波）─────────────────────────
+{
+    using var volAudio = new AudioService();
+    var volMixer = volAudio.CreatePlaybackMixer();
+    volAudio.SetVoiceChannels(["ch1"]);
+    volAudio.AddRemote("ch1|alice");
+    var tone = Enumerable.Range(0, 480).Select(i => (short)(Math.Sin(2 * Math.PI * 1000 * i / 48000.0) * 8000)).ToArray();
+    var outBuf = new float[tone.Length * 2];
+
+    volAudio.ApplyIdentityVolumes(new Dictionary<string, float> { ["alice"] = 0f });
+    volAudio.PushRemote("ch1|alice", tone);
+    volMixer.Read(outBuf, 0, outBuf.Length);
+    Check(outBuf.All(v => v == 0f), "User volume 0% must produce complete local silence");
+
+    volAudio.ApplyIdentityVolumes(new Dictionary<string, float> { ["alice"] = 1f });
+    volAudio.PushRemote("ch1|alice", tone);
+    volMixer.Read(outBuf, 0, outBuf.Length);
+    float rms100 = RadioRms(outBuf);
+    Check(rms100 > 0.05f, "User volume 100% must pass audio normally");
+
+    volAudio.ApplyIdentityVolumes(new Dictionary<string, float> { ["alice"] = 3f });
+    volAudio.PushRemote("ch1|alice", tone);
+    volMixer.Read(outBuf, 0, outBuf.Length);
+    float rms300 = RadioRms(outBuf);
+    Check(rms300 > rms100 * 2.5f && outBuf.All(v => v >= -1f && v <= 1f),
+        "User volume 300% must amplify ~3x while clamping safely to [-1, 1]");
+}
+
 await SelectionChecks.Run(Check);
 MonitorChecks.Run(Check);
 Console.WriteLine($"PASS {checks} audio / PTT / retry checks (fake transport, no device claims)");

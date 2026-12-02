@@ -79,33 +79,7 @@ public static class VtrShellRenderer
         d.FillGradientRect(bar, VtrTheme.BgTopStart, VtrTheme.BgTopEnd, 0f);
         d.Line(0, VtrTheme.TopBarH - 1f, d.Width, VtrTheme.TopBarH - 1f, VtrTheme.Border);
 
-        // 左上角：应用图标 + 品牌（点击进「关于」页）
-        string roleText = s.OwnRole;
-        float roleTagW = MathF.Ceiling(d.MeasureText(roleText, 11f, bold: true, mono: true)) + 14f;
-        bool showFullBrand = d.Width >= 1120f;
-        float titleW = showFullBrand ? MathF.Ceiling(d.MeasureText("VTR", 14f, bold: true, mono: true)) + 8f : 0f;
-        float brandW = 40f + titleW + roleTagW + 10f;
-        var brandRect = new RectangleF(10f, 6f, MathF.Min(brandW, 250f), 36f);
-        var brandHit = d.AddHit(brandRect, "page", "about", Loc.T("top.about_tip"));
-        bool brandActive = s.Page == "about";
-        bool brandHover = d.IsHovered(brandHit.Key);
-        if (brandActive)
-            d.BoxRounded(brandRect, VtrTheme.RadiusSm, VtrTheme.AccentSoft, VtrTheme.Accent, 1f);
-        else if (brandHover)
-            d.BoxRounded(brandRect, VtrTheme.RadiusSm, VtrTheme.BgCard, VtrTheme.BorderStrong, 1f);
-
-        var iconRect = new RectangleF(brandRect.X + 4f, brandRect.Y + 4f, 28f, 28f);
-        VtrAssets.DrawAppLogo(d, iconRect);
-
-        float bx = iconRect.Right + 8f;
-        if (showFullBrand)
-        {
-            d.Text(Loc.T("app.name"), new RectangleF(bx, brandRect.Y, titleW, brandRect.Height), 14f, VtrTheme.TextMain, bold: true, mono: true);
-            bx += titleW + 4f;
-        }
-        d.BadgeTag(bx, brandRect.Y + 8f, roleText, Color.FromArgb(23, 33, 51), VtrTheme.TextSub);
-
-        // 右侧：桌面端先绘制自绘窗口按钮（最小化 / 最大化 / 关闭）
+        // 先排布右侧窗口按钮与状态胶囊，从而精准测算左上角 app.full_name 可用自适应宽度
         float rx = d.Width - 10f;
         if (!d.VrMode)
         {
@@ -172,10 +146,9 @@ public static class VtrShellRenderer
         // 1) 呼号与账号胶囊
         string callsign = s.Live?.Session?.Callsign ?? s.Fields.GetValueOrDefault("callsign", "");
         if (string.IsNullOrWhiteSpace(callsign)) callsign = Loc.T("top.conn.disconnected");
-        float wantUserW = d.MeasureText(callsign, 12f, bold: true) + 42f;
-        float userW = Math.Clamp(wantUserW, 84f, Math.Max(84f, rx - brandRect.Right - 10f));
+        float userW = Math.Clamp(d.MeasureText(callsign, 12f, bold: true) + 38f, 76f, 156f);
         rx -= userW;
-        if (rx > brandRect.Right + 6f)
+        if (rx > 120f)
         {
             DrawTopPill(d, new RectangleF(rx, py, userW, ph),
                 "modal", s.Live?.Connected == true ? "account" : "login", Loc.T("top.callsign_tip"),
@@ -184,7 +157,39 @@ public static class VtrShellRenderer
                 textAccent: "",
                 accentColor: VtrTheme.TextSub,
                 active: s.Modal is "account" or "login");
+            rx -= 10f;
         }
+        else
+        {
+            rx += userW;
+        }
+
+        // 左上角：应用图标 + app.full_name（按文案宽度自适应）+ 当前身份徽标
+        string brandText = Loc.T("app.full_name");
+        string roleText = s.OwnRole;
+        float titleW = MathF.Ceiling(d.MeasureText(brandText, 14f, bold: true)) + 6f;
+        float roleTagW = MathF.Ceiling(d.MeasureText(roleText, 11f, bold: true, mono: true)) + 14f;
+        float maxBrandW = Math.Max(120f, rx - 10f);
+        bool showRole = 40f + titleW + roleTagW + 14f <= maxBrandW;
+        float shownTitleW = Math.Min(titleW, Math.Max(48f, maxBrandW - 44f - (showRole ? roleTagW + 8f : 0f)));
+        float brandW = Math.Min(maxBrandW, 40f + shownTitleW + (showRole ? roleTagW + 12f : 6f));
+
+        var brandRect = new RectangleF(10f, 6f, brandW, 36f);
+        var brandHit = d.AddHit(brandRect, "page", "about", Loc.T("top.about_tip"));
+        bool brandActive = s.Page == "about";
+        bool brandHover = d.IsHovered(brandHit.Key);
+        if (brandActive)
+            d.BoxRounded(brandRect, VtrTheme.RadiusSm, VtrTheme.AccentSoft, VtrTheme.Accent, 1f);
+        else if (brandHover)
+            d.BoxRounded(brandRect, VtrTheme.RadiusSm, VtrTheme.BgCard, VtrTheme.BorderStrong, 1f);
+
+        var iconRect = new RectangleF(brandRect.X + 4f, brandRect.Y + 4f, 28f, 28f);
+        VtrAssets.DrawAppLogo(d, iconRect);
+
+        float bx = iconRect.Right + 8f;
+        d.Text(brandText, new RectangleF(bx, brandRect.Y, shownTitleW, brandRect.Height), 14f, VtrTheme.TextMain, bold: true);
+        if (showRole)
+            d.BadgeTag(bx + shownTitleW + 4f, brandRect.Y + 8f, roleText, Color.FromArgb(23, 33, 51), VtrTheme.TextSub);
     }
 
     /// <summary>无边框窗口右上角自绘 最小化 / 最大化(还原) / 关闭 按钮（仅桌面端）。</summary>
@@ -339,25 +344,35 @@ public static class VtrShellRenderer
 
         float hdrH = 46f;
         d.Line(panel.X, panel.Top + hdrH, panel.Right, panel.Top + hdrH, VtrTheme.Border);
-        d.Text(Loc.F("roster.title", onlineCount, allUsers.Count), new RectangleF(panel.X + 12f, panel.Top, 112f, hdrH), 12f, VtrTheme.TextSub, bold: true);
+        d.Text(Loc.F("roster.title", onlineCount, allUsers.Count), new RectangleF(panel.X + 10f, panel.Top, 88f, hdrH), 12f, VtrTheme.TextSub, bold: true);
 
-        float fx = panel.Right - 10f;
-        fx -= 28f;
-        d.TactileButton(new RectangleF(fx, panel.Top + 8f, 28f, 30f), "✕", d.VrMode ? "toggle-vr-roster" : "toggle-roster", "", VtrButtonStyle.Subtle, fontSize: 12f);
-        fx -= 44f;
-        DrawFilterChip(d, new RectangleF(fx, panel.Top + 8f, 40f, 30f), Loc.T("roster.filter.all"), s.RosterFilter == "all", "roster-filter", "all");
-        fx -= 44f;
-        DrawFilterChip(d, new RectangleF(fx, panel.Top + 8f, 40f, 30f), Loc.T("roster.filter.online"), s.RosterFilter == "online", "roster-filter", "online");
+        float fx = panel.Right - 8f;
+        fx -= 26f;
+        d.TactileButton(new RectangleF(fx, panel.Top + 8f, 26f, 30f), "✕", d.VrMode ? "toggle-vr-roster" : "toggle-roster", "", VtrButtonStyle.Subtle, fontSize: 11.5f);
+        fx -= 40f;
+        DrawFilterChip(d, new RectangleF(fx, panel.Top + 8f, 36f, 30f), Loc.T("roster.multi_select"), s.MultiSelectUsers, "toggle-multi-select", "");
+        fx -= 40f;
+        DrawFilterChip(d, new RectangleF(fx, panel.Top + 8f, 36f, 30f), Loc.T("roster.filter.all"), s.RosterFilter == "all", "roster-filter", "all");
+        fx -= 40f;
+        DrawFilterChip(d, new RectangleF(fx, panel.Top + 8f, 36f, 30f), Loc.T("roster.filter.online"), s.RosterFilter == "online", "roster-filter", "online");
 
-        var listRect = new RectangleF(panel.X, panel.Top + hdrH, panel.Width, Math.Max(40f, panel.Height - hdrH));
+        float listTop = panel.Top + hdrH;
+        // 多选操作栏：选中多人或处于多选模式时固定吸顶，支持一键打开批量用户菜单（音量 + 授角 + 禁言 + 移出）
+        if (s.SelectedUsers.Count > 1 || (s.MultiSelectUsers && s.SelectedUsers.Count > 0))
+        {
+            var selBar = new RectangleF(panel.X, listTop, panel.Width, 38f);
+            d.FillRect(selBar, Color.FromArgb(14, 28, 44));
+            d.Line(selBar.X, selBar.Bottom - 1f, selBar.Right, selBar.Bottom - 1f, VtrTheme.AccentBorder);
+            d.Text(Loc.F("roster.selected_count", s.SelectedUsers.Count), new RectangleF(selBar.X + 10f, selBar.Y, 90f, selBar.Height), 12f, VtrTheme.Accent, bold: true);
+            d.TactileButton(new RectangleF(selBar.Right - 54f, selBar.Y + 5f, 46f, 28f), Loc.T("roster.clear_sel"), "clear-user-selection", "", VtrButtonStyle.Subtle, fontSize: 11f);
+            d.TactileButton(new RectangleF(selBar.Right - 118f, selBar.Y + 5f, 58f, 28f), Loc.T("roster.batch_action"), "open-user-menu", "", VtrButtonStyle.Primary, fontSize: 11f);
+            listTop = selBar.Bottom;
+        }
+
+        var listRect = new RectangleF(panel.X, listTop, panel.Width, Math.Max(40f, panel.Bottom - listTop));
         float contentW = listRect.Width - 16f - VtrTheme.ScrollBarW;
 
-        float totalH = 16f;
-        foreach (var u in filtered)
-        {
-            bool expanded = s.Admin && s.ExpandedUserId == u.UserId;
-            totalH += (expanded ? 98f : 58f) + 6f;
-        }
+        float totalH = 16f + filtered.Count * 62f;
         float maxScroll = Math.Max(0f, totalH - listRect.Height);
         s.ScrollMax["roster"] = maxScroll;
         s.RosterScrollPx = Math.Clamp(s.RosterScrollPx, 0f, maxScroll);
@@ -366,59 +381,48 @@ public static class VtrShellRenderer
         d.PushClip(new RectangleF(listRect.X, listRect.Y, listRect.Width - VtrTheme.ScrollBarW, listRect.Height));
         float y = listRect.Y + 8f - s.RosterScrollPx;
         string mutedTag = Loc.T("roster.muted");
-        string manageLbl = Loc.T("roster.manage");
-        string grantLbl = Loc.T("roster.grant");
-        string muteLbl = Loc.T("roster.mute");
-        string unmuteLbl = Loc.T("roster.unmute");
-        string kickLbl = Loc.T("roster.kick");
+        string localMuteTag = Loc.T("user_menu.muted_local");
 
         foreach (var u in filtered)
         {
-            bool expanded = s.Admin && s.ExpandedUserId == u.UserId;
-            float rowH = expanded ? 98f : 58f;
-            var card = new RectangleF(listRect.X + 8f, y, contentW, rowH);
+            var card = new RectangleF(listRect.X + 8f, y, contentW, 56f);
             if (d.IsVisible(card))
             {
-                d.BoxRounded(card, VtrTheme.RadiusSm, VtrTheme.BgCard, expanded ? VtrTheme.BorderStrong : VtrTheme.Border, 1f);
+                var uHit = d.AddHit(card, "user-item", u.UserId, u.Name);
+                bool selected = s.SelectedUsers.Contains(u.UserId);
+                bool hov = d.IsHovered(uHit.Key);
+                Color cBg = selected ? VtrTheme.AccentSoft : hov ? VtrTheme.BgCardHover : VtrTheme.BgCard;
+                Color cBorder = selected ? VtrTheme.Accent : hov && d.VrMode ? VtrTheme.Accent : hov ? VtrTheme.BorderStrong : VtrTheme.Border;
+                d.BoxRounded(card, VtrTheme.RadiusSm, cBg, cBorder, selected || (hov && d.VrMode) ? 1.5f : 1f);
 
-                d.Dot(card.X + 14f, card.Y + 18f, 4f, u.Online ? VtrTheme.RxGreen : VtrTheme.TextDim);
-                float nameRight = s.Admin ? card.Right - 58f : card.Right - 76f;
-                float nameMaxW = Math.Max(40f, nameRight - (card.X + 24f));
-                d.Text(u.Name, new RectangleF(card.X + 24f, card.Y + 6f, nameMaxW, 22f), 13f, u.Online ? VtrTheme.TextMain : VtrTheme.TextSub, bold: true);
+                d.Dot(card.X + 14f, card.Y + 17f, 4f, selected ? VtrTheme.Accent : u.Online ? VtrTheme.RxGreen : VtrTheme.TextDim);
+
+                int vol = s.UserVolume(u.UserId);
+                float rightBadgeW = 0f;
+                if (vol != 100)
+                {
+                    string vStr = vol == 0 ? localMuteTag : $"{vol}%";
+                    float vw = MathF.Ceiling(d.MeasureText(vStr, 10.5f, bold: true, mono: true)) + 12f;
+                    d.BadgeTag(card.Right - vw - 8f, card.Y + 7f, vStr,
+                        vol == 0 ? VtrTheme.DangerSoft : Color.FromArgb(24, 38, 56),
+                        vol == 0 ? VtrTheme.DangerText : (vol > 100 ? VtrTheme.TxAmber : VtrTheme.Accent), height: 18f);
+                    rightBadgeW = vw + 10f;
+                }
+
+                float nameMaxW = Math.Max(40f, card.Width - 32f - rightBadgeW - (u.Muted ? 42f : 0f));
+                d.Text(u.Name, new RectangleF(card.X + 24f, card.Y + 5f, nameMaxW, 22f), 13f,
+                    selected ? Color.White : u.Online ? VtrTheme.TextMain : VtrTheme.TextSub, bold: true);
 
                 if (u.Muted)
                 {
-                    float nw = Math.Min(nameMaxW - 38f, d.MeasureText(u.Name, 13f, bold: true) + 6f);
-                    d.BadgeTag(card.X + 24f + nw, card.Y + 8f, mutedTag, VtrTheme.DangerRed, Color.White, height: 18f);
+                    float nw = Math.Min(nameMaxW, d.MeasureText(u.Name, 13f, bold: true) + 6f);
+                    d.BadgeTag(card.X + 24f + nw, card.Y + 7f, mutedTag, VtrTheme.DangerRed, Color.White, height: 18f);
                 }
 
-                if (s.Admin)
-                {
-                    d.TactileButton(new RectangleF(card.Right - 52f, card.Y + 6f, 44f, 26f), manageLbl, "toggle-user-admin", u.UserId,
-                        expanded ? VtrButtonStyle.Primary : VtrButtonStyle.Subtle, fontSize: 11f);
-                }
-                else
-                {
-                    d.Text(u.RoleTag, new RectangleF(card.Right - 78f, card.Y + 6f, 70f, 22f), 11f, VtrTheme.TextDim, align: StringAlignment.Far);
-                }
-
-                d.Text(u.Line, new RectangleF(card.X + 12f, card.Y + 32f, card.Width * 0.58f, 18f), 11f, u.Online ? VtrTheme.TextSub : VtrTheme.TextDim);
-                d.Text(u.RoleTag, new RectangleF(card.X + card.Width * 0.58f, card.Y + 32f, card.Width * 0.42f - 10f, 18f), 11f, VtrTheme.TextDim, align: StringAlignment.Far);
-
-                if (expanded)
-                {
-                    d.Line(card.X + 8f, card.Y + 56f, card.Right - 8f, card.Y + 56f, VtrTheme.Border);
-                    float ay = card.Y + 62f;
-                    float ax = card.X + 8f;
-                    float aw = (card.Width - 28f) / 3f;
-                    d.TactileButton(new RectangleF(ax, ay, aw, 28f), grantLbl, "inline-grant-user", u.UserId, VtrButtonStyle.Subtle, fontSize: 11f);
-                    d.TactileButton(new RectangleF(ax + aw + 6f, ay, aw, 28f), u.Muted ? unmuteLbl : muteLbl,
-                        u.Muted ? "inline-unmute-user" : "inline-mute-user", u.UserId, VtrButtonStyle.Subtle, enabled: u.Online, fontSize: 11f);
-                    d.TactileButton(new RectangleF(ax + (aw + 6f) * 2f, ay, aw, 28f), kickLbl, "inline-kick-user", u.UserId,
-                        VtrButtonStyle.Danger, enabled: u.Online, fontSize: 11f);
-                }
+                d.Text(u.Line, new RectangleF(card.X + 12f, card.Y + 31f, card.Width * 0.56f, 18f), 11f, u.Online ? VtrTheme.TextSub : VtrTheme.TextDim);
+                d.Text(u.RoleTag, new RectangleF(card.X + card.Width * 0.56f, card.Y + 31f, card.Width * 0.44f - 10f, 18f), 11f, VtrTheme.TextDim, align: StringAlignment.Far);
             }
-            y += rowH + 6f;
+            y += 62f;
         }
         d.PopClip();
 
@@ -575,6 +579,11 @@ public static class VtrShellRenderer
 
     private static void DrawDropdownOverlay(VtrDraw d, ShellState s)
     {
+        if (s.MenuKey == "user-menu")
+        {
+            DrawUserMenuPopover(d, s);
+            return;
+        }
         if (s.MenuItems.Count == 0) return;
         int visible = Math.Min(s.MenuItems.Count, Math.Max(1, (int)((d.Height - VtrTheme.TopBarH - VtrTheme.DockH - 20f) / 36f)));
         s.MenuScroll = Math.Clamp(s.MenuScroll, 0, Math.Max(0, s.MenuItems.Count - visible));
@@ -597,6 +606,127 @@ public static class VtrShellRenderer
             if (hov) d.BoxRounded(r, VtrTheme.RadiusSm, VtrTheme.BgCardHover, d.VrMode ? VtrTheme.Accent : Color.Transparent, 1.5f);
             d.Text(item.Text, new RectangleF(r.X + 10f, r.Y, r.Width - 20f, r.Height), 13f,
                 item.Enabled ? (hov ? Color.White : VtrTheme.TextMain) : VtrTheme.TextDim);
+        }
+    }
+
+    /// <summary>
+    /// 统一用户操作浮层菜单（支持单选与多选，桌面左右键与 VR 激光单击均可展开）：
+    ///   - 所有用户可用：本地音量 0%（本地静音）– 300% 滑块 + 6 档快捷预设
+    ///   - 仅管理员可用：批量授予/撤销角色网格 + 禁言 / 解禁 / 移出 24h
+    /// </summary>
+    private static void DrawUserMenuPopover(VtrDraw d, ShellState s)
+    {
+        if (s.SelectedUsers.Count == 0) return;
+
+        var allRows = GetRosterRows(s);
+        var selectedRows = allRows.Where(r => s.SelectedUsers.Contains(r.UserId)).ToList();
+        string headerTitle = s.SelectedUsers.Count == 1
+            ? (selectedRows.FirstOrDefault()?.Name ?? s.MemberLabel(s.SelectedUsers.First()))
+            : Loc.F("user_menu.multi_title", s.SelectedUsers.Count);
+
+        var roles = s.Admin ? s.CatalogRoles.Take(8).ToArray() : [];
+        int roleRows = roles.Length == 0 ? 1 : (roles.Length + 1) / 2;
+
+        float w = 312f;
+        float h = 42f + 108f; // 标题 + 本地音量区
+        if (s.Admin) h += 10f + 24f + roleRows * 36f + 10f + 44f;
+        h += 10f;
+
+        float x = Math.Clamp(s.MenuAt.X, 8f, d.Width - w - 8f);
+        float y = Math.Clamp(s.MenuAt.Y, VtrTheme.TopBarH + 6f, d.Height - VtrTheme.DockH - h - 6f);
+
+        // 点击背景空白关闭浮层
+        d.AddHit(new RectangleF(0, 0, d.Width, d.Height), "close-menu", "", Loc.T("common.close"));
+        var box = new RectangleF(x, y, w, h);
+        // 拦截浮层内空白点击，防止误关菜单
+        d.AddHit(box, "noop", "", "");
+        d.BoxRounded(box, VtrTheme.RadiusMd, VtrTheme.BgPanel, VtrTheme.BorderStrong, 1.5f);
+
+        float cx = x + 14f, cw = w - 28f, cy = y + 8f;
+
+        // 标题行
+        d.Text(headerTitle, new RectangleF(cx, cy, cw - 34f, 28f), 14f, VtrTheme.TextMain, bold: true);
+        d.TactileButton(new RectangleF(x + w - 38f, cy, 26f, 26f), "✕", "close-menu", "", VtrButtonStyle.Subtle, fontSize: 11f);
+        cy += 32f;
+        d.Line(cx, cy, cx + cw, cy, VtrTheme.Border);
+        cy += 10f;
+
+        // ── 本地音量区（0% 静音 – 300%）────────────────────────────────────
+        int vol = s.SelectedUsersVolume();
+        string volTxt = vol == 0 ? $"{Loc.T("user_menu.muted_local")} (0%)" : $"{vol}%";
+        d.Text(Loc.T("user_menu.volume"), new RectangleF(cx, cy, cw * 0.55f, 20f), 12f, VtrTheme.TextSub, bold: true);
+        d.Text(volTxt, new RectangleF(cx + cw * 0.45f, cy, cw * 0.55f, 20f), 12.5f,
+            vol == 0 ? VtrTheme.DangerRed : (vol > 100 ? VtrTheme.TxAmber : VtrTheme.Accent), bold: true, mono: true, align: StringAlignment.Far);
+        cy += 24f;
+
+        var sliderHitRect = new RectangleF(cx, cy, cw, 24f);
+        d.AddHit(sliderHitRect, "user-vol-slider", "", Loc.T("user_menu.volume"), min: 0f, max: 300f);
+        float t = Math.Clamp(vol / 300f, 0f, 1f);
+        var track = new RectangleF(cx, cy + 8f, cw, 8f);
+        d.BoxRounded(track, 4f, VtrTheme.BgInput, VtrTheme.BorderStrong, 1f);
+        // 100% 基准刻度线
+        float mark100 = track.X + track.Width / 3f;
+        d.Line(mark100, track.Y - 3f, mark100, track.Bottom + 3f, VtrTheme.TextDim, 1f);
+        if (t > 0f)
+            d.FillRounded(new RectangleF(track.X, track.Y, Math.Max(8f, track.Width * t), 8f), 4f,
+                vol > 100 ? VtrTheme.TxAmber : VtrTheme.Accent);
+        d.Dot(track.X + track.Width * t, track.Y + 4f, 6.5f, vol == 0 ? VtrTheme.DangerRed : Color.White);
+        cy += 30f;
+
+        // 6 档快捷预设：静音 / 50% / 100% / 150% / 200% / 300%
+        int[] presets = [0, 50, 100, 150, 200, 300];
+        float gap = 4f;
+        float pw = (cw - gap * (presets.Length - 1)) / presets.Length;
+        for (int i = 0; i < presets.Length; i++)
+        {
+            int p = presets[i];
+            string pLbl = p == 0 ? Loc.T("user_menu.muted_local") : $"{p}%";
+            bool active = vol == p;
+            var style = active ? (p == 0 ? VtrButtonStyle.Danger : VtrButtonStyle.Primary) : VtrButtonStyle.Subtle;
+            d.TactileButton(new RectangleF(cx + i * (pw + gap), cy, pw, 30f), pLbl, "set-user-vol", p.ToString(), style, fontSize: 11f);
+        }
+        cy += 38f;
+
+        // ── 管理员区域（授予/撤销角色 + 禁言/解禁/移出 24h）──────────────────
+        if (s.Admin)
+        {
+            d.Line(cx, cy, cx + cw, cy, VtrTheme.Border);
+            cy += 10f;
+            d.Text(Loc.T("user_menu.admin_roles"), new RectangleF(cx, cy, cw, 20f), 12f, VtrTheme.TextSub, bold: true);
+            cy += 24f;
+
+            if (roles.Length == 0)
+            {
+                d.Text(Loc.T("user_menu.no_roles"), new RectangleF(cx, cy, cw, 28f), 12f, VtrTheme.TextDim);
+                cy += 36f;
+            }
+            else
+            {
+                float rw = (cw - 6f) * 0.5f;
+                for (int i = 0; i < roles.Length; i++)
+                {
+                    int col = i % 2, row = i / 2;
+                    string roleId = roles[i];
+                    bool allHave = s.Live != null
+                        ? (s.Live.Roles.FirstOrDefault(r => r.Id == roleId)?.Members is { } members && s.SelectedUsers.All(members.Contains))
+                        : s.SelectedUsers.All(uid => s.MemberRoles.GetValueOrDefault(uid)?.Contains(roleId) == true);
+                    string rLabel = (allHave ? "✓ " : "") + s.RoleLabel(roleId);
+                    var rr = new RectangleF(cx + col * (rw + 6f), cy + row * 36f, rw, 30f);
+                    d.TactileButton(rr, rLabel, "grant-user", roleId,
+                        allHave ? VtrButtonStyle.Primary : VtrButtonStyle.Subtle, fontSize: 11.5f);
+                }
+                cy += roleRows * 36f;
+            }
+
+            cy += 6f;
+            d.Line(cx, cy, cx + cw, cy, VtrTheme.Border);
+            cy += 10f;
+
+            bool anyOnline = s.Live == null || selectedRows.Any(r => r.Online);
+            float aw = (cw - 12f) / 3f;
+            d.TactileButton(new RectangleF(cx, cy, aw, 34f), Loc.T("user_menu.mute"), "mute-user", "", VtrButtonStyle.Default, enabled: anyOnline, fontSize: 12f);
+            d.TactileButton(new RectangleF(cx + aw + 6f, cy, aw, 34f), Loc.T("user_menu.unmute"), "unmute-user", "", VtrButtonStyle.Default, enabled: anyOnline, fontSize: 12f);
+            d.TactileButton(new RectangleF(cx + (aw + 6f) * 2f, cy, aw, 34f), Loc.T("user_menu.kick"), "kick-user", "", VtrButtonStyle.Danger, enabled: anyOnline, fontSize: 12f);
         }
     }
 

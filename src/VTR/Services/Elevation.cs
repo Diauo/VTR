@@ -88,6 +88,7 @@ internal static class Elevation
             {
                 UseShellExecute = true,
                 Verb = "runas",              // 触发 UAC
+                Arguments = "--elevated-restart",
                 WorkingDirectory = AppContext.BaseDirectory,
             };
             using var _ = Process.Start(startInfo);

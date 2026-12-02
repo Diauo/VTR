@@ -16,13 +16,19 @@ internal sealed partial class MainForm
     long overlayAutoRayCalDeadlineMs;
     long lastOverlaySliderSaveMs;
 
-    // 手背短距射线交互状态
+    // 手背短距射线交互状态（含摇杆滚动与扳机拖拽滚动）
     bool wristRayWasTrigger;
     bool wristRayWasGrip;
     Hit? wristRayPressed;
     Hit? wristRayDragging;
     string wristRayLastClickKey = "";
     long wristRayLastClickMs;
+    long wristRayLastTickMs;
+    string wristRayScrollKey = "";
+    float wristRayScrollMax;
+    float wristRayPressStartY;
+    float wristRayScrollStartPx;
+    bool wristRayScrollDragging;
 
     void SyncOverlayControlsFromConfig()
     {
@@ -122,26 +128,80 @@ internal sealed partial class MainForm
             }
             wristRayWasTrigger = false;
             wristRayWasGrip = false;
+            wristRayScrollDragging = false;
+            wristRayScrollKey = "";
+            wristRayLastTickMs = 0;
             return;
         }
+
+        long tickNowMs = Environment.TickCount64;
+        float tickDt = wristRayLastTickMs > 0 ? Math.Clamp((tickNowMs - wristRayLastTickMs) / 1000f, 0.005f, 0.1f) : 0.04f;
+        wristRayLastTickMs = tickNowMs;
 
         var (uiX, uiY) = pointerEv.ToPixel(wristSurface.Width, wristSurface.Height);
         var rayHits = wristSurface.LastHits;
         var hit = rayHits.LastOrDefault(h => h.Enabled && h.Bounds.Contains(uiX, uiY));
         var rayTarget = pointerEv.RayHand == "right" ? VrHandTarget.Right : VrHandTarget.Left;
 
+        // 1) 摇杆上下滚动：只要激光指向可滚动区域（或下拉菜单），直接推摇杆即可流畅滚动
+        if (MathF.Abs(pointerEv.ScrollY) > 0.18f && !app.Reconnecting)
+        {
+            if (state.MenuKey.Length > 0 && state.MenuItems.Count > 0)
+            {
+                int step = pointerEv.ScrollY > 0 ? -1 : 1;
+                int visible = Math.Max(1, (int)((wristSurface.Height - VtrTheme.TopBarH - VtrTheme.DockH - 20f) / 36f));
+                int nextMenu = Math.Clamp(state.MenuScroll + step, 0, Math.Max(0, state.MenuItems.Count - visible));
+                if (nextMenu != state.MenuScroll)
+                {
+                    state.MenuScroll = nextMenu;
+                    PushWristMirror(force: true);
+                    Invalidate();
+                }
+            }
+            else
+            {
+                var scrollRegion = wristSurface.LastScrollRegions.LastOrDefault(r => r.MaxScroll > 0f && r.Bounds.Contains(uiX, uiY));
+                if (scrollRegion.Key is { Length: > 0 })
+                {
+                    float cur = state.GetScrollPx(scrollRegion.Key);
+                    // 摇杆向上(+Y) 内容向下移(scrollPx 减小)；摇杆向下(-Y) 内容向上移(scrollPx 增大)
+                    float next = Math.Clamp(cur - pointerEv.ScrollY * 560f * tickDt, 0f, scrollRegion.MaxScroll);
+                    if (MathF.Abs(next - cur) > 0.25f)
+                    {
+                        state.SetScrollPx(scrollRegion.Key, next);
+                        PushWristMirror(force: true);
+                        Invalidate();
+                    }
+                }
+            }
+        }
+
         // 实时激光悬停反馈（VR 手背 2px 电光青描边高亮）
-        string rayHover = hit?.Key ?? "";
+        string rayHover = wristRayScrollDragging ? "" : (hit?.Key ?? "");
         if (state.Hover != rayHover)
         {
             state.Hover = rayHover;
             PushWristMirror(force: true);
         }
 
-        // 扳机上升沿：按下命中项或开始拖动滑块/滚动条（零右键依赖）
+        // 扳机上升沿：按下命中项或准备拖拽滚动
         if (pointerEv.TriggerDown && !wristRayWasTrigger)
         {
             FinishEdit();
+            wristRayScrollDragging = false;
+            var underScroll = wristSurface.LastScrollRegions.LastOrDefault(r => r.MaxScroll > 0f && r.Bounds.Contains(uiX, uiY));
+            if (underScroll.Key is { Length: > 0 } && (hit == null || hit.Action is not ("slider" or "scroll-bar" or "bgm-seek" or "user-vol-slider" or "ptt" or "mic-test")))
+            {
+                wristRayScrollKey = underScroll.Key;
+                wristRayScrollMax = underScroll.MaxScroll;
+                wristRayPressStartY = uiY;
+                wristRayScrollStartPx = state.GetScrollPx(underScroll.Key);
+            }
+            else
+            {
+                wristRayScrollKey = "";
+            }
+
             if (state.MenuKey.Length > 0 && hit is null)
             {
                 if (!rayHits.Any(h => !h.Enabled && h.Bounds.Contains(uiX, uiY)))
@@ -153,7 +213,7 @@ internal sealed partial class MainForm
             }
             else if (hit is not null)
             {
-                if (hit.Action is "slider" or "scroll-bar" or "bgm-seek")
+                if (hit.Action is "slider" or "scroll-bar" or "bgm-seek" or "user-vol-slider")
                 {
                     wristRayDragging = hit;
                     state.Focus = hit.Key;
@@ -177,16 +237,43 @@ internal sealed partial class MainForm
                 Invalidate();
             }
         }
-        // 扳机按住拖动中
-        else if (pointerEv.TriggerDown && wristRayDragging is not null)
+        // 扳机按住拖动中（滑块拖动 或 手势拖拽滚动）
+        else if (pointerEv.TriggerDown)
         {
-            ApplyWristRayDrag(wristRayDragging, uiX, uiY);
-            Invalidate();
+            if (wristRayDragging is not null)
+            {
+                ApplyWristRayDrag(wristRayDragging, uiX, uiY);
+                PushWristMirror(force: true);
+                Invalidate();
+            }
+            else if (wristRayScrollKey.Length > 0)
+            {
+                float dy = uiY - wristRayPressStartY;
+                if (!wristRayScrollDragging && MathF.Abs(dy) > 10f)
+                {
+                    // 超过 10px 阈值切换为流畅拖拽滚动，并取消原按钮按压避免松手误触发点击
+                    wristRayScrollDragging = true;
+                    if (wristRayPressed != null && state.Pressed == wristRayPressed.Key) state.Pressed = "";
+                    wristRayPressed = null;
+                }
+                if (wristRayScrollDragging)
+                {
+                    float next = Math.Clamp(wristRayScrollStartPx - dy, 0f, wristRayScrollMax);
+                    state.SetScrollPx(wristRayScrollKey, next);
+                    PushWristMirror(force: true);
+                    Invalidate();
+                }
+            }
         }
-        // 扳机下降沿：提交点击/双击或结束滑块拖动
+        // 扳机下降沿：提交点击/双击或结束滑块/滚动拖动
         else if (!pointerEv.TriggerDown && wristRayWasTrigger)
         {
-            if (wristRayDragging is { } dragged)
+            if (wristRayScrollDragging)
+            {
+                wristRayScrollDragging = false;
+                wristRayScrollKey = "";
+            }
+            else if (wristRayDragging is { } dragged)
             {
                 wristRayDragging = null;
                 if (dragged.Action == "bgm-seek")
@@ -195,6 +282,10 @@ internal sealed partial class MainForm
                     int offset = (int)Math.Clamp(state.BgmProgress * duration, 0, duration - 1);
                     state.Seeking = false;
                     if (SelectedBgm is { } seeking) _ = SeekAndRefreshAsync(seeking, offset);
+                }
+                else if (dragged.Action == "user-vol-slider")
+                {
+                    SaveUserVolumes();
                 }
                 else if (dragged.Action == "slider" && dragged.Value is "enter" or "exit" or "debounce")
                     SaveMappingPreferences();
@@ -238,6 +329,7 @@ internal sealed partial class MainForm
                     }
                 }
             }
+            wristRayScrollKey = "";
             PushWristMirror(force: true);
             Invalidate();
         }
@@ -254,6 +346,11 @@ internal sealed partial class MainForm
             state.SetScrollPx(dragHit.Value, ratio * dragHit.Max);
         }
         else if (dragHit.Action == "bgm-seek") { state.Seeking = true; state.BgmProgress = Math.Clamp((uiX - dragHit.Bounds.Left) / Math.Max(1f, dragHit.Bounds.Width), 0, 1); }
+        else if (dragHit.Action == "user-vol-slider")
+        {
+            int pct = (int)MathF.Round(Math.Clamp((uiX - dragHit.Bounds.Left) / Math.Max(1f, dragHit.Bounds.Width), 0f, 1f) * 300f);
+            SetSelectedUsersVolume(pct, persist: false);
+        }
         else
         {
             state.Drag(dragHit, uiX);

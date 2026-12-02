@@ -34,9 +34,11 @@ internal sealed class VrActionInput
     // 纯按钮（Vive / WMR 的握持）
     const string ActionGripLeftPressed = "/actions/radio/in/GripLeftPressed";
     const string ActionGripRightPressed = "/actions/radio/in/GripRightPressed";
-    // 摇杆按下（pico/oculus 的 /input/joystick 有 click=true）
+    // 摇杆按下与二维摇杆轴（用于手背 UI 滚动）
     const string ActionStickLeft = "/actions/radio/in/StickPressLeft";
     const string ActionStickRight = "/actions/radio/in/StickPressRight";
+    const string ActionStickAxisLeft = "/actions/radio/in/StickAxisLeft";
+    const string ActionStickAxisRight = "/actions/radio/in/StickAxisRight";
 
     const float TriggerPressThreshold = 0.55f;
     const float GripPressThreshold = 0.35f;
@@ -49,6 +51,7 @@ internal sealed class VrActionInput
     readonly ulong _triggerLeft, _triggerRight, _gripLeft, _gripRight;
     readonly ulong _gripLeftPressed, _gripRightPressed;
     readonly ulong _stickLeft, _stickRight;
+    readonly ulong _stickAxisLeft, _stickAxisRight;
     readonly VRActiveActionSet_t[] _active;
     EVRInputError _lastUpdateError = EVRInputError.None;
     volatile string _error = "";
@@ -61,12 +64,13 @@ internal sealed class VrActionInput
 
     VrActionInput(CVRInput input, ulong set,
         ulong tl, ulong tr, ulong gl, ulong gr, ulong glp, ulong grp,
-        ulong sl, ulong sr)
+        ulong sl, ulong sr, ulong sal, ulong sar)
     {
         _input = input;
         _triggerLeft = tl; _triggerRight = tr; _gripLeft = gl; _gripRight = gr;
         _gripLeftPressed = glp; _gripRightPressed = grp;
         _stickLeft = sl; _stickRight = sr;
+        _stickAxisLeft = sal; _stickAxisRight = sar;
         _active = new[]
         {
             new VRActiveActionSet_t
@@ -107,15 +111,17 @@ internal sealed class VrActionInput
             if (!Handle(input, ActionTriggerRight, ref tr, out error)) return null;
 
             // 握持/按钮动作允许缺失：拿不到就当「该设备没有这个输入」。
-            ulong gl = 0, gr = 0, glp = 0, grp = 0, sl = 0, sr = 0;
+            ulong gl = 0, gr = 0, glp = 0, grp = 0, sl = 0, sr = 0, sal = 0, sar = 0;
             Optional(input, ActionGripLeft, ref gl);
             Optional(input, ActionGripRight, ref gr);
             Optional(input, ActionGripLeftPressed, ref glp);
             Optional(input, ActionGripRightPressed, ref grp);
             Optional(input, ActionStickLeft, ref sl);
             Optional(input, ActionStickRight, ref sr);
+            Optional(input, ActionStickAxisLeft, ref sal);
+            Optional(input, ActionStickAxisRight, ref sar);
 
-            return new VrActionInput(input, set, tl, tr, gl, gr, glp, grp, sl, sr) { Ready = true };
+            return new VrActionInput(input, set, tl, tr, gl, gr, glp, grp, sl, sr, sal, sar) { Ready = true };
         }
         catch (Exception ex)
         {
@@ -178,6 +184,8 @@ internal sealed class VrActionInput
         // 摇杆按下是纯 boolean：pico 的 /input/joystick 只有 click 没有 value。
         bool sl = Digital(_stickLeft);
         bool sr = Digital(_stickRight);
+        float sly = AnalogY(_stickAxisLeft);
+        float sry = AnalogY(_stickAxisRight);
 
         bool tl = tlv >= TriggerPressThreshold;
         bool tr = trv >= TriggerPressThreshold;
@@ -187,7 +195,7 @@ internal sealed class VrActionInput
         if (tl || tr || gl || gr || sl || sr || tlv > 0.05f || trv > 0.05f || glv > 0.05f || grv > 0.05f)
             AnyInputSeen = true;
 
-        return new Hands(tl, tr, gl, gr, tlv, trv, sl, sr);
+        return new Hands(tl, tr, gl, gr, tlv, trv, sl, sr, sly, sry);
     }
 
     bool Digital(ulong action)
@@ -210,6 +218,16 @@ internal sealed class VrActionInput
         return data.bActive ? data.x : 0f;
     }
 
+    float AnalogY(ulong action)
+    {
+        if (action == 0) return 0f;
+        var data = new InputAnalogActionData_t();
+        var e = _input.GetAnalogActionData(action, ref data,
+            AnalogDataSize, OpenVR.k_ulInvalidInputValueHandle);
+        if (e != EVRInputError.None) return 0f;
+        return data.bActive ? data.y : 0f;
+    }
+
     void SetError(string message)
     {
         if (_error == message) return;
@@ -226,5 +244,6 @@ internal sealed class VrActionInput
     public readonly record struct Hands(
         bool TriggerLeft, bool TriggerRight, bool GripLeft, bool GripRight,
         float TriggerLeftValue, float TriggerRightValue,
-        bool StickLeft = false, bool StickRight = false);
+        bool StickLeft = false, bool StickRight = false,
+        float StickLeftY = 0f, float StickRightY = 0f);
 }

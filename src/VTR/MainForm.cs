@@ -215,6 +215,11 @@ internal sealed partial class MainForm : Form
                     state.SetScrollPx(dragging.Value, ratio * dragging.Max);
                 }
                 else if (dragging.Action == "bgm-seek") state.BgmProgress = Math.Clamp((e.X / ScaleFactor - dragging.Bounds.Left) / Math.Max(1f, dragging.Bounds.Width), 0, 1);
+                else if (dragging.Action == "user-vol-slider")
+                {
+                    int pct = (int)MathF.Round(Math.Clamp((e.X / ScaleFactor - dragging.Bounds.Left) / Math.Max(1f, dragging.Bounds.Width), 0f, 1f) * 300f);
+                    SetSelectedUsersVolume(pct, persist: false);
+                }
                 else state.Drag(dragging, e.X / ScaleFactor);
                 if (dragging.Value.StartsWith("ovl-")) SaveOverlaySlidersAndToggles(liveDrag: true);
                 Invalidate(); return;
@@ -435,11 +440,46 @@ internal sealed partial class MainForm : Form
             $"talk {(currentRecipe.Talk != null && connected.Contains(currentRecipe.Talk.ChannelId) ? 1 : 0)} / listen {(currentRecipe.Listen ?? []).DistinctBy(r => r.ChannelId).Count(r => connected.Contains(r.ChannelId))} / bindings {currentRecipe.Bindings.DistinctBy(r => r.ChannelId).Count(r => connected.Contains(r.ChannelId))}";
         state.MediaReconnecting = app.Connected && connected.Count < voice.RoomCount;
         LiveShell.Sync(state, app, m => speakers.TryGetValue(m.ChannelId + "|" + m.Identity, out var sample) && sample.Until > DateTime.UtcNow ? sample.Peak : 0);
+        ApplyUserVolumesToAudio();
         SyncBgmView();
         PushHudState(force: forceHud);
         UpdateTrayIcon();
         if (state.Modal == "vr-overlay" || state.Page == "vr") TickOverlayDebugUi();
         Invalidate();
+    }
+    internal void WakeFromAnotherInstance() => OnUi(ShowFromTray);
+    void SetSelectedUsersVolume(int percent, bool persist)
+    {
+        state.SetSelectedUsersVolume(percent);
+        ApplyUserVolumesToAudio();
+        if (persist) preferences.SaveAudioPreferences();
+    }
+    void SaveUserVolumes()
+    {
+        ApplyUserVolumesToAudio();
+        preferences.SaveAudioPreferences();
+    }
+    void ApplyUserVolumesToAudio()
+    {
+        if (state.UserVolumes.Count == 0)
+        {
+            audio.ApplyIdentityVolumes(new Dictionary<string, float>());
+            return;
+        }
+        var gains = new Dictionary<string, float>(StringComparer.Ordinal);
+        foreach (var u in app.Presence)
+        {
+            if (state.UserVolumes.TryGetValue(u.UserId, out int pct))
+            {
+                float g = Math.Clamp(pct / 100f, 0f, 3f);
+                foreach (string id in u.Identities)
+                    if (!string.IsNullOrEmpty(id)) gains[id] = g;
+                gains[u.UserId] = g;
+            }
+        }
+        foreach (var kv in state.UserVolumes)
+            gains.TryAdd(kv.Key, Math.Clamp(kv.Value / 100f, 0f, 3f));
+        audio.ApplyIdentityVolumes(gains);
     }
     void UpdateTrayIcon() => trayIcon?.Update(state, app, Visible && WindowState != FormWindowState.Minimized);
     void ShowFromTray()
@@ -719,7 +759,8 @@ internal sealed partial class MainForm : Form
                     // 只重启 VTR 自己（UAC 提升），不碰 SteamVR —— 指挥官的 SteamVR 提权是有原因的。
                     if (Elevation.RestartElevated(m => Log.Info(m)))
                     {
-                        // 新实例已拉起，由 ClosingAsync 正常走完收尾并关闭旧窗口，不能提前置 shuttingDown=true。
+                        // 新实例已拉起，强制退出旧窗口以释放单实例锁，不受「关闭隐藏到托盘」影响。
+                        forceExit = true;
                         BeginInvoke(Close);
                     }
                     else ShowToast("未获得管理员权限，VR 按键仍不可用");
@@ -732,12 +773,14 @@ internal sealed partial class MainForm : Form
                 case "page": case "modal": case "close": case "radio": case "dropdown": case "choose": case "toggle": case "hand":
                 case "member": case "roster": case "admin-channel": case "temporary-scroll":
                 case "toggle-roster": case "toggle-vr-roster": case "roster-filter": case "toggle-user-admin": case "toggle-channel-admin":
+                case "toggle-multi-select": case "clear-user-selection": case "user-item": case "open-user-menu": case "set-user-vol":
                 case "toggle-audio-drawer": case "toggle-channel-expand": case "expand-all-channels": case "collapse-all-channels":
                 case "select-channel": case "close-menu": case "vr-subtab": case "inline-grant-user": case "noop":
                     if (hit.Action == "noop") break;
                     if (hit.Action == "close" && app.Session == null && state.Modal == "login") break;
                     if (hit.Action == "edit-channel" && hit.Value.Length > 0) state.AdminChannel = hit.Value;
                     state.Activate(hit, shift, controlKey);
+                    if (hit.Action == "set-user-vol") SaveUserVolumes();
                     if (hit.Action == "choose" && (hit.Value.StartsWith("input|") || hit.Value.StartsWith("output|")))
                     {
                         // 大厅或设置页切换音频设备时立即生效并落盘，避免点测试音仍走旧设备。
@@ -892,6 +935,18 @@ internal sealed partial class MainForm : Form
             return;
         }
         FinishEdit(); Focus();
+        if (e.Button == MouseButtons.Right)
+        {
+            var rHit = At(e.Location);
+            if (rHit?.Action == "user-item")
+            {
+                if (!state.SelectedUsers.Contains(rHit.Value))
+                    state.SelectUser(rHit.Value, shift: false, control: false);
+                state.OpenUserMenu(new PointF(e.X / ScaleFactor, e.Y / ScaleFactor));
+                Invalidate();
+            }
+            return;
+        }
         if (e.Button != MouseButtons.Left) return;
         var hit = At(e.Location);
         if (state.MenuKey.Length > 0 && hit is null)
@@ -903,7 +958,7 @@ internal sealed partial class MainForm : Form
         pointer = hit; state.Focus = hit.Key; state.Pressed = hit.Key;
         if (hit.Action == "mic-test") { audio.MonitorMic = true; state.Notify("测试麦克风"); Capture = true; Invalidate(); return; }
         if (hit.Action == "field") { state.Notify(hit.Label); Edit(hit); pointer = null; state.Pressed = ""; }
-        else if (hit.Action is "slider" or "scroll-bar" or "bgm-seek")
+        else if (hit.Action is "slider" or "scroll-bar" or "bgm-seek" or "user-vol-slider")
         {
             dragging = hit; Capture = true; state.Notify(hit.Label);
             if (hit.Action == "scroll-bar")
@@ -912,6 +967,11 @@ internal sealed partial class MainForm : Form
                 state.SetScrollPx(hit.Value, ratio * hit.Max);
             }
             else if (hit.Action == "bgm-seek") { state.Seeking = true; state.BgmProgress = Math.Clamp((e.X / ScaleFactor - hit.Bounds.Left) / Math.Max(1f, hit.Bounds.Width), 0, 1); }
+            else if (hit.Action == "user-vol-slider")
+            {
+                int pct = (int)MathF.Round(Math.Clamp((e.X / ScaleFactor - hit.Bounds.Left) / Math.Max(1f, hit.Bounds.Width), 0f, 1f) * 300f);
+                SetSelectedUsersVolume(pct, persist: false);
+            }
             else { state.Drag(hit, e.X / ScaleFactor); }
         }
         else { Capture = true; if (hit.Hold) Activate(hit); }
@@ -940,10 +1000,12 @@ internal sealed partial class MainForm : Form
         bool saveMapping = dragging?.Action == "slider" && dragging.Value is "enter" or "exit" or "debounce";
         bool saveCache = dragging?.Action == "slider" && dragging.Value == "cache";
         bool saveOverlay = dragging?.Action == "slider" && dragging.Value.StartsWith("ovl-");
+        bool saveUserVol = dragging?.Action == "user-vol-slider";
         ReleasePointer();
         if (saveMapping) SaveMappingPreferences();
         if (saveCache) ApplyBgmCacheLimit();
         if (saveOverlay) SaveOverlaySlidersAndToggles(liveDrag: false);
+        if (saveUserVol) SaveUserVolumes();
         Invalidate();
     }
     int DropIndex(float y, string kind, string dragId)

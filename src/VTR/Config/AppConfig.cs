@@ -41,6 +41,8 @@ public sealed class AppConfig
     public Dictionary<string, string> ChannelPans { get; set; } = new();
     public string RadioEffect { get; set; } = "off";
     public Dictionary<string, string> RadioEffectChannels { get; set; } = new();
+    /// <summary>单用户本地音量（userId -> 0..300%，0 表示本地静音，100 为原音量）。</summary>
+    public Dictionary<string, int> UserVolumes { get; set; } = new();
 
     public int BgmVolume { get; set; } = 65;
     public bool BgmLocal { get; set; } = true;
@@ -125,6 +127,17 @@ public sealed class AppConfig
                         try { cfg.RadioEffectChannels = JsonSerializer.Deserialize<Dictionary<string, string>>(v) ?? new(); }
                         catch (JsonException) { cfg.RadioEffectChannels = new(); }
                         break;
+                    case "user_volumes":
+                        try
+                        {
+                            var rawVol = JsonSerializer.Deserialize<Dictionary<string, int>>(v) ?? new();
+                            cfg.UserVolumes = new();
+                            foreach (var pair in rawVol)
+                                if (!string.IsNullOrEmpty(pair.Key) && pair.Value != 100)
+                                    cfg.UserVolumes[pair.Key] = Math.Clamp(pair.Value, 0, 300);
+                        }
+                        catch (JsonException) { cfg.UserVolumes = new(); }
+                        break;
                     case "api": cfg.ServerApi = v; break;
                     case "callsign": cfg.Callsign = v; break;
                     case "auth_mode": if (int.TryParse(v, out var am)) cfg.AuthMode = am; break;
@@ -170,6 +183,7 @@ public sealed class AppConfig
         sb.AppendLine("channel_pans=" + JsonSerializer.Serialize(ChannelPans));
         sb.AppendLine("radio_effect=" + RadioEffect);
         sb.AppendLine("radio_effect_channels=" + JsonSerializer.Serialize(RadioEffectChannels));
+        sb.AppendLine("user_volumes=" + JsonSerializer.Serialize(UserVolumes));
         sb.AppendLine("cache_limit_mb=" + CacheLimitMb);
         sb.AppendLine("ptt_key=" + PttKey);
         sb.AppendLine("mouse_ptt_button=" + MousePttButton);

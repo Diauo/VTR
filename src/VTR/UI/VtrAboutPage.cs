@@ -11,8 +11,8 @@ namespace VTR.UI;
 /// </summary>
 public static class VtrAboutPage
 {
-    public const string DeveloperName = "VTR Project Team";
-    public const string RepoUrl = "https://github.com/vtr-project/virtual-tactical-radio";
+    public const string DeveloperName = "多用途歼击坦克-炎黄";
+    public const string RepoUrl = "https://github.com/Diauo/vtr";
 
     public static string AppVersion
     {

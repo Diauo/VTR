@@ -27,6 +27,7 @@ public sealed class AudioService : IDisposable
     private readonly HashSet<string> _voiceChannels = new();
     private readonly HashSet<string> _broadcastChannels = new();
     private readonly Dictionary<string, string> _radioEffects = new();
+    private readonly Dictionary<string, float> _identityGains = new();
     private string _radioFallback = "off";
 
     // 广播必须显式识别：未出现在语音列表的未知频道仍应使用全局音效。
@@ -122,11 +123,61 @@ public sealed class AudioService : IDisposable
         foreach (var pair in _remote) pair.Value.Provider.Pan = PanForRemote(pair.Key);
     }
 
+    /// <summary>按远端 identity 应用个人本地音量倍率（0.0 = 本地静音，1.0 = 100%，最高 3.0 = 300%）。</summary>
+    public void ApplyIdentityVolumes(IReadOnlyDictionary<string, float> identityGains)
+    {
+        lock (_mixGate)
+        {
+            _identityGains.Clear();
+            foreach (var pair in identityGains)
+            {
+                if (!string.IsNullOrEmpty(pair.Key))
+                    _identityGains[pair.Key] = Math.Clamp(pair.Value, 0f, 3f);
+            }
+            UpdateRemoteGains();
+        }
+    }
+
+    float GainForRemote(string id)
+    {
+        int sep = id.IndexOf('|');
+        string identity = sep >= 0 && sep + 1 < id.Length ? id[(sep + 1)..] : id;
+        return _identityGains.GetValueOrDefault(identity, 1f);
+    }
+
+    void UpdateRemoteGains()
+    {
+        foreach (var pair in _remote) pair.Value.Gain.Gain = GainForRemote(pair.Key);
+    }
+
+    private sealed class GainSampleProvider(ISampleProvider source) : ISampleProvider
+    {
+        private volatile float _gain = 1f;
+        public float Gain { get => _gain; set => _gain = Math.Clamp(value, 0f, 3f); }
+        public WaveFormat WaveFormat => source.WaveFormat;
+        public int Read(float[] buffer, int offset, int count)
+        {
+            int read = source.Read(buffer, offset, count);
+            float g = _gain;
+            if (g <= 0.0001f)
+            {
+                Array.Clear(buffer, offset, read);
+                return read;
+            }
+            if (MathF.Abs(g - 1f) < 0.001f) return read;
+            int end = offset + read;
+            for (int i = offset; i < end; i++)
+                buffer[i] = Math.Clamp(buffer[i] * g, -1f, 1f);
+            return read;
+        }
+    }
+
     private sealed class RemoteChannel
     {
         public required BufferedWaveProvider Buffer;
         public required PanningSampleProvider Provider;
         public required MutableRadioEffect Effect;
+        public required GainSampleProvider Gain;
     }
 
     /// <summary>每 20ms 一帧的麦克风 PCM（无论 PTT 状态都会持续产生）。</summary>
@@ -424,9 +475,10 @@ public sealed class AudioService : IDisposable
             DiscardOnBufferOverflow = true, ReadFully = true,
         };
         var effect = new MutableRadioEffect(buffer.ToSampleProvider(), EffectForRemote(id));
-        var provider = new PanningSampleProvider(effect) { Pan = PanForRemote(id) };
+        var gain = new GainSampleProvider(effect) { Gain = GainForRemote(id) };
+        var provider = new PanningSampleProvider(gain) { Pan = PanForRemote(id) };
         _mixer.AddMixerInput(provider);
-        var channel = new RemoteChannel { Buffer = buffer, Provider = provider, Effect = effect };
+        var channel = new RemoteChannel { Buffer = buffer, Provider = provider, Effect = effect, Gain = gain };
         _remote[id] = channel;
         return channel;
     }

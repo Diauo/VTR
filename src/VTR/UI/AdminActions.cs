@@ -63,7 +63,7 @@ public sealed class AdminActions(ShellState state, AppState app, SessionControll
                 var grantIds = state.SelectedUsers.ToArray();
                 if (grantIds.Length == 0 || app.Roles.All(r => r.Id != grantRole)) break;
                 bool revokeAll = app.Roles.First(r => r.Id == grantRole).Members is { } members && grantIds.All(members.Contains);
-                state.CloseMenu();
+                if (state.MenuKey != "user-menu") state.CloseMenu();
                 if (await session.AdminAsync(async client =>
                     { if (revokeAll) await client.RevokeRoleAsync(grantRole, grantIds); else await client.GrantRoleAsync(grantRole, grantIds); }))
                 { LiveShell.Sync(state, app); toast(revokeAll ? "身份已移除" : "身份已授予"); }

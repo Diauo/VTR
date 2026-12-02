@@ -14,9 +14,10 @@ public readonly record struct VrWristPointerEvent(
     float VTopOrigin,
     bool TriggerDown,
     bool GripDown,
-    string RayHand)
+    string RayHand,
+    float ScrollY = 0f)
 {
-    public static readonly VrWristPointerEvent Inactive = new(false, 0f, 0f, false, false, "");
+    public static readonly VrWristPointerEvent Inactive = new(false, 0f, 0f, false, false, "", 0f);
 
     /// <summary>将归一化相对坐标 [0..1]×[0..1] 转换为指定画布/窗口客户区像素坐标。</summary>
     public (float X, float Y) ToPixel(int width, int height) =>
