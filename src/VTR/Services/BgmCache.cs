@@ -12,7 +12,7 @@ public static class BgmCache
     {
         lock (Gate) { if (Protected.TryGetValue(hash, out var n) && n > 1) Protected[hash] = n - 1; else Protected.Remove(hash); }
     }
-    public static bool ValidHash(string hash) => hash.Length == 64 && hash.All(Uri.IsHexDigit);
+    public static bool ValidHash(string? hash) => hash is { Length: 64 } && hash.All(Uri.IsHexDigit);
     public static bool Verify(string path, string hash, long size)
     {
         using var stream = File.OpenRead(path);
@@ -26,7 +26,17 @@ public static class BgmCache
         lock (Gate)
         {
             var files = new DirectoryInfo(directory).GetFiles();
-            long total = files.Sum(f => f.Length);
+            var staleCutoff = DateTime.UtcNow.AddHours(-1);
+            long total = 0;
+            foreach (var f in files)
+            {
+                if (f.Extension == ".part" && f.LastWriteTimeUtc < staleCutoff)
+                {
+                    try { f.Delete(); continue; } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                }
+                try { total += f.Length; } catch (IOException) { }
+            }
+            if (total <= limit) return (total, null);
             foreach (var file in EvictionOrder(files, Protected.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase)))
             {
                 if (total <= limit) break;

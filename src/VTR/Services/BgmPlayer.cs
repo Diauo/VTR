@@ -34,5 +34,10 @@ internal sealed class BgmPlayer : IBgmPlayer
     public bool Playing => output.PlaybackState == PlaybackState.Playing;
     public void Play() => output.Play();
     public void Pause() => output.Pause();
-    public void Dispose() { try { output.Stop(); output.Dispose(); } finally { reader.Dispose(); } }
+    public void Dispose()
+    {
+        try { output.Stop(); } catch { }
+        try { output.Dispose(); } catch { }
+        try { reader.Dispose(); } catch { }
+    }
 }

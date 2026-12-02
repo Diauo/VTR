@@ -111,6 +111,8 @@ internal sealed partial class MainForm
                 if (wristRayDragging?.Action == "bgm-seek") state.Seeking = false;
                 if (wristRayDragging?.Action == "slider" && wristRayDragging.Value is "enter" or "exit" or "debounce")
                     SaveMappingPreferences();
+                if (wristRayDragging?.Action == "slider" && wristRayDragging.Value == "cache")
+                    ApplyBgmCacheLimit();
                 if (wristRayDragging?.Action == "slider" && wristRayDragging.Value.StartsWith("ovl-"))
                     SaveOverlaySlidersAndToggles(liveDrag: false);
                 if (wristRayPressed != null && state.Pressed == wristRayPressed.Key) state.Pressed = "";
@@ -206,6 +208,8 @@ internal sealed partial class MainForm
                 }
                 else if (dragged.Action == "slider" && dragged.Value is "enter" or "exit" or "debounce")
                     SaveMappingPreferences();
+                else if (dragged.Action == "slider" && dragged.Value == "cache")
+                    ApplyBgmCacheLimit();
                 else if (dragged.Action == "slider" && dragged.Value.StartsWith("ovl-"))
                     SaveOverlaySlidersAndToggles(liveDrag: false);
             }
@@ -263,7 +267,6 @@ internal sealed partial class MainForm
         else
         {
             state.Drag(dragHit, uiX);
-            if (dragHit.Value == "cache") ApplyBgmCacheLimit();
             if (dragHit.Value.StartsWith("ovl-")) SaveOverlaySlidersAndToggles(liveDrag: true);
         }
     }
@@ -272,7 +275,9 @@ internal sealed partial class MainForm
     {
         if (shuttingDown) return;
         bool open = state.Modal == "vr-overlay";
-        if (!open && overlayAutoCalDeadlineMs == 0 && overlayAutoRayCalDeadlineMs == 0) return;
+        bool needDebug = open || overlayAutoCalDeadlineMs > 0 || overlayAutoRayCalDeadlineMs > 0;
+        vr.Overlay.DebugCaptureEnabled = needDebug;
+        if (!needDebug) return;
 
         var dbg = vr.Overlay.DebugSnapshot;
         var cfg = vr.Overlay.CurrentConfig;

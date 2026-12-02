@@ -23,11 +23,23 @@ public sealed class MicFrames
     }
     public void Reset() { lock (gate) { count = 0; lowByte = null; } }
     // RMS mapped from -60..0 dB to 0..1 for the meter.
-    public static float Level(ReadOnlySpan<short> samples)
+    public static float Level(ReadOnlySpan<short> samples) => PeakAndLevel(samples).Level;
+
+    /// <summary>单次扫描同时计算峰值 (0..1) 与 dB 映射 RMS 电平 (0..1)，避免远端音频回调二次遍历。</summary>
+    public static (float Peak, float Level) PeakAndLevel(ReadOnlySpan<short> samples)
     {
-        if (samples.Length == 0) return 0;
+        if (samples.Length == 0) return (0f, 0f);
         double sum = 0;
-        foreach (short sample in samples) { double value = sample / 32768.0; sum += value * value; }
-        return (float)Math.Clamp((20 * Math.Log10(Math.Max(1e-9, Math.Sqrt(sum / samples.Length))) + 60) / 60, 0, 1);
+        int peakInt = 0;
+        for (int i = 0; i < samples.Length; i++)
+        {
+            int abs = Math.Abs((int)samples[i]);
+            if (abs > peakInt) peakInt = abs;
+            double value = samples[i] / 32768.0;
+            sum += value * value;
+        }
+        float peak = peakInt / 32768f;
+        float level = (float)Math.Clamp((20 * Math.Log10(Math.Max(1e-9, Math.Sqrt(sum / samples.Length))) + 60) / 60, 0, 1);
+        return (peak, level);
     }
 }

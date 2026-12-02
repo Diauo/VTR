@@ -36,20 +36,50 @@ public sealed class VoiceActivityTracker
         float[] Bars);
 
     private readonly ConcurrentDictionary<string, SpeakerEntry> _entries = new();
+    private string _cachedSelfId = "";
+    private string _cachedSelfKey = "";
 
     /// <summary>写入一帧远端语音（key = "channelId|identity"），由音频回调线程调用。</summary>
     public void PushRemoteRms(string key, float rmsLevel)
     {
-        int sep = key.IndexOf('|');
-        string channelId = sep > 0 ? key[..sep] : "";
-        string identity = sep > 0 && sep + 1 < key.Length ? key[(sep + 1)..] : key;
-        PushSample(key, channelId, identity, rmsLevel, isSelf: false);
+        long now = Environment.TickCount64;
+        float clamped = Math.Clamp(rmsLevel, 0f, 1f);
+        if (!_entries.TryGetValue(key, out var entry))
+        {
+            if (clamped < VoiceThreshold) return;
+            entry = _entries.GetOrAdd(key, static (k, ts) =>
+            {
+                int sep = k.IndexOf('|');
+                return new SpeakerEntry
+                {
+                    ChannelId = sep > 0 ? k[..sep] : "",
+                    Identity = sep > 0 && sep + 1 < k.Length ? k[(sep + 1)..] : k,
+                    IsSelf = false,
+                    LastVoiceTickMs = ts,
+                    LastSampleTickMs = ts,
+                };
+            }, now);
+        }
+        UpdateEntry(entry, entry.ChannelId, entry.Identity, clamped, isSelf: false, now);
     }
 
     /// <summary>写入本机发射麦克风 RMS（仅在 PTT 发射时标记活跃）。</summary>
     public void PushSelfRms(string channelId, string identity, float rmsLevel, bool transmitting)
     {
-        string key = "__self__|" + identity;
+        if (!transmitting && _entries.IsEmpty) return;
+
+        string key;
+        if (string.Equals(_cachedSelfId, identity, StringComparison.Ordinal))
+        {
+            key = _cachedSelfKey;
+        }
+        else
+        {
+            key = "__self__|" + identity;
+            _cachedSelfId = identity;
+            _cachedSelfKey = key;
+        }
+
         if (!transmitting)
         {
             // PTT 松开后不再刷新 LastVoiceTickMs，让条目自然走静噪尾迹淡出。
@@ -63,25 +93,37 @@ public sealed class VoiceActivityTracker
             }
             return;
         }
-        PushSample(key, channelId, identity, Math.Max(rmsLevel, 0.08f), isSelf: true);
+
+        long now = Environment.TickCount64;
+        float clamped = Math.Clamp(Math.Max(rmsLevel, 0.08f), 0f, 1f);
+        if (!_entries.TryGetValue(key, out var entry))
+        {
+            entry = _entries.GetOrAdd(key, static (_, state) => new SpeakerEntry
+            {
+                ChannelId = state.channelId,
+                Identity = state.identity,
+                IsSelf = true,
+                LastVoiceTickMs = state.now,
+                LastSampleTickMs = state.now,
+            }, (channelId, identity, now));
+        }
+        UpdateEntry(entry, channelId, identity, clamped, isSelf: true, now);
     }
 
     public void Remove(string key) => _entries.TryRemove(key, out _);
 
     public void Clear() => _entries.Clear();
 
-    private void PushSample(string key, string channelId, string identity, float rmsLevel, bool isSelf)
+    private static void UpdateEntry(SpeakerEntry entry, string channelId, string identity, float clamped, bool isSelf, long now)
     {
-        long now = Environment.TickCount64;
-        float clamped = Math.Clamp(rmsLevel, 0f, 1f);
-        if (clamped < VoiceThreshold && !_entries.ContainsKey(key)) return;
-
-        var entry = _entries.GetOrAdd(key, _ => new SpeakerEntry());
         lock (entry.Gate)
         {
-            entry.ChannelId = channelId;
-            entry.Identity = identity;
-            entry.IsSelf = isSelf;
+            if (isSelf)
+            {
+                entry.ChannelId = channelId;
+                entry.Identity = identity;
+                entry.IsSelf = true;
+            }
             entry.LastSampleTickMs = now;
 
             // 快起慢落包络，避免单帧毛刺
@@ -124,7 +166,7 @@ public sealed class VoiceActivityTracker
                 long sinceVoice = now - entry.LastVoiceTickMs;
                 if (entry.LastVoiceTickMs == 0 || sinceVoice > activeHoldMs + tailMs)
                 {
-                    _entries.TryRemove(pair.Key, out _);
+                    _entries.TryRemove(KeyValuePair.Create(pair.Key, entry));
                     continue;
                 }
 
@@ -137,9 +179,9 @@ public sealed class VoiceActivityTracker
                     tailAlpha = tailProgress < 0.35f ? 1f : 1f - ((tailProgress - 0.35f) / 0.65f);
                 }
 
-                // 若 50ms 以上没有新音频帧进来，自动推入衰减采样使波形快速归平。
+                // 按时间门控衰减采样，不随 Snapshot 调用频率加快归平速度。
                 long staleMs = now - entry.LastSampleTickMs;
-                if (isTail || staleMs > 55)
+                if ((isTail && staleMs >= 40) || staleMs > 55)
                 {
                     entry.SmoothedLevel *= isTail ? 0.55f : 0.78f;
                     if (entry.SmoothedLevel < 0.01f) entry.SmoothedLevel = 0f;

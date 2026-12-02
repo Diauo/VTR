@@ -11,6 +11,7 @@ public sealed record BgmPlayback(string? AssetId, double? StartedAt, int OffsetM
 public sealed class BgmService : IDisposable
 {
     readonly HttpClient http;
+    readonly bool ownsHttp;
     readonly string cacheDir;
     readonly Func<string, int, IBgmPlayer> createPlayer;
     readonly Func<double> clock;
@@ -19,6 +20,9 @@ public sealed class BgmService : IDisposable
     readonly HashSet<string> listedHashes = new(StringComparer.OrdinalIgnoreCase);
     IBgmPlayer? player;
     string? playingAsset, playingHash;
+    string? failedAssetKey;
+    int failAttempts;
+    long retryNotBeforeTick;
     bool disposed, ducked, localPlaybackEnabled = true;
     int generation;
     double serverOffset;
@@ -30,7 +34,8 @@ public sealed class BgmService : IDisposable
     public BgmService(HttpClient? http = null, string? cacheDirectory = null,
         Func<string, int, IBgmPlayer>? playerFactory = null, Func<double>? clock = null)
     {
-        this.http = http ?? new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        ownsHttp = http == null;
+        this.http = http ?? new HttpClient { Timeout = TimeSpan.FromSeconds(120) };
         cacheDir = cacheDirectory ?? DefaultCacheDirectory;
         Directory.CreateDirectory(cacheDir);
         createPlayer = playerFactory ?? ((path, device) => new BgmPlayer(path, device));
@@ -66,7 +71,8 @@ public sealed class BgmService : IDisposable
     public event Action<string>? Log;
     public event Action? Changed;
 
-    public void ConfigureOutput(int device) { if (OutputDeviceNumber == device) return; OutputDeviceNumber = device; StopInternal(); }
+    public void ConfigureOutput(int device) { if (OutputDeviceNumber == device) return; OutputDeviceNumber = device; ClearRetryBackoff(); StopInternal(); }
+    void ClearRetryBackoff() { failedAssetKey = null; failAttempts = 0; retryNotBeforeTick = 0; }
     public void ConfigureCacheLimit(int serverLimitMb, int? localLimitMb = null)
     {
         ServerCacheLimitMb = Math.Max(1, serverLimitMb);
@@ -110,7 +116,8 @@ public sealed class BgmService : IDisposable
             }
             catch (Exception ex) { Log?.Invoke("BGM 数据消息：" + ex.Message); }
         }
-        if (context != null) context.Post(Apply, null); else Apply(null);
+        // 无同步上下文时也异步派发，绝不在 RoomVoice.gate 锁内直接执行网络/播放停止逻辑。
+        if (context != null) context.Post(Apply, null); else _ = Task.Run(() => Apply(null));
     }
     bool ApplySnapshot(BgmPlayback pb, double? requestStarted = null)
     {
@@ -119,6 +126,7 @@ public sealed class BgmService : IDisposable
         if (pb.ServerTime > 0 && (requestStarted.HasValue || Playback == null || pb.Revision > Playback.Revision))
             serverOffset = pb.ServerTime - (requestStarted.HasValue ? (requestStarted.Value + clock()) / 2 : clock());
         if (Playback != null && pb.Revision == Playback.Revision) return false;
+        ClearRetryBackoff();
         Playback = pb; Changed?.Invoke(); return true;
     }
     void ReplaceAssets(List<BgmAsset> assets)
@@ -183,17 +191,39 @@ public sealed class BgmService : IDisposable
                     StopInternal();
                     var asset = Assets.FirstOrDefault(a => a.Id == pb.AssetId);
                     if (asset == null) return;
-                    var path = await EnsureCachedAsync(asset, ct);
-                    if (disposed || !localPlaybackEnabled) return;
-                    if (!ReferenceEquals(pb, Playback)) continue;
-                    if (path == null) return;
-                    BgmCache.Protect(asset.Hash); playingHash = asset.Hash;
+                    // 失败退避：避免 404/解码失败/校验失败时被 100ms 定时器打成 10Hz 无限重试风暴。
+                    string failKey = $"{asset.Id}|{OutputDeviceNumber}|{pb.Revision}";
+                    long nowTick = Environment.TickCount64;
+                    if (failedAssetKey == failKey && nowTick < retryNotBeforeTick) return;
+
+                    // 先于 EnsureCachedAsync 加引用保护，封堵下载完成到打开文件之间的缓存淘汰窗口。
+                    bool pinned = BgmCache.ValidHash(asset.Hash);
+                    if (pinned) BgmCache.Protect(asset.Hash);
+                    string? path;
+                    try { path = await EnsureCachedAsync(asset, ct); }
+                    catch { if (pinned) BgmCache.Release(asset.Hash); throw; }
+
+                    if (disposed || !localPlaybackEnabled) { if (pinned) BgmCache.Release(asset.Hash); return; }
+                    if (!ReferenceEquals(pb, Playback)) { if (pinned) BgmCache.Release(asset.Hash); continue; }
+                    if (path == null)
+                    {
+                        if (pinned) BgmCache.Release(asset.Hash);
+                        RecordRetryFailure(failKey);
+                        return;
+                    }
+                    playingHash = pinned ? asset.Hash : null;
                     try
                     {
                         player = createPlayer(path, OutputDeviceNumber); playingAsset = asset.Id;
                         player.Volume = (DuckingEnabled && ducked ? DuckGain : 1f) * Volume;
+                        ClearRetryBackoff();
                     }
-                    catch { StopInternal(); throw; }
+                    catch
+                    {
+                        StopInternal();
+                        RecordRetryFailure(failKey);
+                        throw;
+                    }
                 }
                 AlignPlayback(pb);
                 return;
@@ -201,6 +231,12 @@ public sealed class BgmService : IDisposable
         }
         catch (Exception ex) when (ex is not OperationCanceledException) { Log?.Invoke("BGM 播放失败：" + ex.Message); }
         finally { sync.Release(); }
+    }
+    void RecordRetryFailure(string key)
+    {
+        if (failedAssetKey != key) { failedAssetKey = key; failAttempts = 0; }
+        int[] backoffMs = [1000, 2000, 4000, 8000, 15000];
+        retryNotBeforeTick = Environment.TickCount64 + backoffMs[Math.Min(failAttempts++, backoffMs.Length - 1)];
     }
     // Runs independently of HTTP refresh/downloads, including while a request waits for its timeout.
     public void TickPlayback()
@@ -219,12 +255,13 @@ public sealed class BgmService : IDisposable
         double expected = ExpectedSeconds(pb);
         if (!pb.Loop && expected >= player.Duration)
         {
-            player.Pause();
-            if (player.Position < player.Duration) player.Position = player.Duration;
+            if (player.Playing) player.Pause();
             return;
         }
+        if (pb.Loop && player.Duration > 0 && expected >= player.Duration)
+            expected %= player.Duration;
         if (Math.Abs(player.Position - expected) > .3) player.Position = Math.Clamp(expected, 0, player.Duration);
-        if (pb.Status == "paused") player.Pause();
+        if (pb.Status == "paused") { if (player.Playing) player.Pause(); }
         else if (!player.Playing) player.Play();
     }
     double ExpectedSeconds(BgmPlayback pb) => BgmTiming.Position(clock() + serverOffset, pb.StartedAt, pb.OffsetMs,
@@ -369,6 +406,7 @@ public sealed class BgmService : IDisposable
         if (disposed) return;
         disposed = true; generation++;
         if (voice != null) voice.DataReceived -= OnData;
-        StopInternal(); ReplaceAssets([]); TrimCache(); http.Dispose();
+        StopInternal(); ReplaceAssets([]); TrimCache();
+        if (ownsHttp) http.Dispose();
     }
 }

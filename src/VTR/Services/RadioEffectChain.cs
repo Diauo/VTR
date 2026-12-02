@@ -21,12 +21,13 @@ public static class RadioEffectChain
     public static ISampleProvider BuildMono(ISampleProvider mono, RadioTone tone)
     {
         if (tone == RadioTone.Off) return mono;
+        int sampleRate = mono.WaveFormat.SampleRate;
         // 1) 带通：先把电话频段以外的内容切掉，这是无线电味的主要来源。
         ISampleProvider signal = mono;
-        signal = new BiQuadSampleFilter(signal, 1, () => BiQuadFilter.HighPassFilter(MicFrames.SampleRate, tone.HighPassHz, 0.7f));
-        signal = new BiQuadSampleFilter(signal, 1, () => BiQuadFilter.LowPassFilter(MicFrames.SampleRate, tone.LowPassHz, 0.7f));
+        signal = new BiQuadSampleFilter(signal, 1, () => BiQuadFilter.HighPassFilter(sampleRate, tone.HighPassHz, 0.7f));
+        signal = new BiQuadSampleFilter(signal, 1, () => BiQuadFilter.LowPassFilter(sampleRate, tone.LowPassHz, 0.7f));
         // 2) 共振峰：2 kHz 附近提一点，对讲机人声的「穿透感」就在这里。
-        signal = new BiQuadSampleFilter(signal, 1, () => BiQuadFilter.PeakingEQ(MicFrames.SampleRate, 2000f, 1.2f, tone.PeakDb));
+        signal = new BiQuadSampleFilter(signal, 1, () => BiQuadFilter.PeakingEQ(sampleRate, 2000f, 1.2f, tone.PeakDb));
         // 3) 饱和 + 位深压缩：把动态压扁，产生那种「被压过的」失真。
         if (tone.Drive > 1.0f) signal = new SaturationProvider(signal, tone.Drive, tone.CrushBits);
         // 4) 底噪：无线电不可能安静，静音时也要有嘶嘶声。
@@ -35,27 +36,37 @@ public static class RadioEffectChain
     }
 }
 
-/// <summary>预先建立各预设，切换时不触碰 mixer，也不在音频线程分配滤波器。</summary>
+/// <summary>按需惰性构建效果预设，切换时不触碰 mixer，也不在音频线程分配滤波器。</summary>
 public sealed class MutableRadioEffect : ISampleProvider
 {
-    readonly ISampleProvider source, walkie, combine;
+    readonly ISampleProvider source;
+    readonly object gate = new();
+    ISampleProvider? walkie;
+    ISampleProvider? combine;
     volatile ISampleProvider selected;
 
     public MutableRadioEffect(ISampleProvider mono, string preset)
     {
         source = mono;
-        walkie = RadioEffectChain.BuildMono(mono, RadioTone.WalkieTalkie);
-        combine = RadioEffectChain.BuildMono(mono, RadioTone.Combine);
         selected = source;
         SetPreset(preset);
     }
 
-    public void SetPreset(string preset) => selected = preset switch
+    public void SetPreset(string preset)
     {
-        "walkie" => walkie,
-        "combine" => combine,
-        _ => source,
-    };
+        if (preset == "walkie")
+        {
+            lock (gate) selected = walkie ??= RadioEffectChain.BuildMono(source, RadioTone.WalkieTalkie);
+        }
+        else if (preset == "combine")
+        {
+            lock (gate) selected = combine ??= RadioEffectChain.BuildMono(source, RadioTone.Combine);
+        }
+        else
+        {
+            selected = source;
+        }
+    }
 
     public WaveFormat WaveFormat => source.WaveFormat;
     // 每次 Read 只取一次引用，避免同一块 PCM 中途改变预设；off 直接读取原始源。
@@ -103,11 +114,20 @@ public sealed class BiQuadSampleFilter : ISampleProvider
     public int Read(float[] buffer, int offset, int count)
     {
         int read = source.Read(buffer, offset, count);
-        int channels = WaveFormat.Channels;
-        for (int i = 0; i < read; i++)
+        if (filters.Length == 1)
         {
-            var f = filters[i % channels];
-            buffer[offset + i] = f.Transform(buffer[offset + i]);
+            var f = filters[0];
+            for (int i = 0; i < read; i++)
+                buffer[offset + i] = f.Transform(buffer[offset + i]);
+        }
+        else
+        {
+            int channels = filters.Length;
+            for (int i = 0; i < read; i++)
+            {
+                var f = filters[i % channels];
+                buffer[offset + i] = f.Transform(buffer[offset + i]);
+            }
         }
         return read;
     }
@@ -119,12 +139,16 @@ public sealed class SaturationProvider : ISampleProvider
     readonly ISampleProvider source;
     readonly float drive;
     readonly int bits;
+    readonly float steps;
+    readonly float invSteps;
 
     public SaturationProvider(ISampleProvider source, float drive, int bits)
     {
         this.source = source;
         this.drive = drive;
         this.bits = Math.Clamp(bits, 2, 16);
+        steps = (1 << (this.bits - 1)) - 1;
+        invSteps = 1f / steps;
     }
 
     public WaveFormat WaveFormat => source.WaveFormat;
@@ -132,11 +156,11 @@ public sealed class SaturationProvider : ISampleProvider
     public int Read(float[] buffer, int offset, int count)
     {
         int read = source.Read(buffer, offset, count);
-        float steps = (1 << (bits - 1)) - 1;
+        bool crush = bits < 16;
         for (int i = 0; i < read; i++)
         {
-            float v = (float)Math.Tanh(buffer[offset + i] * drive);
-            if (bits < 16) v = MathF.Round(v * steps) / steps;
+            float v = MathF.Tanh(buffer[offset + i] * drive);
+            if (crush) v = MathF.Round(v * steps) * invSteps;
             buffer[offset + i] = v;
         }
         return read;

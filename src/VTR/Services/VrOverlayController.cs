@@ -110,6 +110,7 @@ public sealed class VrOverlayController : IDisposable
     private bool _hudVisible;
     private bool _hudTextureUploaded;
     private float _hudAlpha;
+    private float _lastSentHudAlpha = -1f;
     private bool _inCommsMode;
     private string _activeTriggerHand = "left";
     private long _lastHudRenderTickMs;
@@ -119,6 +120,7 @@ public sealed class VrOverlayController : IDisposable
     private bool _wristVisible;
     private bool _wristTextureUploaded;
     private float _wristAlpha;
+    private float _lastSentWristAlpha = -1f;
     private uint _boundWristDevice = OpenVR.k_unTrackedDeviceIndexInvalid;
     private HmdMatrix34_t _wristLocalTransform;
     private long _lastWristUploadTickMs;
@@ -144,8 +146,12 @@ public sealed class VrOverlayController : IDisposable
     private volatile bool _overlayReady;
     private volatile bool _hudCurrentlyActive;
     private volatile bool _wristCurrentlyActive;
+    private static readonly object InactiveRayBox = VrWristRayState.Inactive;
     private VrOverlayDebugSnapshot _debugSnapshot = VrOverlayDebugSnapshot.Empty;
-    private object _wristRayBox = VrWristRayState.Inactive;
+    private object _wristRayBox = InactiveRayBox;
+    private long _lastDebugSnapshotTickMs;
+    /// <summary>仅当桌面调试/校准弹窗打开或自动校准倒计时进行中时置为 true，避免日常游玩 100Hz 计算欧拉角与分配快照。</summary>
+    public volatile bool DebugCaptureEnabled;
     private float _lastWristPanelAngleDeg = float.NaN;
     private float _lastWristGazeAngleDeg = float.NaN;
     private float _lastWristDistanceM = float.NaN;
@@ -279,21 +285,25 @@ public sealed class VrOverlayController : IDisposable
     {
         _hudSmoother.Reset();
         _hudAlpha = 0f;
+        _lastSentHudAlpha = -1f;
         _hudVisible = false;
         _hudTextureUploaded = false;
         _inCommsMode = false;
         _hudCurrentlyActive = false;
+        _lastHudRenderTickMs = 0;
         _lastRenderedStateVersion = -1;
 
         _wristAlpha = 0f;
+        _lastSentWristAlpha = -1f;
         _wristVisible = false;
         _wristTextureUploaded = false;
         _wristCurrentlyActive = false;
         _boundWristDevice = OpenVR.k_unTrackedDeviceIndexInvalid;
+        _lastWristUploadTickMs = 0;
         _lastUploadedWristVersion = -1;
         _laserBeamVisible = false;
         _laserDotVisible = false;
-        Volatile.Write(ref _wristRayBox, VrWristRayState.Inactive);
+        Volatile.Write(ref _wristRayBox, InactiveRayBox);
     }
 
     private unsafe void InitLaserOverlays(CVROverlay overlay)
@@ -477,21 +487,26 @@ public sealed class VrOverlayController : IDisposable
         {
             HideLasers(_overlay);
             ray = VrWristRayState.Inactive;
-            Volatile.Write(ref _wristRayBox, ray);
+            if (!ReferenceEquals(Volatile.Read(ref _wristRayBox), InactiveRayBox))
+                Volatile.Write(ref _wristRayBox, InactiveRayBox);
         }
         else if (nowMs - _lastLaserTickMs >= laserIntervalMs)
         {
             _lastLaserTickMs = nowMs;
             ray = EvaluateWristRayAndLasers(_overlay, poses, hmdOk, leftIndex, rightIndex, leftTrigger, rightTrigger, leftGrip, rightGrip, cfg);
-            Volatile.Write(ref _wristRayBox, ray);
+            Volatile.Write(ref _wristRayBox, ray.Active ? ray : InactiveRayBox);
         }
         else
         {
             ray = WristRay;
         }
 
-        // 5. 更新供桌面校准/调试面板读取的实时位姿、射线与推荐角度快照
-        PublishDebugSnapshot(poses, hmdOk, leftIndex, rightIndex, leftDist, rightDist, dominantHand, cfg, ray);
+        // 5. 仅在校准/调试界面开启或自动校准倒计时期间按 ~15Hz 采样遥测快照，平时零欧拉角计算与零堆分配
+        if (DebugCaptureEnabled && (nowMs - _lastDebugSnapshotTickMs >= 66 || _lastDebugSnapshotTickMs == 0))
+        {
+            _lastDebugSnapshotTickMs = nowMs;
+            PublishDebugSnapshot(poses, hmdOk, leftIndex, rightIndex, leftDist, rightDist, dominantHand, cfg, ray);
+        }
     }
 
     private VrWristRayState EvaluateWristRayAndLasers(
@@ -888,6 +903,7 @@ public sealed class VrOverlayController : IDisposable
                 overlay.SetOverlayAlpha(_commsHandle, 0f);
                 overlay.HideOverlay(_commsHandle);
                 _hudVisible = false;
+                _lastSentHudAlpha = 0f;
                 _hudSmoother.Reset();
             }
             return;
@@ -899,7 +915,7 @@ public sealed class VrOverlayController : IDisposable
         long refreshIntervalMs = Math.Max(33, 1000 / Math.Max(1, cfg.Hud.RefreshFps));
         long stateVersion = Interlocked.Read(ref _hudStateVersion);
         bool dirty = !_hudTextureUploaded || stateVersion != _lastRenderedStateVersion;
-        bool dueForRefresh = dirty && (justAppeared || !_hudTextureUploaded || nowMs - _lastHudRenderTickMs >= refreshIntervalMs);
+        bool dueForRefresh = dirty && (justAppeared || _lastHudRenderTickMs == 0 || nowMs - _lastHudRenderTickMs >= refreshIntervalMs);
 
         if (dueForRefresh)
         {
@@ -936,7 +952,11 @@ public sealed class VrOverlayController : IDisposable
             overlay.SetOverlayTransformAbsolute(_commsHandle, ETrackingUniverseOrigin.TrackingUniverseStanding, ref mat);
         }
 
-        overlay.SetOverlayAlpha(_commsHandle, _hudAlpha);
+        if (justAppeared || MathF.Abs(_hudAlpha - _lastSentHudAlpha) > 0.002f)
+        {
+            overlay.SetOverlayAlpha(_commsHandle, _hudAlpha);
+            _lastSentHudAlpha = _hudAlpha;
+        }
         if (justAppeared)
         {
             overlay.ShowOverlay(_commsHandle);
@@ -1011,11 +1031,11 @@ public sealed class VrOverlayController : IDisposable
         bool shouldBeShown = _wristAlpha > 0.005f;
         _wristCurrentlyActive = targetAlpha > 0.005f || shouldBeShown;
 
-        // 光标已由独立 100Hz 激光覆层渲染，手背 UI 恢复按配置帧率（仅内容变更时上传）
+        // 光标已由独立 3D 激光覆层渲染，手背 UI 按配置帧率（仅内容变更时上传，失败后按帧率退避不空转）
         long nowMs = Environment.TickCount64;
         long refreshIntervalMs = Math.Max(40, 1000 / Math.Max(1, cfg.Wrist.RefreshFps));
         bool needUpload = (!_wristTextureUploaded || shouldBeShown)
-            && (nowMs - _lastWristUploadTickMs >= refreshIntervalMs || !_wristTextureUploaded || (!_wristVisible && shouldBeShown));
+            && (nowMs - _lastWristUploadTickMs >= refreshIntervalMs || _lastWristUploadTickMs == 0 || (!_wristVisible && shouldBeShown));
 
         if (needUpload)
         {
@@ -1029,11 +1049,16 @@ public sealed class VrOverlayController : IDisposable
                 overlay.SetOverlayAlpha(_wristHandle, 0f);
                 overlay.HideOverlay(_wristHandle);
                 _wristVisible = false;
+                _lastSentWristAlpha = 0f;
             }
             return;
         }
 
-        overlay.SetOverlayAlpha(_wristHandle, _wristAlpha);
+        if (!_wristVisible || MathF.Abs(_wristAlpha - _lastSentWristAlpha) > 0.002f)
+        {
+            overlay.SetOverlayAlpha(_wristHandle, _wristAlpha);
+            _lastSentWristAlpha = _wristAlpha;
+        }
         if (!_wristVisible)
         {
             overlay.ShowOverlay(_wristHandle);
@@ -1050,6 +1075,7 @@ public sealed class VrOverlayController : IDisposable
             overlay.SetOverlayAlpha(_wristHandle, 0f);
             overlay.HideOverlay(_wristHandle);
             _wristVisible = false;
+            _lastSentWristAlpha = 0f;
         }
     }
 

@@ -37,6 +37,8 @@ public sealed class VrInputService : IDisposable
 
     private const int PollIntervalMs = 10;   // PoC: 10ms 采样，便于后续统计首字延迟
     private const int MaxDevices = 64;       // k_unMaxTrackedDeviceCount
+    private static readonly uint VrEventSize = (uint)Marshal.SizeOf<VREvent_t>();
+    private static readonly uint ControllerStateSize = (uint)Marshal.SizeOf<VRControllerState_t>();
 
     /// <summary>随包发布、位于 &lt;base&gt;\data\vr\ 下的动作清单与 SteamVR 应用清单。</summary>
     public static string ManifestDirectory => Path.Combine(AppContext.BaseDirectory, "data", "vr");
@@ -317,9 +319,8 @@ public sealed class VrInputService : IDisposable
                 // 排空 OpenVR 事件队列：收到 SteamVR 退出事件时主动应答并安全释放句柄，
                 // 既防止命名空间卡在 CLOSING，也能在 SteamVR 重启后自动重连。
                 var ev = default(VREvent_t);
-                uint evSize = (uint)Marshal.SizeOf<VREvent_t>();
                 bool quitRequested = false;
-                while (sys.PollNextEvent(ref ev, evSize))
+                while (sys.PollNextEvent(ref ev, VrEventSize))
                 {
                     if ((EVREventType)ev.eventType == EVREventType.VREvent_Quit)
                     {
@@ -427,9 +428,8 @@ public sealed class VrInputService : IDisposable
         {
             var state = new VRControllerState_t();
             var pose = new TrackedDevicePose_t();
-            uint size = (uint)Marshal.SizeOf<VRControllerState_t>();
             if (sys.GetControllerStateWithPose(ETrackingUniverseOrigin.TrackingUniverseStanding,
-                    idx, ref state, size, ref pose))
+                    idx, ref state, ControllerStateSize, ref pose))
             {
                 ulong pressed = state.ulButtonPressed;
                 // k_EButton_Grip = 2, k_EButton_SteamVR_Trigger = k_EButton_Axis1 = 33

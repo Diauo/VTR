@@ -104,7 +104,7 @@ internal sealed partial class MainForm
         var by = bgm?.Playback?.By;
         state.BgmBy = bgm?.Playback?.ByCallsign ?? app.Members.FirstOrDefault(m => m.Identity == by)?.Name
             ?? app.Administration?.Online.FirstOrDefault(s => s.Identity == by || s.UserId == by)?.Callsign ?? by ?? "—";
-        state.BgmDurationMs = (float)(bgm?.Playback?.DurationMs ?? 0);
+        state.BgmDurationMs = (float)(bgm?.Playback?.DurationMs ?? (bgm?.DurationSeconds is > 0 ? bgm.DurationSeconds * 1000.0 : 0));
         // 拖动进度条期间不要让 500ms 轮询把指针位置拽回去。
         if (!state.Seeking)
         {
@@ -141,7 +141,9 @@ internal sealed partial class MainForm
                 case "previous": case "next":
                     if (bgm.Assets.Count == 0) return;
                     int index = asset == null ? -1 : bgm.Assets.IndexOf(asset);
-                    asset = bgm.Assets[(index + (action == "next" ? 1 : bgm.Assets.Count - 1) + bgm.Assets.Count) % bgm.Assets.Count];
+                    int nextIdx = index < 0 ? (action == "next" ? 0 : bgm.Assets.Count - 1)
+                        : (index + (action == "next" ? 1 : bgm.Assets.Count - 1)) % bgm.Assets.Count;
+                    asset = bgm.Assets[nextIdx];
                     state.SelectedTrack = asset.Id; await bgm.PlayAsync(asset, state.Switches.GetValueOrDefault("loop")); break;
             }
         }

@@ -77,7 +77,7 @@ internal sealed partial class MainForm : Form
         borrow.StateChanged += () => OnUi(() => { UpdatePtt(); SyncState(); });
         adminActions = new AdminActions(state, app, control, ShowToast);
         SyncOverlayPreferences();
-        control.Changed += () => OnUi(() => { UpdatePtt(); SyncState(); });
+        control.Changed += () => OnUi(() => { SyncAudioChannelKinds(); UpdatePtt(); SyncState(forceHud: true); });
         control.Toast += ShowToast;
         ptt.StateChanged += _ =>
         {
@@ -116,10 +116,11 @@ internal sealed partial class MainForm : Form
         voice.RemoteAudio += (key, pcm) =>
         {
             audio.PushRemote(key, pcm);
-            float peak = pcm.Length == 0 ? 0 : pcm.Max(sample => Math.Abs((int)sample)) / 32768f;
-            speakers[key] = (peak, DateTime.UtcNow.AddMilliseconds(150));
-            voiceActivity.PushRemoteRms(key, AudioService.RmsLevel(pcm));
-            if (peak > .005f) remoteActivity[key] = DateTime.UtcNow;
+            var (peak, rms) = MicFrames.PeakAndLevel(pcm);
+            var now = DateTime.UtcNow;
+            speakers[key] = (peak, now.AddMilliseconds(150));
+            voiceActivity.PushRemoteRms(key, rms);
+            if (peak > .005f) remoteActivity[key] = now;
         };
         audio.FrameReady += pcm => { if (ptt.IsOn) voice.PushMicFrame(pcm); };
         audio.MicLevel += level =>
@@ -138,7 +139,7 @@ internal sealed partial class MainForm : Form
             foreach (var activity in remoteActivity.Where(a => DateTime.UtcNow - a.Value > TimeSpan.FromSeconds(1))) remoteActivity.TryRemove(activity.Key, out _);
             foreach (var bgm in bgms.Values) { bgm.DuckingEnabled = state.Switches.GetValueOrDefault("duck"); bgm.Volume = state.Sliders["volume"] / 100; bgm.SetDucked(BgmDucking.ShouldDuck(bgm.ChannelId, ptt.IsOn, app.TxChannelId, remoteActivity, DateTime.UtcNow)); bgm.TickPlayback(); }
             if (DateTime.UtcNow - lastBgmRefresh >= TimeSpan.FromMilliseconds(100)) { lastBgmRefresh = DateTime.UtcNow; _ = RefreshBgmsAsync(); }
-            if (DateTime.UtcNow - lastLevels >= TimeSpan.FromMilliseconds(200)) { lastLevels = DateTime.UtcNow; SyncState(); }
+            if (DateTime.UtcNow - lastLevels >= TimeSpan.FromMilliseconds(200)) { lastLevels = DateTime.UtcNow; SyncState(forceHud: false); }
             if (vr.Overlay.WantsHudUpdates) PushHudState(force: false);
             TickWristRayInput();
             if (vr.Overlay.WantsWristUpdates) PushWristMirror(force: false);
@@ -220,7 +221,6 @@ internal sealed partial class MainForm : Form
                 else if (dragging.Action == "roles-channel-scroll") state.RoleChannelScroll = (int)MathF.Round(Math.Clamp((e.Y / ScaleFactor - dragging.Bounds.Top) / dragging.Bounds.Height, 0, 1) * dragging.Max);
                 else if (dragging.Action == "bgm-seek") state.BgmProgress = Math.Clamp((e.X / ScaleFactor - dragging.Bounds.Left) / dragging.Bounds.Width, 0, 1);
                 else state.Drag(dragging, e.X / ScaleFactor);
-                if (dragging.Value == "cache") ApplyBgmCacheLimit();
                 if (dragging.Value.StartsWith("ovl-")) SaveOverlaySlidersAndToggles(liveDrag: true);
                 Invalidate(); return;
             }
@@ -403,7 +403,12 @@ internal sealed partial class MainForm : Form
         else action();
     }
     void ShowToast(string message) { state.Toast = message; state.ToastUntil = DateTime.UtcNow.AddSeconds(3); Invalidate(); }
-    void SyncState()
+    void SyncAudioChannelKinds()
+    {
+        audio.SetBroadcastChannels(app.Channels.Where(c => c.Kind == "broadcast").Select(c => c.Id));
+        audio.SetVoiceChannels(app.Channels.Where(c => c.Kind != "broadcast").Select(c => c.Id));
+    }
+    void SyncState(bool forceHud = true)
     {
         if (shuttingDown) return;
         if (app.Reconnecting) { FinishEdit(); ReleasePointer(); state.CloseMenu(); }
@@ -413,13 +418,11 @@ internal sealed partial class MainForm : Form
         state.RoomStatus = currentRecipe == null ? "talk 0 / listen 0 / bindings 0" :
             $"talk {(currentRecipe.Talk != null && connected.Contains(currentRecipe.Talk.ChannelId) ? 1 : 0)} / listen {(currentRecipe.Listen ?? []).DistinctBy(r => r.ChannelId).Count(r => connected.Contains(r.ChannelId))} / bindings {currentRecipe.Bindings.DistinctBy(r => r.ChannelId).Count(r => connected.Contains(r.ChannelId))}";
         state.MediaReconnecting = app.Connected && connected.Count < voice.RoomCount;
-        audio.SetBroadcastChannels(app.Channels.Where(c => c.Kind == "broadcast").Select(c => c.Id));
-        audio.SetVoiceChannels(app.Channels.Where(c => c.Kind != "broadcast").Select(c => c.Id));
         LiveShell.Sync(state, app, m => speakers.TryGetValue(m.ChannelId + "|" + m.Identity, out var sample) && sample.Until > DateTime.UtcNow ? sample.Peak : 0);
         // 广播页只能从广播频道进入；离开广播就回大厅（v1.5）。
         if (state.Page == "broadcast" && !(state.IsBroadcast && state.Listening)) state.Page = "lobby";
         SyncBgmView();
-        PushHudState(force: true);
+        PushHudState(force: forceHud);
         if (state.Modal == "vr-overlay") TickOverlayDebugUi();
         Invalidate();
     }
@@ -711,9 +714,11 @@ internal sealed partial class MainForm : Form
         }
         if (clicked is not null && !clicked.Hold && dragging is null && clicked.Bounds.Contains(e.X / ScaleFactor, e.Y / ScaleFactor)) Activate(clicked, (ModifierKeys & Keys.Shift) != 0, (ModifierKeys & Keys.Control) != 0);
         bool saveMapping = dragging?.Action == "slider" && dragging.Value is "enter" or "exit" or "debounce";
+        bool saveCache = dragging?.Action == "slider" && dragging.Value == "cache";
         bool saveOverlay = dragging?.Action == "slider" && dragging.Value.StartsWith("ovl-");
         ReleasePointer();
         if (saveMapping) SaveMappingPreferences();
+        if (saveCache) ApplyBgmCacheLimit();
         if (saveOverlay) SaveOverlaySlidersAndToggles(liveDrag: false);
         Invalidate();
     }

@@ -41,16 +41,21 @@ internal sealed class VrActionInput
     const float TriggerPressThreshold = 0.55f;
     const float GripPressThreshold = 0.35f;
 
+    static readonly uint ActiveSetSize = (uint)Marshal.SizeOf<VRActiveActionSet_t>();
+    static readonly uint DigitalDataSize = (uint)Marshal.SizeOf<InputDigitalActionData_t>();
+    static readonly uint AnalogDataSize = (uint)Marshal.SizeOf<InputAnalogActionData_t>();
+
     readonly CVRInput _input;
     readonly ulong _triggerLeft, _triggerRight, _gripLeft, _gripRight;
     readonly ulong _gripLeftPressed, _gripRightPressed;
     readonly ulong _stickLeft, _stickRight;
     readonly VRActiveActionSet_t[] _active;
-    readonly int _setSize = Marshal.SizeOf<VRActiveActionSet_t>();
+    EVRInputError _lastUpdateError = EVRInputError.None;
+    volatile string _error = "";
 
     public bool Ready { get; private set; }
     /// <summary>运行期失败原因（已去重）。空串表示正常。</summary>
-    public string Error { get; private set; } = "";
+    public string Error => _error;
     /// <summary>是否有动作收到过非零值，用于区分「绑错」与「没按」。</summary>
     public bool AnyInputSeen { get; private set; }
 
@@ -143,13 +148,17 @@ internal sealed class VrActionInput
         if (!Ready) return false;
         try
         {
-            var e = _input.UpdateActionState(_active, (uint)_setSize);
-            if (e == EVRInputError.None) { ClearError(); return true; }
+            var e = _input.UpdateActionState(_active, ActiveSetSize);
+            if (e == EVRInputError.None) { _lastUpdateError = EVRInputError.None; ClearError(); return true; }
             // NoActiveActionSet 在 SteamVR 退出/切场景时是常态，不算硬故障。
-            if (e != EVRInputError.NoActiveActionSet) SetError("更新动作状态失败: " + e);
+            if (e != EVRInputError.NoActiveActionSet && e != _lastUpdateError)
+            {
+                _lastUpdateError = e;
+                SetError("更新动作状态失败: " + e);
+            }
             return false;
         }
-        catch (Exception ex) { SetError("更新动作状态异常: " + ex.Message); return false; }
+        catch (Exception ex) { _lastUpdateError = EVRInputError.None; SetError("更新动作状态异常: " + ex.Message); return false; }
     }
 
     /// <summary>
@@ -186,7 +195,7 @@ internal sealed class VrActionInput
         if (action == 0) return false;
         var data = new InputDigitalActionData_t();
         var e = _input.GetDigitalActionData(action, ref data,
-            (uint)Marshal.SizeOf<InputDigitalActionData_t>(), OpenVR.k_ulInvalidInputValueHandle);
+            DigitalDataSize, OpenVR.k_ulInvalidInputValueHandle);
         if (e != EVRInputError.None) return false;
         return data.bActive && data.bState;
     }
@@ -196,22 +205,22 @@ internal sealed class VrActionInput
         if (action == 0) return 0f;
         var data = new InputAnalogActionData_t();
         var e = _input.GetAnalogActionData(action, ref data,
-            (uint)Marshal.SizeOf<InputAnalogActionData_t>(), OpenVR.k_ulInvalidInputValueHandle);
+            AnalogDataSize, OpenVR.k_ulInvalidInputValueHandle);
         if (e != EVRInputError.None) return 0f;
         return data.bActive ? data.x : 0f;
     }
 
     void SetError(string message)
     {
-        if (Error == message) return;
-        Error = message;
+        if (_error == message) return;
+        _error = message;
         Log.Warn("VR 动作层: " + message);
     }
 
     void ClearError()
     {
-        if (Error.Length == 0) return;
-        Error = "";
+        if (_error.Length == 0) return;
+        _error = "";
     }
 
     public readonly record struct Hands(

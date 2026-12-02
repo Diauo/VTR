@@ -41,6 +41,11 @@ public sealed class VrHudRenderer : IDisposable
     private readonly Font _fontSpeaker;
     private readonly Font _fontHintKey;
     private readonly Font _fontHintLabel;
+    private readonly StringFormat _fmtNear;
+    private readonly StringFormat _fmtCenter;
+    private readonly StringFormat _fmtTypographic;
+    private readonly SolidBrush _scratchBrush = new(Color.White);
+    private readonly Pen _scratchPen = new(Color.White, 1f);
 
     // 战术夜视仪友好调色板
     private static readonly Color TacGreen = Color.FromArgb(104, 224, 158);
@@ -63,6 +68,32 @@ public sealed class VrHudRenderer : IDisposable
         _fontSpeaker = new Font("Microsoft YaHei UI", 16f, FontStyle.Regular, GraphicsUnit.Pixel);
         _fontHintKey = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold, GraphicsUnit.Pixel);
         _fontHintLabel = new Font("Microsoft YaHei UI", 13.5f, FontStyle.Regular, GraphicsUnit.Pixel);
+        _fmtNear = new StringFormat(StringFormatFlags.NoWrap)
+        {
+            Trimming = StringTrimming.EllipsisCharacter,
+            Alignment = StringAlignment.Near,
+            LineAlignment = StringAlignment.Center,
+        };
+        _fmtCenter = new StringFormat(StringFormatFlags.NoWrap)
+        {
+            Trimming = StringTrimming.EllipsisCharacter,
+            Alignment = StringAlignment.Center,
+            LineAlignment = StringAlignment.Center,
+        };
+        _fmtTypographic = (StringFormat)StringFormat.GenericTypographic.Clone();
+    }
+
+    private SolidBrush Brush(Color c)
+    {
+        _scratchBrush.Color = c;
+        return _scratchBrush;
+    }
+
+    private Pen Pen(Color c, float width = 1f)
+    {
+        _scratchPen.Color = c;
+        _scratchPen.Width = width;
+        return _scratchPen;
     }
 
     /// <summary>计算容纳全部发声人所需的画布高度（不低于基础高度，向上按 64px 桶对齐，防止频繁重建纹理）。</summary>
@@ -198,8 +229,7 @@ public sealed class VrHudRenderer : IDisposable
         float mainY = rect.Y + 50f;
         float mainH = 40f;
         Color barColor = s.Transmitting ? TacRed : s.TxConnecting ? TacAmber : s.CurrentChannelColor;
-        using (var barBrush = new SolidBrush(barColor))
-            g.FillRectangle(barBrush, x, mainY + 4f, 4.5f, mainH - 8f);
+        g.FillRectangle(Brush(barColor), x, mainY + 4f, 4.5f, mainH - 8f);
 
         float badgeReserve = 96f;
         string currentTitle = string.IsNullOrEmpty(s.CurrentChannelName) ? "无发射目标" : s.CurrentChannelName;
@@ -239,8 +269,7 @@ public sealed class VrHudRenderer : IDisposable
         DrawText(g, nextText, _fontChannelSub, TextMuted, new RectangleF(x + 12f, rect.Y + 92f, w - 120f, 22f));
 
         // 细分隔线
-        using (var sepPen = new Pen(Color.FromArgb(55, 160, 195, 175), 1f))
-            g.DrawLine(sepPen, x, rect.Y + 118f, rect.Right - 18f, rect.Y + 118f);
+        g.DrawLine(Pen(Color.FromArgb(55, 160, 195, 175), 1f), x, rect.Y + 118f, rect.Right - 18f, rect.Y + 118f);
 
         // 底部紧凑监听频道列表（带频道标识色）
         DrawListeningStrip(g, s.ListeningChannels, new RectangleF(x, rect.Y + 123f, w, 24f));
@@ -280,18 +309,15 @@ public sealed class VrHudRenderer : IDisposable
             Color fill = ch.IsTransmit
                 ? Color.FromArgb(55, ch.AccentColor.R, ch.AccentColor.G, ch.AccentColor.B)
                 : Color.FromArgb(26, 255, 255, 255);
-            using (var b = new SolidBrush(fill))
-                g.FillRectangle(b, chipRect);
+            g.FillRectangle(Brush(fill), chipRect);
 
             if (ch.IsTransmit)
             {
-                using var p = new Pen(Color.FromArgb(190, ch.AccentColor), 1f);
-                g.DrawRectangle(p, chipRect.X, chipRect.Y, chipRect.Width, chipRect.Height);
+                g.DrawRectangle(Pen(Color.FromArgb(190, ch.AccentColor), 1f), chipRect.X, chipRect.Y, chipRect.Width, chipRect.Height);
             }
 
             // 频道标识色点
-            using (var dotBrush = new SolidBrush(ch.AccentColor))
-                g.FillRectangle(dotBrush, chipRect.X + 5f, chipRect.Y + 6f, 4f, chipRect.Height - 12f);
+            g.FillRectangle(Brush(ch.AccentColor), chipRect.X + 5f, chipRect.Y + 6f, 4f, chipRect.Height - 12f);
 
             DrawText(g, label, _fontSmall, ch.IsTransmit ? TextBright : TextDim,
                 new RectangleF(chipRect.X + 12f, chipRect.Y, chipRect.Width - 14f, chipRect.Height));
@@ -334,12 +360,10 @@ public sealed class VrHudRenderer : IDisposable
             Color accent = Color.FromArgb(a255, sp.ChannelColor.R, sp.ChannelColor.G, sp.ChannelColor.B);
 
             // 轻微单行衬条
-            using (var rowBg = new SolidBrush(Color.FromArgb((int)(34 * alphaFactor), sp.ChannelColor.R, sp.ChannelColor.G, sp.ChannelColor.B)))
-                g.FillRectangle(rowBg, rowRect);
+            g.FillRectangle(Brush(Color.FromArgb((int)(34 * alphaFactor), sp.ChannelColor.R, sp.ChannelColor.G, sp.ChannelColor.B)), rowRect);
 
             // 左侧频道标识色竖条
-            using (var bar = new SolidBrush(accent))
-                g.FillRectangle(bar, rowRect.X, rowRect.Y + 4f, 3.5f, rowRect.Height - 8f);
+            g.FillRectangle(Brush(accent), rowRect.X, rowRect.Y + 4f, 3.5f, rowRect.Height - 8f);
 
             // [频道] 标牌
             string chTag = "[" + Truncate(sp.ChannelName, 6) + "]";
@@ -364,7 +388,7 @@ public sealed class VrHudRenderer : IDisposable
         }
     }
 
-    private static void DrawWaveformBars(Graphics g, RectangleF area, float[] bars, Color accent, float alphaFactor, bool isTail)
+    private void DrawWaveformBars(Graphics g, RectangleF area, float[] bars, Color accent, float alphaFactor, bool isTail)
     {
         int n = bars.Length > 0 ? bars.Length : VoiceActivityTracker.WaveformBars;
         float gap = 4f;
@@ -372,8 +396,7 @@ public sealed class VrHudRenderer : IDisposable
         float centerY = area.Y + area.Height * 0.5f;
 
         // 中心静噪基线
-        using (var basePen = new Pen(Color.FromArgb((int)(70 * alphaFactor), accent.R, accent.G, accent.B), 1f))
-            g.DrawLine(basePen, area.X, centerY, area.Right, centerY);
+        g.DrawLine(Pen(Color.FromArgb((int)(70 * alphaFactor), accent.R, accent.G, accent.B), 1f), area.X, centerY, area.Right, centerY);
 
         for (int i = 0; i < n; i++)
         {
@@ -388,8 +411,7 @@ public sealed class VrHudRenderer : IDisposable
             int b = (int)(accent.B + (255 - accent.B) * v * 0.30f);
             int a = (int)Math.Clamp(alphaFactor * (isTail ? 120f : 170f + v * 85f), 0f, 255f);
 
-            using var brush = new SolidBrush(Color.FromArgb(a, r, gr, b));
-            g.FillRectangle(brush, bx, by, barW, bh);
+            g.FillRectangle(Brush(Color.FromArgb(a, r, gr, b)), bx, by, barW, bh);
         }
     }
 
@@ -433,10 +455,8 @@ public sealed class VrHudRenderer : IDisposable
                 ? Color.FromArgb(255, 16, 20, 18)
                 : Color.FromArgb(itemA, TacGreen.R, TacGreen.G, TacGreen.B);
 
-            using (var bg = new SolidBrush(keyBg))
-                g.FillRectangle(bg, keyRect);
-            using (var pen = new Pen(keyBorder, 1f))
-                g.DrawRectangle(pen, keyRect.X, keyRect.Y, keyRect.Width, keyRect.Height);
+            g.FillRectangle(Brush(keyBg), keyRect);
+            g.DrawRectangle(Pen(keyBorder, 1f), keyRect.X, keyRect.Y, keyRect.Width, keyRect.Height);
 
             DrawTextCentered(g, keyChip, _fontHintKey, keyFg, keyRect);
 
@@ -451,17 +471,16 @@ public sealed class VrHudRenderer : IDisposable
     }
 
     /// <summary>去大边框：仅绘制局部深黑半透明衬底 + 四角战术取景框角标。</summary>
-    private static void DrawTacticalBlock(Graphics g, RectangleF rect, int backdropAlpha, Color cornerAccent, float cornerSize)
+    private void DrawTacticalBlock(Graphics g, RectangleF rect, int backdropAlpha, Color cornerAccent, float cornerSize)
     {
-        using (var bg = new SolidBrush(Color.FromArgb(Math.Clamp(backdropAlpha, 0, 255), 10, 15, 13)))
-            g.FillRectangle(bg, rect);
+        g.FillRectangle(Brush(Color.FromArgb(Math.Clamp(backdropAlpha, 0, 255), 10, 15, 13)), rect);
 
         // 极细内部顶边微光，提升夜间层次感
-        using (var topPen = new Pen(Color.FromArgb(Math.Min(65, (int)cornerAccent.A), cornerAccent.R, cornerAccent.G, cornerAccent.B), 1f))
-            g.DrawLine(topPen, rect.X + cornerSize, rect.Y, rect.Right - cornerSize, rect.Y);
+        g.DrawLine(Pen(Color.FromArgb(Math.Min(65, (int)cornerAccent.A), cornerAccent.R, cornerAccent.G, cornerAccent.B), 1f),
+            rect.X + cornerSize, rect.Y, rect.Right - cornerSize, rect.Y);
 
         // 四角 L 形取景框角标
-        using var pen = new Pen(cornerAccent, 2f);
+        var pen = Pen(cornerAccent, 2f);
         float x0 = rect.X, y0 = rect.Y, x1 = rect.Right, y1 = rect.Bottom, c = cornerSize;
         g.DrawLine(pen, x0, y0, x0 + c, y0); g.DrawLine(pen, x0, y0, x0, y0 + c);
         g.DrawLine(pen, x1, y0, x1 - c, y0); g.DrawLine(pen, x1, y0, x1, y0 + c);
@@ -473,49 +492,31 @@ public sealed class VrHudRenderer : IDisposable
     {
         if (filled)
         {
-            using var bg = new SolidBrush(color);
-            g.FillRectangle(bg, rect);
+            g.FillRectangle(Brush(color), rect);
             DrawTextCentered(g, text, _fontBadge, Color.FromArgb(255, 18, 18, 18), rect);
         }
         else
         {
-            using var bg = new SolidBrush(Color.FromArgb(40, color.R, color.G, color.B));
-            g.FillRectangle(bg, rect);
-            using var pen = new Pen(color, 1.5f);
-            g.DrawRectangle(pen, rect.X, rect.Y, rect.Width, rect.Height);
+            g.FillRectangle(Brush(Color.FromArgb(40, color.R, color.G, color.B)), rect);
+            g.DrawRectangle(Pen(color, 1.5f), rect.X, rect.Y, rect.Width, rect.Height);
             DrawTextCentered(g, text, _fontBadge, color, rect);
         }
     }
 
-    private static void DrawText(Graphics g, string text, Font font, Color color, RectangleF bounds)
+    private void DrawText(Graphics g, string text, Font font, Color color, RectangleF bounds)
     {
         if (bounds.Width <= 2f || bounds.Height <= 2f) return;
-        using var brush = new SolidBrush(color);
-        using var fmt = new StringFormat(StringFormatFlags.NoWrap)
-        {
-            Trimming = StringTrimming.EllipsisCharacter,
-            Alignment = StringAlignment.Near,
-            LineAlignment = StringAlignment.Center,
-        };
-        g.DrawString(text, font, brush, bounds, fmt);
+        g.DrawString(text, font, Brush(color), bounds, _fmtNear);
     }
 
-    private static void DrawTextCentered(Graphics g, string text, Font font, Color color, RectangleF bounds)
+    private void DrawTextCentered(Graphics g, string text, Font font, Color color, RectangleF bounds)
     {
-        using var brush = new SolidBrush(color);
-        using var fmt = new StringFormat(StringFormatFlags.NoWrap)
-        {
-            Trimming = StringTrimming.EllipsisCharacter,
-            Alignment = StringAlignment.Center,
-            LineAlignment = StringAlignment.Center,
-        };
-        g.DrawString(text, font, brush, bounds, fmt);
+        g.DrawString(text, font, Brush(color), bounds, _fmtCenter);
     }
 
-    private static float MeasureWidth(Graphics g, string text, Font font)
+    private float MeasureWidth(Graphics g, string text, Font font)
     {
-        using var fmt = StringFormat.GenericTypographic;
-        return g.MeasureString(text, font, 1000, fmt).Width;
+        return g.MeasureString(text, font, 1000, _fmtTypographic).Width;
     }
 
     private static string Truncate(string s, int maxChars) =>
@@ -578,5 +579,10 @@ public sealed class VrHudRenderer : IDisposable
         _fontSpeaker.Dispose();
         _fontHintKey.Dispose();
         _fontHintLabel.Dispose();
+        _fmtNear.Dispose();
+        _fmtCenter.Dispose();
+        _fmtTypographic.Dispose();
+        _scratchBrush.Dispose();
+        _scratchPen.Dispose();
     }
 }

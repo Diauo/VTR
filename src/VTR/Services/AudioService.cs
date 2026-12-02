@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using NAudio.Wave;
 using NAudio.Wave.SampleProviders;
@@ -127,17 +128,6 @@ public sealed class AudioService : IDisposable
         public required PanningSampleProvider Provider;
         public required MutableRadioEffect Effect;
     }
-
-    // 诊断计数：界面上直接看得到，省得每次靠猜
-    private long _rxFrames;
-    private long _rxVoice;
-    private float _rxPeak;
-    private long _rxDropped;
-
-    public long RxFrames => Interlocked.Read(ref _rxFrames);
-    public long RxVoiceFrames => Interlocked.Read(ref _rxVoice);
-    public long RxDropped => Interlocked.Read(ref _rxDropped);
-    public float RxPeak => _rxPeak;
 
     /// <summary>每 20ms 一帧的麦克风 PCM（无论 PTT 状态都会持续产生）。</summary>
     public event Action<short[]>? FrameReady;
@@ -397,7 +387,6 @@ public sealed class AudioService : IDisposable
             try { o.Dispose(); } catch { }
         }
         lock (_mixGate) { _remote.Clear(); _mixer = null; }
-        _rxPeak = 0f;
     }
 
     /// <summary>
@@ -455,33 +444,20 @@ public sealed class AudioService : IDisposable
                 ch = EnsureRemoteLocked(id);
             }
         }
-        if (ch is null)
+        if (ch is null) return;
+
+        int byteCount = samples.Length * 2;
+        byte[] rented = ArrayPool<byte>.Shared.Rent(byteCount);
+        try
         {
-            Interlocked.Increment(ref _rxDropped);
-            return;
+            Buffer.BlockCopy(samples, 0, rented, 0, byteCount);
+            ch.Buffer.AddSamples(rented, 0, byteCount);
         }
-
-        var bytes = new byte[samples.Length * 2];
-        Buffer.BlockCopy(samples, 0, bytes, 0, bytes.Length);
-        try { ch.Buffer.AddSamples(bytes, 0, bytes.Length); } catch { }
-
-        float peak = 0f;
-        for (int i = 0; i < samples.Length; i++)
+        catch { }
+        finally
         {
-            float a = Math.Abs((int)samples[i]) / 32768f;
-            if (a > peak) peak = a;
+            ArrayPool<byte>.Shared.Return(rented);
         }
-        Interlocked.Increment(ref _rxFrames);
-        if (peak > 0.005f) Interlocked.Increment(ref _rxVoice);
-        if (peak > _rxPeak) _rxPeak = peak;
-    }
-
-    public void ResetStats()
-    {
-        Interlocked.Exchange(ref _rxFrames, 0);
-        Interlocked.Exchange(ref _rxVoice, 0);
-        Interlocked.Exchange(ref _rxDropped, 0);
-        _rxPeak = 0f;
     }
 
     /// <summary>
@@ -600,7 +576,20 @@ public sealed class AudioService : IDisposable
             {
                 if (!ReferenceEquals(sender, _capture)) return;
                 MicLevel?.Invoke(RmsLevel(pcm));
-                if (MonitorMic) _monitorBuf?.AddSamples(ShortToBytes(pcm), 0, pcm.Length * 2);
+                if (MonitorMic && _monitorBuf is { } monBuf)
+                {
+                    int byteCount = pcm.Length * 2;
+                    byte[] rented = ArrayPool<byte>.Shared.Rent(byteCount);
+                    try
+                    {
+                        Buffer.BlockCopy(pcm, 0, rented, 0, byteCount);
+                        monBuf.AddSamples(rented, 0, byteCount);
+                    }
+                    finally
+                    {
+                        ArrayPool<byte>.Shared.Return(rented);
+                    }
+                }
                 FrameReady?.Invoke(pcm);
             }
         }
@@ -608,13 +597,6 @@ public sealed class AudioService : IDisposable
         {
             CaptureFailed?.Invoke("麦克风采集异常：" + ex.Message);
         }
-    }
-
-    static byte[] ShortToBytes(short[] samples)
-    {
-        var bytes = new byte[samples.Length * 2];
-        Buffer.BlockCopy(samples, 0, bytes, 0, bytes.Length);
-        return bytes;
     }
 
     private static string Name(int count, int index, Func<int, string> get)
