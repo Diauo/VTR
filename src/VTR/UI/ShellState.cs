@@ -205,6 +205,7 @@ public class ShellState
     public readonly Dictionary<string, string> Fields = new()
     {
         ["address"] = "http://127.0.0.1:49061", ["callsign"] = "", ["token"] = "", ["username"] = "", ["password"] = "",
+        ["password2"] = "", ["old_password"] = "", ["new_password"] = "", ["new_password2"] = "",
         ["role-name"] = "", ["role-description"] = "", ["channel-name"] = "", ["description"] = "", ["capacity"] = "80", ["file"] = "", ["file-size"] = "",
     };
     public readonly Dictionary<string, string> Choices = new()

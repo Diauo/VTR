@@ -105,9 +105,8 @@ public sealed unsafe class VrD3D11Device : IDisposable
 
     internal static void ReleaseCom(ref IntPtr comPtr)
     {
-        IntPtr p = comPtr;
+        IntPtr p = Interlocked.Exchange(ref comPtr, IntPtr.Zero);
         if (p == IntPtr.Zero) return;
-        comPtr = IntPtr.Zero;
         try
         {
             var vtbl = *(void***)p;

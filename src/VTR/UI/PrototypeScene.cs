@@ -519,11 +519,14 @@ public static class PrototypeScene
         c.Line(cx, yy + 23, lx, yy + 59); c.Line(cx, yy + 23, rx, yy + 59);
         c.Circle(cx, yy + 20, 13); c.Circle(lx, yy + 60, 10); c.Circle(rx, yy + 60, 10);
         c.Label(s.Live == null ? "HMD 有效" : s.VrReady ? "HMD 有效" : "HMD 无效", cx + 20, yy + 4, 104, 24, 12);
-        c.Label(s.Live == null ? "左手 有效" : s.LeftDistance.HasValue ? "左手 有效" : "左手 无效", lx - 44, yy + 64, 100, 18, 12); c.Label(s.Live == null ? "右手 无效" : s.RightDistance.HasValue ? "右手 有效" : "右手 无效", rx - 20, yy + 64, 100, 18, 12, Scene.Muted);
-        c.Dot(lx - 56, yy + 73); c.Dot(rx - 32, yy + 73, false, false);
+        bool leftValid = s.Live == null || s.LeftDistance.HasValue;
+        bool rightValid = s.Live != null && s.RightDistance.HasValue;
+        c.Label(s.Live == null ? "左手 有效" : leftValid ? "左手 有效" : "左手 无效", lx - 44, yy + 64, 100, 18, 12, leftValid ? Scene.Text : Scene.Muted);
+        c.Label(s.Live == null ? "右手 无效" : rightValid ? "右手 有效" : "右手 无效", rx - 20, yy + 64, 100, 18, 12, rightValid ? Scene.Text : Scene.Muted);
+        c.Dot(lx - 56, yy + 73, leftValid, leftValid); c.Dot(rx - 32, yy + 73, rightValid, rightValid);
         c.Label(s.Live == null ? "0.18m" : s.LeftDistance is float left ? left.ToString("0.00") + "m" : "—", lx - 24, yy + 24, 72, 24, 12); c.Label(s.Live == null ? "0.34m" : s.RightDistance is float right ? right.ToString("0.00") + "m" : "—", rx - 24, yy + 24, 72, 24, 12);
         c.Label("每项功能只能绑定一只手；近距离为前提", x, y + 166, w, 18, 12);
-        c.Label("（进入 0.20m / 退出 0.28m）", x, y + 184, w, 18, 12);
+        c.Label($"（进入 {s.Number("enter")} / 退出 {s.Number("exit")}）", x, y + 184, w, 18, 12);
         MappingHeader(c, x, y + 202, w, "功能");
         string[] functions = ["发射", "向前循环切换", "向后循环切换"];
         for (int i = 0; i < functions.Length; i++) MappingRow(c, s, x, y + 226 + i * 24, w, functions[i], "map:" + functions[i]);
@@ -957,7 +960,7 @@ public static class PrototypeScene
     // Shared geometry keeps hover treatment aligned with the production mapping rows.
     public static string MappingHover(ShellState s, float x, float y, float width)
     {
-        if (s.Page != "vr" || s.Modal.Length > 0 || s.MenuKey.Length > 0 || x < 256 || x >= width - 276) return "";
+        if (s.Page != "vr" || s.Modal.Length > 0 || s.MenuKey.Length > 0 || x < 296 || x >= width - 276) return "";
         if (y >= 282 && y < 378) return new[] { "map:发射", "map:向前循环切换", "map:向后循环切换", "temporary-function" }[(int)((y - 282) / 24)];
         int row = (int)((y - 406) / 28);
         if (y >= 406 && row < 2 && row + s.TemporaryScroll < s.TemporaryChannels.Count) return "temp:" + s.TemporaryChannels[row + s.TemporaryScroll];

@@ -54,9 +54,15 @@ public sealed class VrInputService : IDisposable
     private volatile string ActionInputErrorReported = "";
 
     /// <summary>按键来源的短标签，直接显示在 VR 调试行上。</summary>
-    public string KeySourceLabel => !_initialized ? "—"
-        : _actions?.Ready == true ? (_actions.Error.Length > 0 ? "动作层(异常)" : "动作层")
-        : "legacy";
+    public string KeySourceLabel
+    {
+        get
+        {
+            if (!IsInitialized) return "—";
+            var actions = _actions;
+            return actions?.Ready == true ? (actions.Error.Length > 0 ? "动作层(异常)" : "动作层") : "legacy";
+        }
+    }
 
     /// <summary>注册/清单的一次性说明，供 VR 页显示（空串表示无需提示）。</summary>
     public string RegistrationNote { get; private set; } = "";
@@ -109,6 +115,7 @@ public sealed class VrInputService : IDisposable
         _backoffMs = 500;
         NeedsElevation = false;
         NeedsSteamVrRestart = false;
+        NeedsInteractiveSession = false;
     }
 
     public void Stop()
@@ -307,6 +314,33 @@ public sealed class VrInputService : IDisposable
                 lock (_gate) sys = _system;
                 if (sys is null) { ready = false; continue; }
 
+                // 排空 OpenVR 事件队列：收到 SteamVR 退出事件时主动应答并安全释放句柄，
+                // 既防止命名空间卡在 CLOSING，也能在 SteamVR 重启后自动重连。
+                var ev = default(VREvent_t);
+                uint evSize = (uint)Marshal.SizeOf<VREvent_t>();
+                bool quitRequested = false;
+                while (sys.PollNextEvent(ref ev, evSize))
+                {
+                    if ((EVREventType)ev.eventType == EVREventType.VREvent_Quit)
+                    {
+                        try { sys.AcknowledgeQuit_Exiting(); } catch { }
+                        quitRequested = true;
+                        break;
+                    }
+                }
+                if (quitRequested)
+                {
+                    Log.Info("收到 SteamVR VREvent_Quit，主动释放 OpenVR 会话并等待重连");
+                    ready = false;
+                    _actions = null;
+                    try { Overlay.OnSessionShutdown(); } catch { }
+                    try { OpenVR.ShutdownInternal(); } catch { }
+                    lock (_gate) { _system = null; _initialized = false; }
+                    Updated?.Invoke(Empty("SteamVR 已退出，等待重连"));
+                    Thread.Sleep(500);
+                    continue;
+                }
+
                 sys.GetDeviceToAbsoluteTrackingPose(
                     ETrackingUniverseOrigin.TrackingUniverseStanding, 0f, poses);
 
@@ -351,6 +385,7 @@ public sealed class VrInputService : IDisposable
             {
                 LastError = ex.Message;
                 ready = false;
+                _actions = null;
                 // 唯一允许 Shutdown 的地方之一：本线程持有的会话出问题时
                 try { Overlay.OnSessionShutdown(); } catch { }
                 try { OpenVR.ShutdownInternal(); } catch { }
@@ -366,6 +401,7 @@ public sealed class VrInputService : IDisposable
         // 会话」时调用，且失败也只是记录——进程退出时 OS 会回收句柄，比卡住用户强。
         if (ready)
         {
+            _actions = null;
             try { Overlay.OnSessionShutdown(); } catch { }
             try { OpenVR.ShutdownInternal(); } catch { }
             lock (_gate) { _system = null; _initialized = false; }
@@ -432,30 +468,38 @@ public sealed class VrInputService : IDisposable
     private const int ErrorAccessDenied = 5;
     private const int ErrorPipeBusy = 231;
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateFileW(
+        string lpFileName, uint dwDesiredAccess, uint dwShareMode,
+        IntPtr lpSecurityAttributes, uint dwCreationDisposition, uint dwFlagsAndAttributes, IntPtr hTemplateFile);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
     /// <summary>
-    /// 探测 SteamVR 命名空间入口的实际状态。
-    /// WaitNamedPipe 分不清"没有这个管道"和"管道在但不可连接"，
-    /// CreateFile 的错误码可以：231=实例存在但连不上（多半卡在 CLOSING），2=根本不存在，5=权限。
+    /// 探测 SteamVR 命名空间入口的实际状态（仅以 dwDesiredAccess=0 查询元数据，不建立/中断真实读写管道实例）。
     /// </summary>
     public static string ProbeNamespace()
     {
         try
         {
-            using var h = File.Open(@"\\.\pipe\SteamVR_Namespace",
-                FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-            return "可连接";
-        }
-        catch (IOException notFound) when ((notFound.HResult & 0xFFFF) == ErrorFileNotFound)
-        {
-            return "不存在（vrserver 没在监听）";
-        }
-        catch (IOException busy) when ((busy.HResult & 0xFFFF) == ErrorPipeBusy)
-        {
-            return "实例存在但不可连接（CLOSING/卡死）";
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return "拒绝访问（权限不足）";
+            const uint openExisting = 3;
+            const uint shareReadWrite = 0x00000003;
+            IntPtr h = CreateFileW(@"\\.\pipe\SteamVR_Namespace", 0, shareReadWrite, IntPtr.Zero, openExisting, 0, IntPtr.Zero);
+            if (h != IntPtr.Zero && h != new IntPtr(-1))
+            {
+                CloseHandle(h);
+                return "可连接";
+            }
+            int err = Marshal.GetLastWin32Error();
+            return err switch
+            {
+                ErrorFileNotFound => "不存在（vrserver 没在监听）",
+                ErrorPipeBusy => "实例存在但不可连接（CLOSING/卡死）",
+                ErrorAccessDenied => "拒绝访问（权限不足）",
+                _ => $"探测错误码: {err}",
+            };
         }
         catch (Exception ex)
         {
@@ -509,8 +553,9 @@ public sealed class VrInputService : IDisposable
     {
         // 退出路径用更长的窗口等 Shutdown 完成：进程直接消失会把 SteamVR 命名空间入口
         // 留在 CLOSING，之后所有新客户端都拿 121（2026-11-03 事故）。
-        StopAndWait(TimeSpan.FromSeconds(8));
-        Overlay.Dispose();
+        bool joined = StopAndWait(TimeSpan.FromSeconds(8));
+        // 仅在 vtr-vr 线程确实退出后才释放 D3D11/COM/Pinned 资源，避免跨线程释放引发原生 AV。
+        if (joined) Overlay.Dispose();
         lock (_gate) { _system = null; _initialized = false; }
         _actions = null;
     }

@@ -103,8 +103,14 @@ public sealed class AppConfig
                 var v = line[(i + 1)..].Trim();
                 switch (k)
                 {
-                    case "bindings": cfg.Bindings = (JsonSerializer.Deserialize<InputBinding[]>(v) ?? []).Where(b => b.Valid).ToArray(); break;
-                    case "temporary_channels": cfg.TemporaryChannels = JsonSerializer.Deserialize<string[]>(v) ?? []; break;
+                    case "bindings":
+                        try { cfg.Bindings = (JsonSerializer.Deserialize<InputBinding[]>(v) ?? []).Where(b => b.Valid).ToArray(); }
+                        catch (JsonException) { }
+                        break;
+                    case "temporary_channels":
+                        try { cfg.TemporaryChannels = JsonSerializer.Deserialize<string[]>(v) ?? []; }
+                        catch (JsonException) { cfg.TemporaryChannels = []; }
+                        break;
                     case "cache_limit_mb": if (int.TryParse(v, out var cache)) cfg.CacheLimitMb = Math.Max(1, cache); break;
                     case "remember_login": cfg.RememberLogin = v == "1"; break;
                     case "auto_login": cfg.AutoLogin = v == "1"; break;
@@ -157,7 +163,8 @@ public sealed class AppConfig
         sb.AppendLine("callsign=" + Callsign);
         sb.AppendLine("auth_mode=" + AuthMode);
         // Credentials use current-user Windows DPAPI; never persist cleartext credentials.
-        CredentialStore.Save(ServerApi, AuthMode, AuthSecret, RememberLogin);
+        // Only touch the real user credential store when saving to the default config path.
+        if (path == null) CredentialStore.Save(ServerApi, AuthMode, AuthSecret, RememberLogin);
         sb.AppendLine("remember_login=" + (RememberLogin ? "1" : "0"));
         sb.AppendLine("auto_login=" + (AutoLogin ? "1" : "0"));
         sb.AppendLine("mapping_enabled=" + (MappingEnabled ? "1" : "0"));
@@ -185,6 +192,7 @@ public sealed class AppConfig
         sb.AppendLine("window_w=" + WindowWidth);
         sb.AppendLine("window_h=" + WindowHeight);
         string target = path ?? FilePath;
+        if (Path.GetDirectoryName(Path.GetFullPath(target)) is { Length: > 0 } dir) Directory.CreateDirectory(dir);
         string temporary = target + ".tmp";
         File.WriteAllText(temporary, sb.ToString(), Encoding.UTF8);
         File.Move(temporary, target, true);

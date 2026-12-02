@@ -64,7 +64,7 @@ internal sealed partial class MainForm
     void SaveOverlaySlidersAndToggles(bool liveDrag)
     {
         long nowMs = Environment.TickCount64;
-        if (liveDrag && nowMs - lastOverlaySliderSaveMs < 100) return;
+        if (liveDrag && nowMs - lastOverlaySliderSaveMs < 50) return;
         lastOverlaySliderSaveMs = nowMs;
 
         UpdateOverlayConfig(c =>
@@ -95,7 +95,7 @@ internal sealed partial class MainForm
             c.Wrist.OffsetZM = MathF.Round(state.Sliders["ovl-wrist-oz"], 3);
             c.Wrist.ShowAngleDeg = MathF.Round(state.Sliders["ovl-wrist-show"]);
             c.Wrist.HideAngleDeg = MathF.Max(c.Wrist.ShowAngleDeg + 15f, MathF.Round(state.Sliders["ovl-wrist-hide"]));
-        });
+        }, persist: !liveDrag);
     }
 
     void TickWristRayInput()
@@ -106,7 +106,11 @@ internal sealed partial class MainForm
         {
             if (wristRayPressed != null || wristRayDragging != null)
             {
-                if (wristRayPressed?.Hold == true) { buttonHeld = false; ptt.SetSource(PttSource.MOUSE, sideMouseHeld); UpdatePtt(); }
+                if (wristRayPressed?.Action == "mic-test") audio.MonitorMic = false;
+                else if (wristRayPressed?.Hold == true) { buttonHeld = false; ptt.SetSource(PttSource.MOUSE, sideMouseHeld); UpdatePtt(); }
+                if (wristRayDragging?.Action == "bgm-seek") state.Seeking = false;
+                if (wristRayDragging?.Action == "slider" && wristRayDragging.Value is "enter" or "exit" or "debounce")
+                    SaveMappingPreferences();
                 if (wristRayDragging?.Action == "slider" && wristRayDragging.Value.StartsWith("ovl-"))
                     SaveOverlaySlidersAndToggles(liveDrag: false);
                 if (wristRayPressed != null && state.Pressed == wristRayPressed.Key) state.Pressed = "";
@@ -174,7 +178,8 @@ internal sealed partial class MainForm
                     state.Focus = hit.Key;
                     state.Pressed = hit.Key;
                     vr.Overlay.EnqueueHaptic(VrHapticEvent.WakeHud, rayTarget);
-                    if (hit.Hold) Activate(hit);
+                    if (hit.Action == "mic-test") audio.MonitorMic = true;
+                    else if (hit.Hold) Activate(hit);
                 }
                 PushWristMirror(force: true);
                 Invalidate();
@@ -208,7 +213,11 @@ internal sealed partial class MainForm
             {
                 wristRayPressed = null;
                 if (state.Pressed == pressed.Key) state.Pressed = "";
-                if (pressed.Hold)
+                if (pressed.Action == "mic-test")
+                {
+                    audio.MonitorMic = false;
+                }
+                else if (pressed.Hold)
                 {
                     buttonHeld = false;
                     ptt.SetSource(PttSource.MOUSE, sideMouseHeld);
@@ -461,11 +470,19 @@ internal sealed partial class MainForm
         }
     }
 
-    void UpdateOverlayConfig(Action<VrOverlayConfig> mutate)
+    void UpdateOverlayConfig(Action<VrOverlayConfig> mutate, bool persist = true)
     {
-        var copy = VrOverlayConfig.Load(vr.Overlay.ConfigPath);
+        var copy = vr.Overlay.CloneConfig();
         mutate(copy);
-        vr.Overlay.ApplyAndSaveConfig(copy);
+        if (!persist)
+        {
+            vr.Overlay.ApplyConfigInMemory(copy);
+        }
+        else if (!vr.Overlay.ApplyAndSaveConfig(copy, out string? error))
+        {
+            Log.Warn("保存 vr_overlay.json 失败：" + error);
+            ShowToast("覆层配置保存失败：" + error);
+        }
         TickOverlayDebugUi();
     }
 

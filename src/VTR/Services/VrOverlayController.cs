@@ -167,12 +167,20 @@ public sealed class VrOverlayController : IDisposable
     public bool WantsHudUpdates => _overlayReady && (_hudCurrentlyActive || _configWatcher.Current.Hud.AlwaysShow);
 
     /// <summary>当手背面板可见、正在翻手淡入、常驻校准或尚未首帧预热时为 true。</summary>
-    public bool WantsWristUpdates =>
-        _overlayReady
-        && _configWatcher.Current.Enabled
-        && _configWatcher.Current.Wrist.Enabled
-        && !_inCommsMode
-        && (_wristCurrentlyActive || !_wristTextureUploaded || _configWatcher.Current.Wrist.AlwaysShow);
+    public bool WantsWristUpdates
+    {
+        get
+        {
+            if (!_overlayReady || _inCommsMode) return false;
+            var cfg = _configWatcher.Current;
+            return cfg.Enabled && cfg.Wrist.Enabled
+                && (_wristCurrentlyActive || !_wristTextureUploaded || cfg.Wrist.AlwaysShow);
+        }
+    }
+
+    public VrOverlayConfig CloneConfig() => _configWatcher.CloneCurrent();
+    public void ApplyConfigInMemory(VrOverlayConfig updated) => _configWatcher.ApplyInMemory(updated);
+    public bool ApplyAndSaveConfig(VrOverlayConfig updated, out string? error) => _configWatcher.ApplyAndSave(updated, out error);
 
     public VrOverlayController(VrOverlayConfigWatcher? configWatcher = null)
     {

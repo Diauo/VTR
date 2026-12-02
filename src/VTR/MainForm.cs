@@ -170,7 +170,7 @@ internal sealed partial class MainForm : Form
             if (app.Reconnecting) return;
             float mx = e.X / ScaleFactor, my = e.Y / ScaleFactor, width = ClientSize.Width / ScaleFactor;
             int delta = -Math.Sign(e.Delta);
-            if (state.Modal.Length == 0 && state.MenuKey.Length == 0 && state.Page == "broadcast" && mx >= 256 && mx < width - 276 && my >= 390 && my < 520)
+            if (state.Modal.Length == 0 && state.MenuKey.Length == 0 && state.Page == "broadcast" && mx >= 296 && mx < width - 276 && my >= 390 && my < 520)
             { state.BgmScroll = Math.Clamp(state.BgmScroll + delta, 0, Math.Max(0, state.BgmTracks.Count - 3)); Invalidate(); return; }
             if (state.MenuKey.Length > 0)
             { state.MenuScroll = Math.Clamp(state.MenuScroll + delta, 0, Math.Max(0, state.MenuItems.Count - Math.Max(1, (int)((ClientSize.Height / ScaleFactor - 76) / 32)))); Invalidate(); return; }
@@ -183,11 +183,11 @@ internal sealed partial class MainForm : Form
                 else if (my >= 56 + 316 && my < 56 + 474) state.RoleChannelScroll = Math.Clamp(state.RoleChannelScroll + delta, 0, Math.Max(0, app.Channels.Count - 5));
                 Invalidate(); return;
             }
-            if (state.Modal.Length == 0 && state.MenuKey.Length == 0 && state.Page == "admin" && mx > 240 && mx < width - 260)
+            if (state.Modal.Length == 0 && state.MenuKey.Length == 0 && state.Page == "admin" && mx > 280 && mx < width - 260)
             { state.AdminChannelScroll = Math.Clamp(state.AdminChannelScroll + delta, 0, Math.Max(0, app.Channels.Count - 3)); Invalidate(); return; }
-            if (!app.Reconnecting && state.Modal.Length == 0 && state.MenuKey.Length == 0 && e.X / ScaleFactor < 280)
+            if (state.Modal.Length == 0 && state.MenuKey.Length == 0 && mx < 280)
             { state.ChannelScroll = Math.Max(0, state.ChannelScroll - Math.Sign(e.Delta) * 3); Invalidate(); }
-            if (!app.Reconnecting && state.Modal.Length == 0 && state.MenuKey.Length == 0 && e.X / ScaleFactor >= ClientSize.Width / ScaleFactor - 260)
+            if (state.Modal.Length == 0 && state.MenuKey.Length == 0 && mx >= width - 260)
             {
                 if (state.TreeMode)
                 {
@@ -348,7 +348,8 @@ internal sealed partial class MainForm : Form
                 : "正在自动重试（每 5 秒）")
             : vr.LastError.Contains("121") ? vr.LastError + "（请先检查 VDXR 运行时与提权）"
             : vr.LastError;
-        if (!vr.IsInitialized && DateTime.UtcNow - lastVrRetry >= TimeSpan.FromSeconds(5))
+        // 仅在未进入自动暂停保护态时按 5 秒周期提示重试，尊重 VrInputService 自身的退避与防死锁保护。
+        if (!vr.IsInitialized && !vr.Paused && DateTime.UtcNow - lastVrRetry >= TimeSpan.FromSeconds(5))
         { lastVrRetry = DateTime.UtcNow; vr.RequestRetry(); }
     }
     static string DistanceText(float? meters) => meters is float value ? value.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + "m" : "—";
@@ -405,8 +406,6 @@ internal sealed partial class MainForm : Form
     void SyncState()
     {
         if (shuttingDown) return;
-        if (app.SelfMuted) ptt.SetSafetyBlock("permission", "服务器已禁言");
-        if (!app.Connected) { ptt.SetSafetyBlock("session", app.Reconnecting ? "控制连接断开，重连中" : "离线"); }
         if (app.Reconnecting) { FinishEdit(); ReleasePointer(); state.CloseMenu(); }
         statusTip.SetToolTip(this, ptt.State == PttState.SAFE_OFF ? state.PttStatus : "");
         state.MicLevel = audio.Capturing ? Volatile.Read(ref micPeak) : null;
@@ -542,9 +541,12 @@ internal sealed partial class MainForm : Form
                     if (hit.Action != "temporary-menu") SaveMappingPreferences();
                     break;
                 case "click" when hit.Value == "refresh": await this.control.RefreshNowAsync(); break;
+                case "click" when hit.Value == "copy":
+                    if (state.ErrorText.Length > 0) { Clipboard.SetText(state.ErrorText); ShowToast("已复制错误信息"); }
+                    break;
                 case "promote":
-                    string uname = state.Fields["username"].Trim();
-                    string pw1 = state.Fields["password"], pw2 = state.Fields["password2"];
+                    string uname = state.Fields.GetValueOrDefault("username", "").Trim();
+                    string pw1 = state.Fields.GetValueOrDefault("password", ""), pw2 = state.Fields.GetValueOrDefault("password2", "");
                     if (uname.Length is < 2 or > 16) { state.ErrorText = "用户名长度 2–16"; break; }
                     if (pw1.Length < 6) { state.ErrorText = "密码至少 6 位"; break; }
                     if (pw1 != pw2) { state.ErrorText = "两次输入的密码不一致"; break; }
@@ -553,7 +555,7 @@ internal sealed partial class MainForm : Form
                     state.ErrorText = ""; state.Fields["password"] = ""; state.Fields["password2"] = "";
                     state.CloseModal(); ShowToast("已转正：账号 ID 与角色保留，之后可用账号密码登录"); break;
                 case "change-password":
-                    string oldPw = state.Fields["old_password"], newPw = state.Fields["new_password"], newPw2 = state.Fields["new_password2"];
+                    string oldPw = state.Fields.GetValueOrDefault("old_password", ""), newPw = state.Fields.GetValueOrDefault("new_password", ""), newPw2 = state.Fields.GetValueOrDefault("new_password2", "");
                     if (newPw.Length < 6) { state.ErrorText = "新密码至少 6 位"; break; }
                     if (newPw != newPw2) { state.ErrorText = "两次输入的新密码不一致"; break; }
                     if (!await this.control.AccountAsync(c => c.ChangePasswordAsync(oldPw, newPw)))
@@ -561,7 +563,7 @@ internal sealed partial class MainForm : Form
                     state.ErrorText = ""; state.Fields["old_password"] = ""; state.Fields["new_password"] = ""; state.Fields["new_password2"] = "";
                     state.CloseModal(); ShowToast("密码已更新"); break;
                 case "save-callsign":
-                    string name = state.Fields["callsign"].Trim();
+                    string name = state.Fields.GetValueOrDefault("callsign", "").Trim();
                     string? problem = CallsignError(name);
                     if (problem != null) { state.ErrorText = problem; break; }
                     config.Callsign = name; config.Save();
@@ -573,8 +575,7 @@ internal sealed partial class MainForm : Form
                     // 只重启 VTR 自己（UAC 提升），不碰 SteamVR —— 指挥官的 SteamVR 提权是有原因的。
                     if (Elevation.RestartElevated(m => Log.Info(m)))
                     {
-                        // 新实例已拉起，旧实例立即退出，避免两个进程抢同一个 OpenVR 会话。
-                        shuttingDown = true;
+                        // 新实例已拉起，由 ClosingAsync 正常走完收尾并关闭旧窗口，不能提前置 shuttingDown=true。
                         BeginInvoke(Close);
                     }
                     else ShowToast("未获得管理员权限，VR 按键仍不可用");
@@ -588,6 +589,20 @@ internal sealed partial class MainForm : Form
                 case "member": case "roster": case "admin-channel": case "temporary-scroll":
                     if (hit.Action == "close" && app.Session == null && state.Modal == "login") break;
                     state.Activate(hit, shift, controlKey);
+                    if (hit.Action == "choose" && (hit.Value.StartsWith("input|") || hit.Value.StartsWith("output|")))
+                    {
+                        // 大厅或设置页切换音频设备时立即生效并落盘，避免点测试音仍走旧设备。
+                        int nextIn = preferences.DeviceNumber("input"), nextOut = preferences.DeviceNumber("output");
+                        audio.SetInputDevice(nextIn);
+                        if (audio.OutputDeviceNumber != nextOut)
+                        {
+                            audio.StopPlayback();
+                            audio.OutputDeviceNumber = nextOut;
+                            foreach (var bgm in bgms.Values) bgm.ConfigureOutput(audio.OutputDeviceNumber);
+                            if (app.Connected) audio.StartPlayback();
+                        }
+                        preferences.SaveSettings();
+                    }
                     if (hit.Action == "modal" && hit.Value == "vr-overlay") SyncOverlayControlsFromConfig();
                     if (hit.Action == "toggle" && hit.Value.StartsWith("ovl-")) SaveOverlaySlidersAndToggles(liveDrag: false);
                     if (hit.Action == "hand" || hit.Action == "toggle" && (hit.Value.StartsWith("map:") || hit.Value.StartsWith("temp:")))
@@ -607,12 +622,15 @@ internal sealed partial class MainForm : Form
         shuttingDown = true; frame.Stop(); ptt.ForceOff("程序退出");
         config.WindowWidth = Math.Max(960, (int)Math.Round(ClientSize.Width / ScaleFactor));
         config.WindowHeight = Math.Max(700, (int)Math.Round(ClientSize.Height / ScaleFactor));
-        try { config.Save(); } catch (Exception ex) { Log.Error("保存窗口尺寸失败：" + ex.GetType().Name); }
+        try { config.Save(); } catch (Exception ex) { Log.Error("保存窗口尺寸失败：" + ex); }
         // VR 收尾要等 Shutdown 走完（最长 8 s），放到后台线程等，主窗口不能冻住。
         // 这是防「退出后 SteamVR 命名空间卡 CLOSING、下次全报 121」的关键一步。
-        try { await Task.Run(() => vr.Dispose()); } catch (Exception ex) { Log.Error("VR 收尾失败：" + ex.GetType().Name); }
-        try { audio.Dispose(); StopBgms(); await control.DisposeAsync(); await voice.DisposeAsync(); }
-        catch (Exception ex) { Log.Error("关闭失败：" + ex.GetType().Name); }
+        try { await Task.Run(() => vr.Dispose()); } catch (Exception ex) { Log.Error("VR 收尾失败：" + ex); }
+        // 各资源清理彼此独立，任一失败都不得跳过服务端 /leave 或 LiveKit 断连。
+        try { audio.Dispose(); } catch (Exception ex) { Log.Error("音频关闭失败：" + ex); }
+        try { StopBgms(); } catch (Exception ex) { Log.Error("BGM 关闭失败：" + ex); }
+        try { await control.DisposeAsync(); } catch (Exception ex) { Log.Error("控制会话关闭失败：" + ex); }
+        try { await voice.DisposeAsync(); } catch (Exception ex) { Log.Error("媒体房间关闭失败：" + ex); }
         cleanedUp = true; Close();
     }
     void UpdateMinimum() => MinimumSize = new Size(S(960) + Width - ClientSize.Width, S(700) + Height - ClientSize.Height);
@@ -711,7 +729,7 @@ internal sealed partial class MainForm : Form
     {
         if (!state.Admin || !app.Connected) return;
         if (await control.AdminAsync(c => c.ReorderChannelsAsync(kind, ids.ToArray())))
-        { await control.RefreshNowAsync(); ShowToast("频道顺序已保存"); }
+            ShowToast("频道顺序已保存");
     }
 
     async Task SeekAndRefreshAsync(BgmService bgm, int offset)
@@ -729,6 +747,7 @@ internal sealed partial class MainForm : Form
     void ReleasePointer()
     {
         releasing = true; Capture = false; releasing = false;
+        if (audio.MonitorMic) audio.MonitorMic = false;
         if (pointer?.Hold == true) { buttonHeld = false; ptt.SetSource(PttSource.MOUSE, sideMouseHeld); UpdatePtt(); }
         pointer = dragging = null; state.Pressed = "";
     }
@@ -741,7 +760,7 @@ internal sealed partial class MainForm : Form
             Text = state.Fields.GetValueOrDefault(hit.Value, ""), Font = editorFont, BorderStyle = BorderStyle.None,
             BackColor = Scene.Background, ForeColor = Scene.Text, AccessibleName = hit.Label,
             Bounds = new Rectangle(S(hit.Bounds.X + 8), S(hit.Bounds.Y + 7), S(hit.Bounds.Width - 16), S(22)),
-            UseSystemPasswordChar = hit.Value is "password" or "token", MaxLength = 32767,
+            UseSystemPasswordChar = hit.Value is "password" or "password2" or "old_password" or "new_password" or "new_password2" or "token", MaxLength = 32767,
         };
         editor.TextChanged += (_, _) => { if (editor is not null) state.Fields[hit.Value] = editor.Text; };
         editor.LostFocus += (_, _) => FinishEdit();

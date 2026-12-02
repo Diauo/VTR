@@ -37,7 +37,11 @@ internal static class CredentialStore
         {
             for (int i = 0; i < input.Length; i++) Marshal.WriteByte(input.Data, i, 0);
             Marshal.FreeHGlobal(input.Data);
-            if (output.Data != IntPtr.Zero) LocalFree(output.Data);
+            if (output.Data != IntPtr.Zero)
+            {
+                for (int i = 0; i < output.Length; i++) Marshal.WriteByte(output.Data, i, 0);
+                LocalFree(output.Data);
+            }
             CryptographicOperations.ZeroMemory(bytes);
         }
     }
@@ -60,7 +64,10 @@ internal static class CredentialStore
             string file = FileName(server, mode);
             if (!remember || mode == 0 || secret.Length == 0) { if (File.Exists(file)) File.Delete(file); return; }
             var bytes = Transform(Encoding.UTF8.GetBytes(secret), true);
-            Directory.CreateDirectory(Path.GetDirectoryName(file)!); File.WriteAllBytes(file, bytes);
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            string tmp = file + ".tmp";
+            File.WriteAllBytes(tmp, bytes);
+            File.Move(tmp, file, true);
         }
         catch { }
     }

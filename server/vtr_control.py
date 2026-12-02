@@ -427,11 +427,16 @@ def retire_device(c: sqlite3.Connection, fp: str, user_id: str) -> None:
 
 
 def claim_device_user(c: sqlite3.Connection, fp: str, callsign: str):
-    """同一指纹只延续同一个临时用户；已转正/失效的绑定先退役，再建新的临时身份。"""
+    """同一指纹只延续同一个临时用户；已禁用的临时用户直接拒绝（防绕过），已转正的绑定退役后再建新临时身份。"""
     dev = c.execute("SELECT * FROM user_devices WHERE fp_hash=?", (fp,)).fetchone()
     if dev:
-        user = c.execute("SELECT * FROM users WHERE id=? AND status='active'", (dev["user_id"],)).fetchone()
+        user = c.execute("SELECT * FROM users WHERE id=?", (dev["user_id"],)).fetchone()
+        if user and user["status"] != "active":
+            raise HTTPException(403, "账号已禁用")
         if user and user["kind"] == "temp":
+            ban = c.execute("SELECT * FROM bans WHERE subject=? AND until>?", (user["id"], now())).fetchone()
+            if ban:
+                raise HTTPException(403, f"你已被移出本次行动，{int((ban['until']-now())/3600+1)} 小时后可再次加入")
             c.execute("UPDATE user_devices SET last_seen=? WHERE fp_hash=?", (now(), fp))
             c.execute("UPDATE device_history SET last_seen=? WHERE fp_hash=? AND user_id=?",
                       (now(), fp, user["id"]))
@@ -1122,15 +1127,14 @@ def join(body: JoinIn, request: Request):
             user_id, name = user["id"], user["name"]
             callsign = norm_callsign(body.callsign or name)
 
-        # 封禁：认证用户按 user_id；匿名按 MAC+硬件序列号组合指纹（D24）
+        # 封禁：同时检查 user_id 与 dev:<fp>（避免匿名先建临时号导致 dev:<fp> 封禁分支不可达）。
+        ban = None
         if user_id:
             ban = c.execute("SELECT * FROM bans WHERE subject=? AND until>?",
                             (user_id, now())).fetchone()
-        elif device_fp:
+        if not ban and device_fp:
             ban = c.execute("SELECT * FROM bans WHERE subject=? AND until>?",
                             ("dev:" + device_fp, now())).fetchone()
-        else:
-            ban = None
         if ban:
             raise HTTPException(403, f"你已被移出本次行动，{int((ban['until']-now())/3600+1)} 小时后可再次加入")
 
@@ -1264,8 +1268,12 @@ def change_password(body: PasswordIn, request: Request):
             raise HTTPException(403, "当前密码不正确")
         if len(body.new_password or "") < 6:
             raise HTTPException(400, "新密码至少 6 位")
+        new_hash = hash_password(body.new_password)
         c.execute("UPDATE credentials SET secret=?, created_at=? WHERE user_id=? AND kind='password'",
-                  (hash_password(body.new_password), now(), user_id))
+                  (new_hash, now(), user_id))
+        # 保留当前在线会话：同步更新当前会话记录的凭据摘要，防止下一次心跳被 get_session 误判为「凭据已撤销」。
+        c.execute("UPDATE sessions SET credential_secret=? WHERE sid=? AND auth_mode='account'",
+                  (new_hash, session["sid"]))
         return {"ok": True}
 
 
@@ -2051,7 +2059,7 @@ def admin_patch_channel(cid: str, body: dict, request: Request):
                 raise HTTPException(409, "请先让所有成员退出频道，再修改频道类型")
             if kind == "broadcast" and json.loads(ch["bindings"]) and "bindings" not in patch:
                 raise HTTPException(400, "请先清空频道绑定，再改为广播频道")
-        if kind == "broadcast" and "bindings" in patch:
+        if kind == "broadcast" and patch.get("bindings"):
             raise HTTPException(400, "广播频道不允许绑定")
         sessions = c.execute("SELECT * FROM sessions").fetchall()
         before = {s["sid"]: media_rooms(c, s["sid"]) for s in sessions}
@@ -2279,6 +2287,7 @@ async function bind(voiceId){
  const sel=[...document.querySelectorAll('.bind-'+voiceId+':checked')].map(x=>x.value);
  const r=await fetch('/api/admin/channels/'+voiceId,{method:'PATCH',headers:H(),body:JSON.stringify({bindings:sel})});
  if(!r.ok) alert(await r.text()); load()}
+const esc=v=>String(v??'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 let snapUsers=[], snapRoles=[];
 function renderUsers(){
  const q=(document.getElementById('uq').value||'').trim().toLowerCase();
@@ -2287,10 +2296,10 @@ function renderUsers(){
  for(const x of snapUsers){
   const fps=x.devices||[];
   if(q && !String(x.name||'').toLowerCase().includes(q) && !fps.some(f=>f.startsWith(q))) continue;
-  const roles=(x.roles||[]).map(id=>roleName[id]||id).join(' / ')||'—';
-  const fp=fps.length?fps.map(f=>`<span title="${f}" style="font-family:ui-monospace,monospace">${f.slice(0,12)}…</span>`).join('<br>'):'—';
+  const roles=(x.roles||[]).map(r=>typeof r==='string'?(roleName[r]||r):(r&&r.name)||'').filter(Boolean).join(' / ')||'—';
+  const fp=fps.length?fps.map(f=>`<span title="${esc(f)}" style="font-family:ui-monospace,monospace">${esc(f.slice(0,12))}…</span>`).join('<br>'):'—';
   const seen=x.lastSeen?new Date(x.lastSeen*1000).toLocaleString():'—';
-  h+=`<tr><td>${x.name}</td><td>${x.kind==='temp'?'临时':'正式'}</td><td>${roles}</td><td>${fp}</td><td>${seen}</td></tr>`;
+  h+=`<tr><td>${esc(x.name)}</td><td>${x.kind==='temp'?'临时':'正式'}</td><td>${esc(roles)}</td><td>${fp}</td><td>${esc(seen)}</td></tr>`;
  }
  document.getElementById('users').innerHTML=h+'</table>';
 }
@@ -2302,17 +2311,18 @@ async function load(){const r=await fetch('/api/admin/state',{headers:H()});
  for(const c of s.channels){
    const bound=JSON.parse(c.bindings||'[]');
    let bindHtml='—';
-   if(c.kind==='voice'){ bindHtml=bcs.map(b=>`<label style="margin-right:8px"><input type="checkbox" class="bind-${c.id}" value="${b.id}" ${bound.includes(b.id)?'checked':''}>${b.name}</label>`).join('')+` <button onclick="bind('${c.id}')">保存绑定</button>` }
-   h+=`<tr><td>${c.name}</td><td>${c.kind}</td><td>${c.access}</td><td>${bindHtml}</td>
-       <td><button class="danger" onclick="delChannel('${c.id}','${c.name}')">删除</button></td></tr>`}
- h+='</table>'; document.getElementById('channels').innerHTML=h;
- let u='<table><tr><th>名称</th><th>状态</th></tr>';
+   if(c.kind==='voice'){ bindHtml=bcs.map(b=>`<label style="margin-right:8px"><input type="checkbox" class="bind-${esc(c.id)}" value="${esc(b.id)}" ${bound.includes(b.id)?'checked':''}>${esc(b.name)}</label>`).join('')+` <button data-bind="${esc(c.id)}">保存绑定</button>` }
+   h+=`<tr><td>${esc(c.name)}</td><td>${esc(c.kind)}</td><td>${esc(c.access)}</td><td>${bindHtml}</td>
+       <td><button class="danger" data-del-id="${esc(c.id)}" data-del-name="${esc(c.name)}">删除</button></td></tr>`}
+ h+='</table>'; const chEl=document.getElementById('channels'); chEl.innerHTML=h;
+ chEl.querySelectorAll('[data-bind]').forEach(el=>el.addEventListener('click',()=>bind(el.dataset.bind)));
+ chEl.querySelectorAll('[data-del-id]').forEach(el=>el.addEventListener('click',()=>delChannel(el.dataset.delId,el.dataset.delName)));
  snapUsers=s.users; snapRoles=s.roles||[]; renderUsers();
  let o='<table><tr><th>呼号</th><th>身份</th><th>发射频道</th><th>收听</th></tr>';
  const cname=Object.fromEntries(s.channels.map(c=>[c.id,c.name]));
  for(const x of s.online){
    const extra=(x.channels||[]).filter(id=>id!==x.tx_channel_id).map(id=>cname[id]||id).join(', ')||'-';
-   o+=`<tr><td>${x.callsign}</td><td>${x.identity}</td><td>${cname[x.tx_channel_id]||'-'}</td><td>${extra}</td></tr>`}
+   o+=`<tr><td>${esc(x.callsign)}</td><td>${esc(x.identity)}</td><td>${esc(cname[x.tx_channel_id]||'-')}</td><td>${esc(extra)}</td></tr>`}
  document.getElementById('online').innerHTML=o+'</table>'}
 load();
 </script></body></html>"""

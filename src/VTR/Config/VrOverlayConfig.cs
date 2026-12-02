@@ -11,7 +11,7 @@ namespace VTR.Config;
 /// </summary>
 public sealed class VrOverlayConfig
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
+    internal static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
         ReadCommentHandling = JsonCommentHandling.Skip,
@@ -395,15 +395,17 @@ public sealed class VrOverlayConfig
 /// </summary>
 public sealed class VrOverlayConfigWatcher
 {
+    private readonly object _ioLock = new();
     private readonly string _path;
     private readonly long _pollIntervalMs;
     private long _lastPollTick;
+    private long _version = 1;
     private DateTime _lastWriteUtc;
     private VrOverlayConfig _current;
 
     public string FilePath => _path;
     public VrOverlayConfig Current => Volatile.Read(ref _current);
-    public long Version { get; private set; } = 1;
+    public long Version => Interlocked.Read(ref _version);
 
     public VrOverlayConfigWatcher(string? path = null, long pollIntervalMs = 500)
     {
@@ -414,48 +416,87 @@ public sealed class VrOverlayConfigWatcher
         _lastPollTick = Environment.TickCount64;
     }
 
-    /// <summary>定期调用；检测到文件更新时重载并返回 true。</summary>
+    /// <summary>克隆当前内存配置，供桌面 UI 修改而无需同步读盘。</summary>
+    public VrOverlayConfig CloneCurrent()
+    {
+        try
+        {
+            string json = JsonSerializer.Serialize(Current, VrOverlayConfig.JsonOptions);
+            var copy = JsonSerializer.Deserialize<VrOverlayConfig>(json, VrOverlayConfig.JsonOptions) ?? new VrOverlayConfig();
+            copy.Clamp();
+            return copy;
+        }
+        catch
+        {
+            var fallback = new VrOverlayConfig();
+            fallback.Clamp();
+            return fallback;
+        }
+    }
+
+    /// <summary>定期调用；检测到外部文件更新时重载并返回 true。</summary>
     public bool PollReload()
     {
         long now = Environment.TickCount64;
         if (now - _lastPollTick < _pollIntervalMs) return false;
         _lastPollTick = now;
 
-        DateTime mtime = SafeWriteTimeUtc(_path);
-        if (mtime == DateTime.MinValue || mtime == _lastWriteUtc) return false;
+        lock (_ioLock)
+        {
+            DateTime mtime = SafeWriteTimeUtc(_path);
+            if (mtime == DateTime.MinValue || mtime == _lastWriteUtc) return false;
 
-        try
-        {
-            string json = File.ReadAllText(_path, Encoding.UTF8);
-            var loaded = JsonSerializer.Deserialize<VrOverlayConfig>(json, new JsonSerializerOptions
+            try
             {
-                ReadCommentHandling = JsonCommentHandling.Skip,
-                AllowTrailingCommas = true,
-                PropertyNameCaseInsensitive = true,
-            });
-            if (loaded is null) return false;
-            loaded.Clamp();
-            Volatile.Write(ref _current, loaded);
-            _lastWriteUtc = mtime;
-            Version++;
-            return true;
-        }
-        catch
-        {
-            // 文件可能正被编辑器写入一半，下个周期再试。
-            return false;
+                string json = File.ReadAllText(_path, Encoding.UTF8);
+                var loaded = JsonSerializer.Deserialize<VrOverlayConfig>(json, VrOverlayConfig.JsonOptions);
+                if (loaded is null) return false;
+                loaded.Clamp();
+                Volatile.Write(ref _current, loaded);
+                _lastWriteUtc = mtime;
+                Interlocked.Increment(ref _version);
+                return true;
+            }
+            catch
+            {
+                // 文件可能正被编辑器写入一半，下个周期再试。
+                return false;
+            }
         }
     }
 
-    /// <summary>由桌面设置面板主动应用并落盘。</summary>
-    public void ApplyAndSave(VrOverlayConfig updated)
+    /// <summary>仅更新内存配置（用于滑块实时拖动，不写盘、不卡 UI 线程）。</summary>
+    public void ApplyInMemory(VrOverlayConfig updated)
     {
         updated.Clamp();
-        updated.Save(_path);
-        _lastWriteUtc = SafeWriteTimeUtc(_path);
         Volatile.Write(ref _current, updated);
-        Version++;
+        Interlocked.Increment(ref _version);
     }
+
+    /// <summary>由桌面设置面板主动应用并安全落盘。</summary>
+    public bool ApplyAndSave(VrOverlayConfig updated, out string? error)
+    {
+        error = null;
+        updated.Clamp();
+        lock (_ioLock)
+        {
+            Volatile.Write(ref _current, updated);
+            Interlocked.Increment(ref _version);
+            try
+            {
+                updated.Save(_path);
+                _lastWriteUtc = SafeWriteTimeUtc(_path);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+    }
+
+    public void ApplyAndSave(VrOverlayConfig updated) => ApplyAndSave(updated, out _);
 
     private static DateTime SafeWriteTimeUtc(string path)
     {

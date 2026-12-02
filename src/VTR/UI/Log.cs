@@ -3,10 +3,11 @@ namespace VTR.UI;
 internal static class Log
 {
     static readonly object Gate = new();
+    const long MaxLogBytes = 5 * 1024 * 1024;
     public static void Info(string message) => Write("INFO", message);
     public static void Warn(string message) => Write("WARN", message);
     public static void Error(string message) => Write("ERROR", message);
-    public static void Crash(Exception? error) => Write("CRASH", error?.GetType().Name ?? "Unknown");
+    public static void Crash(Exception? error) => Write("CRASH", error?.ToString() ?? "Unknown");
     static void Write(string level, string message)
     {
         try
@@ -20,7 +21,14 @@ internal static class Log
                     dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VTR", "logs");
                     Directory.CreateDirectory(dir);
                 }
-                File.AppendAllText(Path.Combine(dir, "vtr-client.log"), $"{DateTimeOffset.Now:O} {level} {message}{Environment.NewLine}");
+                string file = Path.Combine(dir, "vtr-client.log");
+                try
+                {
+                    if (File.Exists(file) && new FileInfo(file).Length > MaxLogBytes)
+                        File.Move(file, Path.Combine(dir, "vtr-client.old.log"), overwrite: true);
+                }
+                catch { }
+                File.AppendAllText(file, $"{DateTimeOffset.Now:O} {level} {message}{Environment.NewLine}");
             }
         }
         catch { }

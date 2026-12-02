@@ -67,8 +67,8 @@ Require(Draw(vrFixture).Count(h => h.Action is "toggle" or "hand" && h.Value.Sta
 Require(vrFixture.Switches["map:发射:left"] && vrFixture.Switches["map:发射:trigger"] && vrFixture.Switches["map:向前循环切换:right"] && vrFixture.Switches["map:向后循环切换:trigger"], "Function mapping fixture is incorrect");
 Require(vrFixture.TemporaryChannels.SequenceEqual(new[] { "指挥频道", "后勤频道" }), "Temporary fixture missing");
 Require(Draw(vrFixture).All(h => h.Action != "temporary-sound" && h.Value != "temp-feedback" && !h.Value.StartsWith("announce|")), "Legacy voice announcement and cue controls must be removed from VR page");
-Require(PrototypeScene.MappingHover(vrFixture, 260, 290, 960) == "map:发射" && PrototypeScene.MappingHover(vrFixture, 680, 360, 960) == "temporary-function", "Function row hover misses blank space");
-Require(PrototypeScene.MappingHover(vrFixture, 260, 410, 960) == "temp:指挥频道", "Temporary row hover missing");
+Require(PrototypeScene.MappingHover(vrFixture, 300, 290, 960) == "map:发射" && PrototypeScene.MappingHover(vrFixture, 680, 360, 960) == "temporary-function", "Function row hover misses blank space");
+Require(PrototypeScene.MappingHover(vrFixture, 300, 410, 960) == "temp:指挥频道", "Temporary row hover missing");
 vrFixture.Hover = "map:发射"; Draw(vrFixture); vrFixture.Hover = "temporary-function"; Draw(vrFixture);
 foreach (string key in new[] { "map:发射", "map:向前循环切换", "map:向后循环切换", "temp:指挥频道", "temp:后勤频道" })
 {
