@@ -264,10 +264,12 @@ internal sealed partial class MainForm
     void TickOverlayDebugUi()
     {
         if (shuttingDown) return;
-        bool open = state.Modal == "vr-overlay";
-        bool needDebug = open || overlayAutoCalDeadlineMs > 0 || overlayAutoRayCalDeadlineMs > 0;
+        bool open = state.Modal == "vr-overlay" || state.Page == "vr";
+        bool debugVisible = (state.Modal == "vr-overlay" && state.OverlayTab == "debug")
+            || (state.Page == "vr" && state.VrSubTab == "debug");
+        bool needDebug = debugVisible || overlayAutoCalDeadlineMs > 0 || overlayAutoRayCalDeadlineMs > 0;
         vr.Overlay.DebugCaptureEnabled = needDebug;
-        if (!needDebug) return;
+        if (!open && !needDebug) return;
 
         var dbg = vr.Overlay.DebugSnapshot;
         var cfg = vr.Overlay.CurrentConfig;
@@ -305,6 +307,7 @@ internal sealed partial class MainForm
         if (!open) return;
 
         if (!state.Admin && state.OverlayTab == "debug") state.OverlayTab = "basic";
+        if (!state.Admin && state.VrSubTab == "debug") state.VrSubTab = "gesture";
 
         state.OverlayWristHandLabel = cfg.Wrist.Hand switch { "left" => "左手", "right" => "右手", _ => "auto" };
         state.OverlayWristSideLabel = cfg.Wrist.MountSide == "inner" ? "内侧" : "手背";
@@ -313,7 +316,7 @@ internal sealed partial class MainForm
         state.OverlayConfigPathHint = "配置：" + Path.GetFileName(vr.Overlay.ConfigPath) + "（保存即热重载）";
 
         // 仅管理员调试页需要高频刷新硬件位姿文本；其余页在倒计时期间刷新
-        if (state.OverlayTab != "debug")
+        if (!debugVisible)
         {
             if (overlayAutoCalDeadlineMs > 0 || overlayAutoRayCalDeadlineMs > 0) Invalidate();
             return;
@@ -374,10 +377,20 @@ internal sealed partial class MainForm
                 SyncOverlayControlsFromConfig();
                 ShowToast("手背绑定手已切换");
                 return true;
+            case "ovl-wrist-hand-set":
+                UpdateOverlayConfig(c => c.Wrist.Hand = hit.Value is "left" or "right" ? hit.Value : "auto");
+                SyncOverlayControlsFromConfig();
+                ShowToast("手背绑定手已更新");
+                return true;
             case "ovl-wrist-side":
                 UpdateOverlayConfig(c => c.Wrist.MountSide = c.Wrist.MountSide == "inner" ? "back" : "inner");
                 SyncOverlayControlsFromConfig();
                 ShowToast("挂载面已切换（手背 / 手腕内侧）");
+                return true;
+            case "ovl-wrist-side-set":
+                UpdateOverlayConfig(c => c.Wrist.MountSide = hit.Value == "inner" ? "inner" : "back");
+                SyncOverlayControlsFromConfig();
+                ShowToast("挂载面已更新");
                 return true;
             case "ovl-wrist-always":
                 UpdateOverlayConfig(c => c.Wrist.AlwaysShow = !c.Wrist.AlwaysShow);

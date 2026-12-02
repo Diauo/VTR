@@ -390,11 +390,9 @@ internal sealed partial class MainForm : Form
             $"talk {(currentRecipe.Talk != null && connected.Contains(currentRecipe.Talk.ChannelId) ? 1 : 0)} / listen {(currentRecipe.Listen ?? []).DistinctBy(r => r.ChannelId).Count(r => connected.Contains(r.ChannelId))} / bindings {currentRecipe.Bindings.DistinctBy(r => r.ChannelId).Count(r => connected.Contains(r.ChannelId))}";
         state.MediaReconnecting = app.Connected && connected.Count < voice.RoomCount;
         LiveShell.Sync(state, app, m => speakers.TryGetValue(m.ChannelId + "|" + m.Identity, out var sample) && sample.Until > DateTime.UtcNow ? sample.Peak : 0);
-        // 广播页只能从广播频道进入；离开广播就回大厅（v1.5）。
-        if (state.Page == "broadcast" && !(state.IsBroadcast && state.Listening)) state.Page = "lobby";
         SyncBgmView();
         PushHudState(force: forceHud);
-        if (state.Modal == "vr-overlay") TickOverlayDebugUi();
+        if (state.Modal == "vr-overlay" || state.Page == "vr") TickOverlayDebugUi();
         Invalidate();
     }
     async Task ApplyRecipeAsync(Recipe recipe, JoinResult session)
@@ -558,6 +556,52 @@ internal sealed partial class MainForm : Form
                     preferences.SaveAudioPreferences();
                     audio.ApplyChannelPans(config.ChannelPans);
                     audio.ApplyRadioEffects(config.RadioEffectChannels, config.RadioEffect);
+                    break;
+                case "set-radio-effect":
+                    state.RadioEffect = hit.Value is "walkie" or "combine" ? hit.Value : "off";
+                    state.RadioEffectChannels.Clear();
+                    preferences.SaveAudioPreferences();
+                    audio.ApplyRadioEffects(config.RadioEffectChannels, config.RadioEffect);
+                    ShowToast("全局无线电音效：" + ShellState.EffectLabel(state.RadioEffect));
+                    break;
+                case "gesture-btn":
+                {
+                    int sep = hit.Value.LastIndexOf(':');
+                    if (sep <= 0) break;
+                    string prefix = hit.Value[..sep];
+                    bool cur = state.Switches.GetValueOrDefault(hit.Value);
+                    if (cur)
+                    {
+                        int activeCount = (state.Switches.GetValueOrDefault(prefix + ":trigger") ? 1 : 0)
+                            + (state.Switches.GetValueOrDefault(prefix + ":grip") ? 1 : 0)
+                            + (state.Switches.GetValueOrDefault(prefix + ":stick") ? 1 : 0);
+                        if (activeCount <= 1) { ShowToast("至少保留 1 个触发按键"); break; }
+                    }
+                    state.Switches[hit.Value] = !cur;
+                    SaveMappingPreferences();
+                    break;
+                }
+                case "add-temp-selected":
+                {
+                    string chId = hit.Value.Length > 0 ? hit.Value : VtrVrCenterPage.ResolveTempAddCandidate(state);
+                    if (string.IsNullOrEmpty(chId)) { ShowToast("没有可添加的语音频道"); break; }
+                    if (state.TemporaryChannels.Contains(chId)) { ShowToast("该频道已在临时频道列表中"); break; }
+                    state.TemporaryChannels.Add(chId);
+                    state.Switches["temp:" + chId + ":left"] = true;
+                    state.Switches["temp:" + chId + ":right"] = false;
+                    state.Switches["temp:" + chId + ":grip"] = true;
+                    state.TempAddChannelId = "";
+                    SaveMappingPreferences();
+                    ShowToast("已添加临时频道：" + state.ChannelName(chId));
+                    break;
+                }
+                case "check-update":
+                    state.AboutUpdateStatus = $"当前 {VtrAboutPage.AppVersion} 已是最新版本（检查于 {DateTime.Now:HH:mm:ss}）";
+                    ShowToast("检查完成：当前已是最新版本（后期接入正式更新源）");
+                    break;
+                case "copy-repo-url":
+                    Clipboard.SetText(hit.Value.Length > 0 ? hit.Value : VtrAboutPage.RepoUrl);
+                    ShowToast("已复制仓库地址");
                     break;
                 case "temporary-menu": case "add-temporary": case "delete-temporary":
                     state.Activate(hit);

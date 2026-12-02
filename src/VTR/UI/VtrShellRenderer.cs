@@ -155,7 +155,7 @@ public static class VtrShellRenderer
         string callsign = s.Live?.Session?.Callsign ?? s.Fields.GetValueOrDefault("callsign", "未登录");
         if (string.IsNullOrWhiteSpace(callsign)) callsign = "未登录";
         string userSub = d.Width >= 1060f ? $"· {roleText}" : "";
-        float wantUserW = d.MeasureText(callsign, 12f, bold: true) + (userSub.Length > 0 ? d.MeasureText(userSub, 12f) + 6f : 0f) + 38f;
+        float wantUserW = d.MeasureText(callsign, 12f, bold: true) + (userSub.Length > 0 ? d.MeasureText(userSub, 12f, mono: true) + 12f : 0f) + 42f;
         float userW = Math.Clamp(wantUserW, 96f, Math.Max(96f, rx - brandRect.Right - 10f));
         rx -= userW;
         if (rx > brandRect.Right + 6f)
@@ -250,16 +250,16 @@ public static class VtrShellRenderer
         switch (s.Page)
         {
             case "broadcast":
-                DrawPlaceholderPage(d, ws, "广播 / BGM 同步播控", "将在 Milestone 3 中接入完整广播曲库与本地缓存页面");
+                VtrBroadcastPage.Draw(d, s, ws);
                 break;
             case "vr":
-                DrawPlaceholderPage(d, ws, "VR 控制与覆层校准中心", "将在 Milestone 3 中接入 4 子标签 VR 中心");
+                VtrVrCenterPage.Draw(d, s, ws);
                 break;
             case "settings":
-                DrawPlaceholderPage(d, ws, "系统设置与全局无线电音效", "将在 Milestone 3 中接入设置页");
+                VtrSettingsPage.Draw(d, s, ws);
                 break;
             case "about":
-                DrawPlaceholderPage(d, ws, "关于 Virtual Tactical Radio", "将在 Milestone 3 中接入关于页");
+                VtrAboutPage.Draw(d, s, ws);
                 break;
             case "roles":
             case "admin":

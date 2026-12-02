@@ -416,7 +416,14 @@ public class ShellState
                 break;
             case "radio": var pair = value.Split('|'); Choices[pair[0]] = pair[1]; break;
             case "dropdown": OpenDropdown(value, h.Bounds); break;
-            case "choose": var choice = value.Split('|'); Choices[choice[0]] = choice[1]; CloseMenu(); break;
+            case "choose":
+                var choice = value.Split('|', 2);
+                if (choice.Length == 2)
+                {
+                    if (choice[0] == "temp-add-channel") TempAddChannelId = choice[1];
+                    else Choices[choice[0]] = choice[1];
+                }
+                CloseMenu(); break;
             case "punish": Punishment = value; Open("confirm"); break;
             case "move":
                 CloseMenu(); MenuKey = "move"; MenuAt = new PointF(h.Bounds.X, h.Bounds.Y);
@@ -459,6 +466,15 @@ public class ShellState
     public void OpenDropdown(string key, RectangleF bounds)
     {
         CloseMenu(); MenuKey = key; MenuAt = new PointF(bounds.X, bounds.Bottom + 2);
+        if (key == "temp-add-channel")
+        {
+            var voiceIds = Live != null
+                ? Live.Channels.Where(c => c.Kind == "voice" && c.CanEnter && c.CanTransmit).Select(c => c.Id)
+                : new[] { "公共频道", "指挥频道", "后勤频道", "保障频道", "医疗频道" };
+            foreach (string id in voiceIds.Where(id => !TemporaryChannels.Contains(id)))
+                MenuItems.Add((ChannelName(id), "choose", "temp-add-channel|" + id, true));
+            return;
+        }
         string[] options = DeviceOptions.GetValueOrDefault(key) ?? (key switch
         {
             "input" => ["系统默认麦克风", "头戴麦克风", "USB 麦克风"],

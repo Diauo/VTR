@@ -10,7 +10,16 @@ internal sealed partial class MainForm
     DateTime lastBgmHttp;
     readonly HashSet<string> receivedBgms = [];
 
-    BgmService? SelectedBgm => bgms.GetValueOrDefault(state.Selected);
+    BgmService? SelectedBgm
+    {
+        get
+        {
+            if (bgms.TryGetValue(state.Selected, out var direct)) return direct;
+            var activeBcast = app.Channels.FirstOrDefault(c => c.Kind == "broadcast" && app.Listening.Contains(c.Id));
+            if (activeBcast != null && bgms.TryGetValue(activeBcast.Id, out var active)) return active;
+            return bgms.Values.FirstOrDefault();
+        }
+    }
     static string BgmTime(double seconds) => $"{(int)Math.Max(0, seconds) / 60:00}:{(int)Math.Max(0, seconds) % 60:00}";
     static string BgmSize(long bytes) => $"{bytes / (1024.0 * 1024):0.##}MB";
     BgmService CreateBgm(string id)
@@ -46,6 +55,11 @@ internal sealed partial class MainForm
         if (app.Session == null || shuttingDown || bgmSuspended) return;
         var desired = receivedBgms.ToHashSet();
         if (state.IsBroadcast && (state.CanEnter || receivedBgms.Contains(state.Selected))) desired.Add(state.Selected);
+        if (state.Page == "broadcast")
+        {
+            var firstBcast = app.Channels.FirstOrDefault(c => c.Kind == "broadcast" && (c.CanEnter || receivedBgms.Contains(c.Id)));
+            if (firstBcast != null) desired.Add(firstBcast.Id);
+        }
         foreach (var id in bgms.Keys.Where(id => !desired.Contains(id)).ToArray())
         { bgms[id].Dispose(); bgms.Remove(id); }
         foreach (var id in desired)
@@ -190,6 +204,8 @@ internal sealed partial class MainForm
         switch (hit.Action)
         {
             case "bgm": await RunBgmAsync(hit.Value); return true;
+            case "play-track": state.SelectedTrack = hit.Value; await RunBgmAsync("play", hit.Value); return true;
+            case "delete-track-id": state.SelectedTrack = hit.Value; await DeleteBgmAsync(); return true;
             case "track": state.SelectedTrack = hit.Value; return true;
             case "broadcast-busy":
                 if (!state.IsBroadcast) return true;
