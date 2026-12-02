@@ -21,12 +21,21 @@
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Resources/icons/vtr_app.ico</ApplicationIcon>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <NoWarn>CA1416;WFO1000</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="UI/PrototypeScene.cs" />
+    <EmbeddedResource Include="Resources/icons/*.ico" LogicalName="VTR.Icons.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Resources/icons/vtr_app_512.png" LogicalName="VTR.Icons.vtr_app_512.png" />
+    <EmbeddedResource Include="Resources/lang/*.json" LogicalName="VTR.Lang.%(Filename)%(Extension)" />
+    <None Include="Resources/lang/*.json">
+      <Link>data/lang/%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </None>
     <PackageReference Include="Livekit.Rtc.Dotnet" Version="0.1.4" />
     <PackageReference Include="NAudio" Version="2.2.1" />
   </ItemGroup>

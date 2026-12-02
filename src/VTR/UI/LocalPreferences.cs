@@ -21,6 +21,8 @@ public sealed class LocalPreferences(AppConfig config, ShellState state)
         }
         state.Switches["duck"] = config.DuckingEnabled;
         state.Switches["remember"] = config.RememberLogin; state.Switches["auto"] = config.AutoLogin;
+        state.Switches["close-to-tray"] = config.CloseToTray;
+        state.Choices["language"] = config.Language;
         state.Sliders["cache"] = config.CacheLimitMb; state.Sliders["enter"] = (float)config.OnM;
         state.Sliders["exit"] = (float)config.OffM; state.Sliders["debounce"] = config.DebounceMs;
         state.Sliders["volume"] = config.BgmVolume; state.Switches["bgm-local"] = config.BgmLocal;
@@ -76,6 +78,8 @@ public sealed class LocalPreferences(AppConfig config, ShellState state)
         config.CacheLimitMb = Math.Max(1, (int)state.Sliders["cache"]);
         config.DuckingEnabled = state.Switches.GetValueOrDefault("duck");
         config.RememberLogin = state.Switches["remember"]; config.AutoLogin = state.Switches["auto"];
+        config.CloseToTray = state.Switches.GetValueOrDefault("close-to-tray");
+        if (state.Choices.TryGetValue("language", out var lang) && lang.Length > 0) config.Language = lang;
         config.BgmVolume = Math.Clamp((int)state.Sliders["volume"], 0, 100);
         config.BgmLocal = state.Switches.GetValueOrDefault("bgm-local");
         config.RadioEffect = state.RadioEffect;

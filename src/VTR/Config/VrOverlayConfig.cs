@@ -62,11 +62,11 @@ public sealed class VrOverlayConfig
 
         /// <summary>相对头显中心的水平偏移（米，负=左，正=右），默认略偏左避开中心准星。</summary>
         [JsonPropertyName("offset_x_m")]
-        public float OffsetXM { get; set; } = -0.10f;
+        public float OffsetXM { get; set; } = -0.15f;
 
-        /// <summary>相对头显中心的垂直偏移（米，负=下，正=上），默认略偏下避开中心准星。</summary>
+        /// <summary>相对头显中心的垂直偏移（米，负=下，正=上）。</summary>
         [JsonPropertyName("offset_y_m")]
-        public float OffsetYM { get; set; } = -0.08f;
+        public float OffsetYM { get; set; } = 0.0f;
 
         /// <summary>额外局部欧拉旋转偏移（度）：俯仰 / 偏航 / 翻滚。</summary>
         [JsonPropertyName("rot_pitch_deg")]
@@ -80,7 +80,7 @@ public sealed class VrOverlayConfig
 
         /// <summary>覆层物理宽度（米）。</summary>
         [JsonPropertyName("width_m")]
-        public float WidthM { get; set; } = 0.44f;
+        public float WidthM { get; set; } = 0.40f;
 
         /// <summary>目镜微弧面曲率（0 = 平面，0.18 = 轻弧面，范围 0..1）。</summary>
         [JsonPropertyName("curvature")]

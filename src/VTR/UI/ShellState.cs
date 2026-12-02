@@ -55,12 +55,14 @@ public class ShellState
     public string VrSubTab = "gesture";          // gesture | overlay | calib | debug
     public bool RosterOpen = true;
     public bool VrRosterOpen;
+    public bool WindowMaximized;
     public string RosterFilter = "online";       // online | all
     public bool AudioExpanded;
     public string ExpandedUserId = "";
     public string ExpandedAdminChannelId = "";
     public string TempAddChannelId = "";
-    public string AboutUpdateStatus = "未检查（点击右侧按钮检测新版本）";
+    public string AboutUpdateStatus = "";
+    public (string Code, string Name)[] LanguageOptions = [("zh-CN", "简体中文")];
     public float CommsScrollPx, BroadcastScrollPx, VrScrollPx, SettingsScrollPx, AboutScrollPx, RosterScrollPx, AdminRoleScrollPx, AdminMemberScrollPx;
     public int? PingMs;
     public readonly Dictionary<string, float> ScrollMax = new();
@@ -263,8 +265,8 @@ public class ShellState
     public readonly Dictionary<string, float> Sliders = new()
     {
         ["volume"] = 65, ["cache"] = 200, ["enter"] = .20f, ["exit"] = .28f, ["debounce"] = 80,
-        ["ovl-hud-width"] = 0.44f, ["ovl-hud-dist"] = 0.75f, ["ovl-hud-curve"] = 0.18f, ["ovl-hud-alpha"] = 92f,
-        ["ovl-hud-ox"] = -0.10f, ["ovl-hud-oy"] = -0.08f,
+        ["ovl-hud-width"] = 0.40f, ["ovl-hud-dist"] = 0.75f, ["ovl-hud-curve"] = 0.18f, ["ovl-hud-alpha"] = 92f,
+        ["ovl-hud-ox"] = -0.15f, ["ovl-hud-oy"] = 0.00f,
         ["ovl-wrist-width"] = 0.35f, ["ovl-wrist-alpha"] = 95f, ["ovl-wrist-ray"] = 0.38f,
         ["ovl-wrist-maxdist"] = 0.40f, ["ovl-ray-pitch"] = -24.6f, ["ovl-ray-yaw"] = 4.7f,
         ["ovl-wrist-ox"] = -0.027f, ["ovl-wrist-oy"] = -0.028f, ["ovl-wrist-oz"] = 0.017f,
@@ -468,6 +470,12 @@ public class ShellState
     public void OpenDropdown(string key, RectangleF bounds)
     {
         CloseMenu(); MenuKey = key; MenuAt = new PointF(bounds.X, bounds.Bottom + 2);
+        if (key == "language")
+        {
+            foreach (var (code, name) in LanguageOptions)
+                MenuItems.Add((name, "choose", "language|" + code, true));
+            return;
+        }
         if (key == "temp-add-channel")
         {
             var voiceIds = Live != null

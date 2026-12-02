@@ -308,6 +308,9 @@ foreach (var vp in viewports)
     Check(tempCount == 1, $"InputMapping.TemporaryChanged re-entrancy must fire exactly once, got {tempCount}");
 
     var def = new VTR.Config.VrOverlayConfig();
+    Check(MathF.Abs(def.Hud.OffsetXM - (-0.15f)) < 1e-4f, "default Hud.OffsetXM");
+    Check(MathF.Abs(def.Hud.OffsetYM - 0.0f) < 1e-4f, "default Hud.OffsetYM");
+    Check(MathF.Abs(def.Hud.WidthM - 0.40f) < 1e-4f, "default Hud.WidthM");
     Check(MathF.Abs(def.Wrist.OffsetXM - (-0.027f)) < 1e-4f, "default Wrist.OffsetXM");
     Check(MathF.Abs(def.Wrist.OffsetYM - (-0.028f)) < 1e-4f, "default Wrist.OffsetYM");
     Check(MathF.Abs(def.Wrist.OffsetZM - 0.017f) < 1e-4f, "default Wrist.OffsetZM");
@@ -317,6 +320,60 @@ foreach (var vp in viewports)
     Check(MathF.Abs(def.Wrist.MaxDistanceM - 0.40f) < 1e-4f, "default Wrist.MaxDistanceM");
     Check(MathF.Abs(def.Wrist.RayPitchDeg - (-24.6f)) < 1e-4f, "default Wrist.RayPitchDeg");
     Check(MathF.Abs(def.Wrist.RayYawDeg - 4.7f) < 1e-4f, "default Wrist.RayYawDeg");
+}
+
+// ── 9. 无边框窗口按钮 / 图标资源 / 五态托盘优先级 / 多语言包 / 自动登录开关 ──
+{
+    // 桌面端主页面与登录弹窗均需存在 最小化/最大化/关闭 按钮
+    var deskLobby = RenderAndInspect(DemoState.Fixture("lobby"), 1680, 1140, 1.5f, "frameless/lobby");
+    Check(deskLobby.Any(h => h.Action == "win-min"), "desktop lobby: missing win-min");
+    Check(deskLobby.Any(h => h.Action == "win-max"), "desktop lobby: missing win-max");
+    Check(deskLobby.Any(h => h.Action == "win-close"), "desktop lobby: missing win-close");
+
+    var deskLogin = RenderAndInspect(DemoState.Fixture("login"), 1680, 1140, 1.5f, "frameless/login");
+    Check(deskLogin.Any(h => h.Action == "win-min"), "login modal: missing win-min");
+    Check(deskLogin.Any(h => h.Action == "win-close"), "login modal: missing win-close");
+    Check(deskLogin.Any(h => h.Action == "toggle" && h.Value == "remember"), "login modal: missing remember toggle");
+    Check(deskLogin.Any(h => h.Action == "toggle" && h.Value == "auto"), "login modal: missing auto-login toggle");
+
+    var deskSettings = RenderAndInspect(DemoState.Fixture("settings"), 1680, 1140, 1.5f, "frameless/settings");
+    Check(deskSettings.Any(h => h.Action == "dropdown" && h.Value == "language"), "settings: missing language dropdown");
+    Check(deskSettings.Any(h => h.Action == "toggle" && h.Value == "close-to-tray"), "settings: missing close-to-tray toggle");
+
+    // VR 手背模式绝不能出现桌面窗口控制按钮
+    var vrLobby = RenderAndInspect(DemoState.Fixture("lobby"), 1120, 760, 1.0f, "vr/no-win-controls", vrMode: true);
+    Check(!vrLobby.Any(h => h.Action is "win-min" or "win-max" or "win-close"), "vrMode: must NOT emit desktop window controls");
+
+    // 图标包全部内嵌资源可加载
+    Check(VtrAssets.AppLogo != null, "VtrAssets.AppLogo failed to load");
+    Check(VtrAssets.IconApp != null, "VtrAssets.IconApp failed to load");
+    Check(VtrAssets.IconTx != null, "VtrAssets.IconTx failed to load");
+    Check(VtrAssets.IconBroadcast != null, "VtrAssets.IconBroadcast failed to load");
+    Check(VtrAssets.IconMute != null, "VtrAssets.IconMute failed to load");
+    Check(VtrAssets.IconOffline != null, "VtrAssets.IconOffline failed to load");
+
+    // 五态托盘优先级：Mute > Offline > Tx > Broadcast > Idle
+    var app = new AppState();
+    var ts = new ShellState();
+    Check(VtrTrayIcon.ResolveState(ts, app) == TrayVisualState.Offline, "tray: disconnected should be Offline");
+    ts.Emergency = true;
+    Check(VtrTrayIcon.ResolveState(ts, app) == TrayVisualState.Mute, "tray: Emergency must override Offline");
+    ts.Emergency = false;
+    app.Session = new JoinResult("sid", "u1", "指挥官", [], "ws://127.0.0.1", 200);
+    app.Connected = true;
+    Check(VtrTrayIcon.ResolveState(ts, app) == TrayVisualState.Idle, "tray: connected idle should be Idle");
+    ts.BroadcastBusy = true;
+    Check(VtrTrayIcon.ResolveState(ts, app) == TrayVisualState.Broadcast, "tray: broadcast should be Broadcast");
+    ts.Talking = true;
+    Check(VtrTrayIcon.ResolveState(ts, app) == TrayVisualState.Tx, "tray: talking must override Broadcast");
+    ts.PttSafeOff = true;
+    Check(VtrTrayIcon.ResolveState(ts, app) == TrayVisualState.Mute, "tray: SAFE_OFF must override Tx");
+
+    // 多语言包加载与简洁文案检查
+    var langs = VTR.Localization.Loc.AvailableLanguages();
+    Check(langs.Any(l => l.Code == "zh-CN"), "Loc: missing zh-CN language pack");
+    Check(VTR.Localization.Loc.T("comms.bcast.enter") == "进入广播", "Loc: concise broadcast enter label");
+    Check(VTR.Localization.Loc.T("__missing_key__") == "__missing_key__", "Loc: missing key fallback");
 }
 
 Console.WriteLine($"VtrUiCheck: {passed} passed, {failed} failed.");

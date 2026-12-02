@@ -36,6 +36,8 @@ public sealed class AppConfig
     public int CacheLimitMb { get; set; } = 200;
     public bool RememberLogin { get; set; } = true;
     public bool AutoLogin { get; set; }
+    public bool CloseToTray { get; set; }
+    public string Language { get; set; } = "zh-CN";
     public Dictionary<string, string> ChannelPans { get; set; } = new();
     public string RadioEffect { get; set; } = "off";
     public Dictionary<string, string> RadioEffectChannels { get; set; } = new();
@@ -111,6 +113,8 @@ public sealed class AppConfig
                     case "cache_limit_mb": if (int.TryParse(v, out var cache)) cfg.CacheLimitMb = Math.Max(1, cache); break;
                     case "remember_login": cfg.RememberLogin = v == "1"; break;
                     case "auto_login": cfg.AutoLogin = v == "1"; break;
+                    case "close_to_tray": cfg.CloseToTray = v == "1"; break;
+                    case "language": if (v.Length > 0) cfg.Language = v; break;
                     case "mapping_enabled": cfg.MappingEnabled = v == "1"; break;
                     case "channel_pans":
                         try { cfg.ChannelPans = JsonSerializer.Deserialize<Dictionary<string, string>>(v) ?? new(); }
@@ -158,6 +162,8 @@ public sealed class AppConfig
         if (path == null) CredentialStore.Save(ServerApi, AuthMode, AuthSecret, RememberLogin);
         sb.AppendLine("remember_login=" + (RememberLogin ? "1" : "0"));
         sb.AppendLine("auto_login=" + (AutoLogin ? "1" : "0"));
+        sb.AppendLine("close_to_tray=" + (CloseToTray ? "1" : "0"));
+        sb.AppendLine("language=" + Language);
         sb.AppendLine("mapping_enabled=" + (MappingEnabled ? "1" : "0"));
         sb.AppendLine("bindings=" + JsonSerializer.Serialize(Bindings.Where(b => b.Valid)));
         sb.AppendLine("temporary_channels=" + JsonSerializer.Serialize(TemporaryChannels));

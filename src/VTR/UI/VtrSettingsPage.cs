@@ -1,13 +1,14 @@
 using System.Drawing;
+using VTR.Localization;
 
 namespace VTR.UI;
 
 /// <summary>
 /// 系统设置页：
-///   - 全局无线电音效（统一收纳在此，标注「实验性」，关闭/对讲机/联合军，作用于全部语音频道，广播保持原声）
-///   - 启动与账号安全（Windows DPAPI 记住密码 / 自动登录 / 开机自启）
-///   - 默认音频设备与账号管理快捷操作
-///   - 桌面端快捷键总览（Space / F12 / [ / ]）
+///   - 无线电音效（实验，全局作用于语音频道，广播保持原声）
+///   - 常规与登录（语言选择 / 记住凭据 / 自动登录 / 关闭隐藏到托盘）
+///   - 音频设备与账号快捷操作
+///   - 桌面端快捷键
 /// </summary>
 public static class VtrSettingsPage
 {
@@ -17,9 +18,9 @@ public static class VtrSettingsPage
         float contentW = ws.Width - pad * 2f - VtrTheme.ScrollBarW;
         bool twoCol = contentW >= 600f;
 
-        float topRowH = twoCol ? 228f : (164f + 12f + 228f);
-        float audioCardH = 196f;
-        float keyCardH = 112f;
+        float topRowH = twoCol ? 286f : (160f + 12f + 286f);
+        float audioCardH = 192f;
+        float keyCardH = 108f;
         float totalH = pad + topRowH + 14f + audioCardH + 14f + keyCardH + pad;
 
         float maxScroll = Math.Max(0f, totalH - ws.Height);
@@ -33,97 +34,100 @@ public static class VtrSettingsPage
         float y = ws.Y + pad - s.SettingsScrollPx;
 
         float colW = twoCol ? (contentW - 12f) * 0.5f : contentW;
-        var dspCard = new RectangleF(x, y, colW, twoCol ? topRowH : 164f);
-        var secCard = twoCol ? new RectangleF(x + colW + 12f, y, colW, topRowH) : new RectangleF(x, y + 176f, colW, 228f);
+        var dspCard = new RectangleF(x, y, colW, twoCol ? topRowH : 160f);
+        var genCard = twoCol ? new RectangleF(x + colW + 12f, y, colW, topRowH) : new RectangleF(x, y + 172f, colW, 286f);
 
-        // ── 卡片 1：全局无线电音效 ──────────────────────────────────────────
+        // ── 卡片 1：无线电音效 ──────────────────────────────────────────────
         if (d.IsVisible(dspCard))
         {
             d.Card(dspCard);
             float cx = dspCard.X + 16f, cw = dspCard.Width - 32f, cy = dspCard.Y + 14f;
-            d.Text("全局无线电音效（统一生效）", new RectangleF(cx, cy, cw - 60f, 22f), 14f, VtrTheme.TextMain, bold: true);
-            float tagW = d.MeasureText("实验性", 11f, bold: true, mono: true) + 14f;
-            d.BadgeTag(dspCard.Right - 16f - tagW, cy + 1f, "实验性", VtrTheme.AccentSoft, VtrTheme.Accent);
+            d.Text(Loc.T("settings.dsp.title"), new RectangleF(cx, cy, cw - 52f, 22f), 14f, VtrTheme.TextMain, bold: true);
+            string tag = Loc.T("settings.dsp.tag");
+            float tagW = d.MeasureText(tag, 11f, bold: true, mono: true) + 14f;
+            d.BadgeTag(dspCard.Right - 16f - tagW, cy + 1f, tag, VtrTheme.AccentSoft, VtrTheme.Accent);
             cy += 38f;
 
-            float segW = Math.Min(cw, 286f);
+            float segW = Math.Min(cw, 264f);
             d.SegmentedGroup(new RectangleF(cx, cy, segW, 40f),
             [
-                new("关闭(原声)", "set-radio-effect", "off", s.RadioEffect == "off"),
-                new("对讲机", "set-radio-effect", "walkie", s.RadioEffect == "walkie"),
-                new("联合军", "set-radio-effect", "combine", s.RadioEffect == "combine"),
+                new(Loc.T("settings.dsp.off"), "set-radio-effect", "off", s.RadioEffect == "off"),
+                new(Loc.T("settings.dsp.walkie"), "set-radio-effect", "walkie", s.RadioEffect == "walkie"),
+                new(Loc.T("settings.dsp.combine"), "set-radio-effect", "combine", s.RadioEffect == "combine"),
             ], fontSize: 12.5f, mono: false);
             cy += 52f;
 
-            d.Text("音效作为全局选项统一收纳在此，作用于全部语音频道（广播通道始终保持原声）。点击下方「按住测试麦克风」可实时回放试听当前音效。",
-                new RectangleF(cx, cy, cw, 56f), 12f, VtrTheme.TextSub, wrap: true);
+            d.Text(Loc.T("settings.dsp.note"), new RectangleF(cx, cy, cw, 48f), 12f, VtrTheme.TextSub, wrap: true);
         }
 
-        // ── 卡片 2：启动与账号安全 ──────────────────────────────────────────
-        if (d.IsVisible(secCard))
+        // ── 卡片 2：常规与登录（含语言下拉）──────────────────────────────────
+        if (d.IsVisible(genCard))
         {
-            d.Card(secCard);
-            float cx = secCard.X + 16f, cw = secCard.Width - 32f, cy = secCard.Y + 14f;
-            d.Text("启动与账号安全", new RectangleF(cx, cy, cw, 22f), 14f, VtrTheme.TextMain, bold: true);
+            d.Card(genCard);
+            float cx = genCard.X + 16f, cw = genCard.Width - 32f, cy = genCard.Y + 14f;
+            d.Text(Loc.T("settings.general.title"), new RectangleF(cx, cy, cw, 22f), 14f, VtrTheme.TextMain, bold: true);
             cy += 34f;
-            d.ToggleTile(new RectangleF(cx, cy, cw, 48f), "记住密码 (Windows DPAPI 加密)", s.Switches.GetValueOrDefault("remember", true), "toggle", "remember"); cy += 56f;
-            d.ToggleTile(new RectangleF(cx, cy, cw, 48f), "启动时自动登录", s.Switches.GetValueOrDefault("auto", false), "toggle", "auto"); cy += 56f;
-            d.ToggleTile(new RectangleF(cx, cy, cw, 48f), "开机自启 VTR", s.Switches.GetValueOrDefault("startup", false), "toggle", "startup");
+
+            d.DropdownField(new RectangleF(cx, cy, cw, 58f), Loc.T("settings.general.language"), "language", Loc.CurrentDisplayName);
+            cy += 68f;
+
+            d.ToggleTile(new RectangleF(cx, cy, cw, 46f), Loc.T("settings.general.remember"), s.Switches.GetValueOrDefault("remember", true), "toggle", "remember"); cy += 54f;
+            d.ToggleTile(new RectangleF(cx, cy, cw, 46f), Loc.T("settings.general.auto_login"), s.Switches.GetValueOrDefault("auto", false), "toggle", "auto"); cy += 54f;
+            d.ToggleTile(new RectangleF(cx, cy, cw, 46f), Loc.T("settings.general.close_to_tray"), s.Switches.GetValueOrDefault("close-to-tray", false), "toggle", "close-to-tray");
         }
 
         y += topRowH + 14f;
 
-        // ── 卡片 3：音频设备与保存/账号操作 ─────────────────────────────────
+        // ── 卡片 3：音频设备与账号 ───────────────────────────────────────────
         var audioCard = new RectangleF(x, y, contentW, audioCardH);
         if (d.IsVisible(audioCard))
         {
             d.Card(audioCard);
             float cx = audioCard.X + 16f, cw = audioCard.Width - 32f, cy = audioCard.Y + 14f;
-            d.Text("音频设备与账号操作", new RectangleF(cx, cy, cw, 22f), 14f, VtrTheme.TextMain, bold: true);
+            d.Text(Loc.T("settings.audio.title"), new RectangleF(cx, cy, cw, 22f), 14f, VtrTheme.TextMain, bold: true);
             cy += 34f;
 
             float halfW = (cw - 12f) * 0.5f;
-            d.DropdownField(new RectangleF(cx, cy, halfW, 60f), "音频输入设备 (麦克风)", "input");
-            d.DropdownField(new RectangleF(cx + halfW + 12f, cy, halfW, 60f), "音频输出设备 (扬声器/耳机)", "output");
-            cy += 76f;
+            d.DropdownField(new RectangleF(cx, cy, halfW, 58f), Loc.T("settings.audio.input"), "input");
+            d.DropdownField(new RectangleF(cx + halfW + 12f, cy, halfW, 58f), Loc.T("settings.audio.output"), "output");
+            cy += 74f;
 
-            // 左侧试音 + 右侧保存/账号/退登
-            d.TactileButton(new RectangleF(cx, cy, 108f, 38f), "测试音 440Hz", "click", "tone", VtrButtonStyle.Default, fontSize: 12.5f);
-            d.TactileButton(new RectangleF(cx + 116f, cy, 128f, 38f), "按住测试麦克风", "mic-test", "", VtrButtonStyle.Default, hold: true, fontSize: 12.5f);
+            d.TactileButton(new RectangleF(cx, cy, 88f, 38f), Loc.T("settings.audio.tone"), "click", "tone", VtrButtonStyle.Default, fontSize: 12.5f);
+            d.TactileButton(new RectangleF(cx + 96f, cy, 98f, 38f), Loc.T("settings.audio.mic"), "mic-test", "", VtrButtonStyle.Default, hold: true, fontSize: 12.5f);
 
             float rx = audioCard.Right - 16f;
-            rx -= 96f;
-            d.TactileButton(new RectangleF(rx, cy, 96f, 38f), "退出登录", "logout", "", VtrButtonStyle.Danger);
-            rx -= 104f;
-            d.TactileButton(new RectangleF(rx, cy, 96f, 38f), "账号管理", "modal", "account", VtrButtonStyle.Default);
-            rx -= 104f;
-            d.TactileButton(new RectangleF(rx, cy, 96f, 38f), "保存设置", "click", "save-settings", VtrButtonStyle.Primary);
+            rx -= 92f;
+            d.TactileButton(new RectangleF(rx, cy, 92f, 38f), Loc.T("settings.audio.logout"), "logout", "", VtrButtonStyle.Danger);
+            rx -= 86f;
+            d.TactileButton(new RectangleF(rx, cy, 78f, 38f), Loc.T("settings.audio.account"), "modal", "account", VtrButtonStyle.Default);
+            rx -= 86f;
+            d.TactileButton(new RectangleF(rx, cy, 78f, 38f), Loc.T("settings.audio.save"), "click", "save-settings", VtrButtonStyle.Primary);
         }
 
         y += audioCardH + 14f;
 
-        // ── 卡片 4：桌面端快捷键总览 ────────────────────────────────────────
+        // ── 卡片 4：快捷键 ───────────────────────────────────────────────────
         var keyCard = new RectangleF(x, y, contentW, keyCardH);
         if (d.IsVisible(keyCard))
         {
             d.Card(keyCard);
             float cx = keyCard.X + 16f, cw = keyCard.Width - 32f, cy = keyCard.Y + 14f;
-            d.Text("桌面端快捷键总览", new RectangleF(cx, cy, cw, 22f), 14f, VtrTheme.TextMain, bold: true);
-            cy += 36f;
+            d.Text(Loc.T("settings.hotkeys.title"), new RectangleF(cx, cy, cw, 22f), 14f, VtrTheme.TextMain, bold: true);
+            cy += 34f;
 
             (string Label, string Key, Color KeyColor)[] hotkeys =
             [
-                ("PTT 发射", "Space", VtrTheme.TxAmber),
-                ("紧急静音", "F12", VtrTheme.DangerRed),
-                ("上一台", "[", VtrTheme.Accent),
-                ("下一台", "]", VtrTheme.Accent),
+                (Loc.T("settings.hotkeys.ptt"), "Space", VtrTheme.TxAmber),
+                (Loc.T("settings.hotkeys.mute"), "F12", VtrTheme.DangerRed),
+                (Loc.T("settings.hotkeys.prev"), "[", VtrTheme.Accent),
+                (Loc.T("settings.hotkeys.next"), "]", VtrTheme.Accent),
             ];
             float kw = (cw - 30f) / 4f;
             for (int i = 0; i < hotkeys.Length; i++)
             {
-                var r = new RectangleF(cx + i * (kw + 10f), cy, kw, 42f);
+                var r = new RectangleF(cx + i * (kw + 10f), cy, kw, 40f);
                 d.BoxRounded(r, VtrTheme.RadiusSm, VtrTheme.BgCard, VtrTheme.Border, 1f);
-                d.Text(hotkeys[i].Label + ":", new RectangleF(r.X + 12f, r.Y, r.Width - 62f, r.Height), 12.5f, VtrTheme.TextSub, mono: true);
+                d.Text(hotkeys[i].Label, new RectangleF(r.X + 12f, r.Y, r.Width - 62f, r.Height), 12.5f, VtrTheme.TextSub);
                 d.Text(hotkeys[i].Key, new RectangleF(r.Right - 64f, r.Y, 52f, r.Height), 13.5f, hotkeys[i].KeyColor, bold: true, mono: true, align: StringAlignment.Far);
             }
         }

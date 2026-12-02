@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
+using VTR.Localization;
 using VTR.UI;
 using VTR.Services;
 using VTR.Config;
@@ -34,8 +36,9 @@ internal sealed partial class MainForm : Form
     readonly ChannelBorrowPump borrow;
     DateTime lastVrRetry;
     float micPeak;
-    bool shuttingDown, cleanedUp;
+    bool shuttingDown, cleanedUp, forceExit;
     bool updatingPtt, pendingUpdatePtt;
+    VtrTrayIcon? trayIcon;
     DateTime lastLevels, lastBgmRefresh;
     bool refreshingBgms, refreshingMediaRecipe;
     readonly ToolTip statusTip = new();
@@ -52,6 +55,10 @@ internal sealed partial class MainForm : Form
     public MainForm()
     {
         Text = "VTR";
+        FormBorderStyle = FormBorderStyle.None;
+        if (VtrAssets.IconApp is { } appIcon) Icon = appIcon;
+        Loc.Load(config.Language);
+        state.LanguageOptions = Loc.AvailableLanguages();
         state.Live = app;
         wristSurface = new VtrWristSurface(state);
         preferences = new LocalPreferences(config, state); preferences.Load();
@@ -94,6 +101,7 @@ internal sealed partial class MainForm : Form
                 vr.Overlay.EnqueueHaptic(ptt.IsOn ? VrHapticEvent.PttPress : VrHapticEvent.PttRelease);
                 TriggerHudHintHighlight(borrow.Borrowed ? "temporary" : "ptt");
                 PushHudState(force: true);
+                UpdateTrayIcon();
             }
         };
         voice.ConnectionLost += () => OnUi(() =>
@@ -135,6 +143,12 @@ internal sealed partial class MainForm : Form
         AutoScaleMode = AutoScaleMode.None; DoubleBuffered = true; KeyPreview = true;
         ClientSize = new Size(S(config.WindowWidth), S(config.WindowHeight));
         UpdateMinimum(); BackColor = VtrTheme.BgBase; ForeColor = VtrTheme.TextMain;
+        trayIcon = new VtrTrayIcon(
+            onShowWindow: ShowFromTray,
+            onToggleWindow: ToggleWindowFromTray,
+            onToggleMute: () => Activate(new Hit { Action = "emergency", Label = Loc.T("dock.emergency") }),
+            onExit: () => { forceExit = true; Close(); });
+        UpdateTrayIcon();
         frame.Tick += (_, _) =>
         {
             if (state.Toast.Length > 0 && DateTime.UtcNow >= state.ToastUntil) { state.Toast = ""; Invalidate(); }
@@ -151,9 +165,18 @@ internal sealed partial class MainForm : Form
         Shown += (_, _) =>
         {
             vr.Start(); frame.Start();
-            if (config.AutoLogin && (config.AuthMode == 0 || config.AuthSecret.Length > 0)) Activate(new Hit { Action = "connect" });
+            bool hasCreds = config.AuthMode == 0 || config.AuthSecret.Length > 0;
+            if (config.AutoLogin && config.Callsign.Trim().Length >= 2 && hasCreds)
+                Activate(new Hit { Action = "connect", Enabled = true });
         };
-        Resize += (_, _) => { FinishEdit(); Invalidate(); };
+        Resize += (_, _) =>
+        {
+            state.WindowMaximized = WindowState == FormWindowState.Maximized;
+            FinishEdit();
+            UpdateTrayIcon();
+            Invalidate();
+        };
+        VisibleChanged += (_, _) => UpdateTrayIcon();
         FormClosing += ClosingAsync;
         DpiChanged += (_, _) => { FinishEdit(); UpdateMinimum(); Invalidate(); };
         MouseDown += PointerDown; MouseUp += PointerUp;
@@ -414,8 +437,29 @@ internal sealed partial class MainForm : Form
         LiveShell.Sync(state, app, m => speakers.TryGetValue(m.ChannelId + "|" + m.Identity, out var sample) && sample.Until > DateTime.UtcNow ? sample.Peak : 0);
         SyncBgmView();
         PushHudState(force: forceHud);
+        UpdateTrayIcon();
         if (state.Modal == "vr-overlay" || state.Page == "vr") TickOverlayDebugUi();
         Invalidate();
+    }
+    void UpdateTrayIcon() => trayIcon?.Update(state, app, Visible && WindowState != FormWindowState.Minimized);
+    void ShowFromTray()
+    {
+        if (!Visible) Show();
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        base.Activate();
+        BringToFront();
+        UpdateTrayIcon();
+    }
+    void HideToTray()
+    {
+        FinishEdit();
+        Hide();
+        UpdateTrayIcon();
+    }
+    void ToggleWindowFromTray()
+    {
+        if (Visible && WindowState != FormWindowState.Minimized) HideToTray();
+        else ShowFromTray();
     }
     async Task ApplyRecipeAsync(Recipe recipe, JoinResult session)
     {
@@ -618,12 +662,23 @@ internal sealed partial class MainForm : Form
                     break;
                 }
                 case "check-update":
-                    state.AboutUpdateStatus = $"当前 {VtrAboutPage.AppVersion} 已是最新版本（检查于 {DateTime.Now:HH:mm:ss}）";
-                    ShowToast("检查完成：当前已是最新版本（后期接入正式更新源）");
+                    state.AboutUpdateStatus = Loc.F("about.update_latest", VtrAboutPage.AppVersion, DateTime.Now.ToString("HH:mm:ss"));
+                    ShowToast(state.AboutUpdateStatus);
                     break;
                 case "copy-repo-url":
                     Clipboard.SetText(hit.Value.Length > 0 ? hit.Value : VtrAboutPage.RepoUrl);
-                    ShowToast("已复制仓库地址");
+                    ShowToast(Loc.T("toast.copied"));
+                    break;
+                case "win-min":
+                    WindowState = FormWindowState.Minimized;
+                    break;
+                case "win-max":
+                    WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
+                    state.WindowMaximized = WindowState == FormWindowState.Maximized;
+                    break;
+                case "win-close":
+                    if (config.CloseToTray) HideToTray();
+                    else Close();
                     break;
                 case "temporary-menu": case "add-temporary": case "delete-temporary":
                     state.Activate(hit);
@@ -697,6 +752,23 @@ internal sealed partial class MainForm : Form
                         }
                         preferences.SaveSettings();
                     }
+                    if (hit.Action == "choose" && hit.Value.StartsWith("language|"))
+                    {
+                        string code = hit.Value["language|".Length..];
+                        Loc.Load(code);
+                        config.Language = Loc.CurrentCode;
+                        config.Save();
+                        UpdateTrayIcon();
+                        ShowToast(Loc.F("toast.lang_changed", Loc.CurrentDisplayName));
+                    }
+                    if (hit.Action == "toggle" && hit.Value is "remember" or "auto" or "close-to-tray")
+                    {
+                        if (hit.Value == "auto" && state.Switches.GetValueOrDefault("auto"))
+                            state.Switches["remember"] = true;
+                        if (hit.Value == "remember" && !state.Switches.GetValueOrDefault("remember"))
+                            state.Switches["auto"] = false;
+                        preferences.SaveSettings();
+                    }
                     if (hit.Action == "modal" && hit.Value == "vr-overlay") SyncOverlayControlsFromConfig();
                     if (hit.Action == "toggle" && hit.Value.StartsWith("ovl-")) SaveOverlaySlidersAndToggles(liveDrag: false);
                     if (hit.Action == "hand" || hit.Action == "toggle" && (hit.Value.StartsWith("map:") || hit.Value.StartsWith("temp:")))
@@ -711,11 +783,20 @@ internal sealed partial class MainForm : Form
     async void ClosingAsync(object? sender, FormClosingEventArgs e)
     {
         if (cleanedUp) return;
+        if (!forceExit && config.CloseToTray && e.CloseReason == CloseReason.UserClosing)
+        {
+            e.Cancel = true;
+            HideToTray();
+            return;
+        }
         e.Cancel = true;
         if (shuttingDown) return;
         shuttingDown = true; frame.Stop(); ptt.ForceOff("程序退出");
-        config.WindowWidth = Math.Max(960, (int)Math.Round(ClientSize.Width / ScaleFactor));
-        config.WindowHeight = Math.Max(700, (int)Math.Round(ClientSize.Height / ScaleFactor));
+        if (WindowState == FormWindowState.Normal)
+        {
+            config.WindowWidth = Math.Max(960, (int)Math.Round(ClientSize.Width / ScaleFactor));
+            config.WindowHeight = Math.Max(700, (int)Math.Round(ClientSize.Height / ScaleFactor));
+        }
         try { config.Save(); } catch (Exception ex) { Log.Error("保存窗口尺寸失败：" + ex); }
         // VR 收尾要等 Shutdown 走完（最长 8 s），放到后台线程等，主窗口不能冻住。
         // 这是防「退出后 SteamVR 命名空间卡 CLOSING、下次全报 121」的关键一步。
@@ -727,7 +808,73 @@ internal sealed partial class MainForm : Form
         try { await voice.DisposeAsync(); } catch (Exception ex) { Log.Error("媒体房间关闭失败：" + ex); }
         cleanedUp = true; Close();
     }
-    void UpdateMinimum() => MinimumSize = new Size(S(960) + Width - ClientSize.Width, S(700) + Height - ClientSize.Height);
+    void UpdateMinimum() => MinimumSize = new Size(S(960), S(700));
+
+    // ── 无边框窗口 Win32 拖动 / 八向缩放 / 多屏工作区最大化 ──────────────────
+    const int WM_GETMINMAXINFO = 0x0024;
+    const int WM_NCHITTEST = 0x0084;
+    const int HTCLIENT = 1, HTCAPTION = 2, HTLEFT = 10, HTRIGHT = 11, HTTOP = 12,
+              HTTOPLEFT = 13, HTTOPRIGHT = 14, HTBOTTOM = 15, HTBOTTOMLEFT = 16, HTBOTTOMRIGHT = 17;
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct POINT { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct MINMAXINFO { public POINT ptReserved, ptMaxSize, ptMaxPosition, ptMinTrackSize, ptMaxTrackSize; }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WM_GETMINMAXINFO)
+        {
+            base.WndProc(ref m);
+            var scr = Screen.FromHandle(Handle);
+            var wa = scr.WorkingArea;
+            var sb = scr.Bounds;
+            var info = Marshal.PtrToStructure<MINMAXINFO>(m.LParam);
+            info.ptMaxPosition = new POINT { X = wa.Left - sb.Left, Y = wa.Top - sb.Top };
+            info.ptMaxSize = new POINT { X = wa.Width, Y = wa.Height };
+            info.ptMinTrackSize = new POINT { X = MinimumSize.Width, Y = MinimumSize.Height };
+            Marshal.StructureToPtr(info, m.LParam, true);
+            return;
+        }
+        if (m.Msg == WM_NCHITTEST)
+        {
+            base.WndProc(ref m);
+            if ((int)m.Result != HTCLIENT) return;
+
+            var screenPt = new Point(unchecked((short)(long)m.LParam), unchecked((short)((long)m.LParam >> 16)));
+            var pt = PointToClient(screenPt);
+
+            // 非最大化时支持 6px 八向无边框缩放
+            if (WindowState == FormWindowState.Normal)
+            {
+                int grip = Math.Max(6, S(6));
+                bool left = pt.X < grip, right = pt.X >= ClientSize.Width - grip;
+                bool top = pt.Y < grip, bottom = pt.Y >= ClientSize.Height - grip;
+                // 避开右上角关闭按钮点击热区
+                bool onWinBtns = top && pt.X >= ClientSize.Width - S(VtrShellRenderer.WinControlsTotalW + 14);
+                if (!onWinBtns)
+                {
+                    if (top && left) { m.Result = (IntPtr)HTTOPLEFT; return; }
+                    if (top && right) { m.Result = (IntPtr)HTTOPRIGHT; return; }
+                    if (bottom && left) { m.Result = (IntPtr)HTBOTTOMLEFT; return; }
+                    if (bottom && right) { m.Result = (IntPtr)HTBOTTOMRIGHT; return; }
+                    if (left) { m.Result = (IntPtr)HTLEFT; return; }
+                    if (right) { m.Result = (IntPtr)HTRIGHT; return; }
+                    if (top) { m.Result = (IntPtr)HTTOP; return; }
+                    if (bottom) { m.Result = (IntPtr)HTBOTTOM; return; }
+                }
+            }
+
+            // 顶栏空白区域映射为 HTCAPTION（原生拖动、双击最大化/还原、贴边分屏）
+            if (pt.Y >= 0 && pt.Y < S(VtrTheme.TopBarH) && state.MenuKey.Length == 0 && At(pt) is null)
+            {
+                m.Result = (IntPtr)HTCAPTION;
+                return;
+            }
+            return;
+        }
+        base.WndProc(ref m);
+    }
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
@@ -909,7 +1056,13 @@ internal sealed partial class MainForm : Form
     protected override void OnKeyUp(KeyEventArgs e) { base.OnKeyUp(e); if (e.KeyCode == Keys.F12) emergencyKeyHeld = false; if (e.KeyCode == PttKey) { keyboardHeld = false; UpdatePtt(); Invalidate(); } }
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { frame.Stop(); frame.Dispose(); statusTip.Dispose(); FinishEdit(); wristSurface?.Dispose(); gdiPool.Dispose(); }
+        if (disposing)
+        {
+            frame.Stop(); frame.Dispose(); statusTip.Dispose(); FinishEdit();
+            trayIcon?.Dispose(); trayIcon = null;
+            wristSurface?.Dispose(); gdiPool.Dispose();
+            VtrAssets.DisposeAll();
+        }
         base.Dispose(disposing);
     }
 }
