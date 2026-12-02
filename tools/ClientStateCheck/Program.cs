@@ -134,6 +134,60 @@ Check(handler.Path == "/api/session/leave-channel" && !leave.Rooms().Any(), "Lea
 handler.Response = """{"txChannelId":null,"channels":[{"id":"c","name":"C","kind":"voice","role":"listen","muted":true,"talkAllowed":false}]}""";
 var session = await ctl.SessionChannelsAsync();
 Check(handler.Path == "/api/session/channels" && session.Channels[0].Muted && !session.Channels[0].TalkAllowed, "Session state preserves server mute");
+
+// ── VR HUD 纯数据层解耦验证（无 WinForms / 无 ShellState 编译并运行）──
+{
+    var appState = new VTR.UI.AppState
+    {
+        Connected = true,
+        TxChannelId = "cmd",
+        TxMediaReady = true,
+        Session = new JoinResult("s1", "self-1", "Kestrel-1", [], "ws://test", 200),
+        Channels =
+        [
+            new ChannelRow { Id = "pub", Name = "公共频道", Kind = "voice", CanEnter = true, CanTransmit = true },
+            new ChannelRow { Id = "cmd", Name = "指挥频道", Kind = "voice", CanEnter = true, CanTransmit = true },
+            new ChannelRow { Id = "log", Name = "后勤频道", Kind = "voice", CanEnter = true, CanTransmit = true },
+        ],
+        Listening = ["pub", "cmd", "log"],
+        Members = [new ControlClient.Member("peer-2", "Viper-2", "pub", "公共频道") { Online = true }],
+    };
+    var tracker = new VoiceActivityTracker();
+    tracker.PushRemoteRms("pub|peer-2", 0.55f);
+    tracker.PushSelfRms("cmd", "self-1", 0.45f, transmitting: true);
+    var pttCtrl = new PttController();
+    pttCtrl.ForceOff("manual");
+    Check(pttCtrl.EmergencyMuted, "PttController exposes EmergencyMuted directly");
+
+    var hud = VrHudStateBuilder.Build(new VrHudInput(
+        App: appState,
+        PttState: pttCtrl.State,
+        IsTransmitting: false,
+        EmergencyMuted: pttCtrl.EmergencyMuted,
+        IsTempBorrowed: false,
+        IsTempConnecting: false,
+        ActiveTempChannelId: null,
+        ConfiguredTempChannelId: "log",
+        VoiceActivity: tracker,
+        Bindings:
+        [
+            new InputBinding { Func = "ptt", Hand = "left", Trigger = true },
+            new InputBinding { Func = "temporary", Hand = "right", Stick = true, ChannelId = "log" },
+        ],
+        MappingEnabled: true,
+        PttMode: 1,
+        FallbackCallsign: "Fallback",
+        OverlayConfig: new VTR.Config.VrOverlayConfig(),
+        HighlightActionCode: "ptt",
+        HighlightProgress: 0.8f));
+
+    Check(hud.Connected && hud.EmergencyMuted && hud.SafeOff, "HUD reflects core AppState and PttController emergency mute");
+    Check(hud.CurrentChannelName == "指挥频道" && hud.PrevChannelName == "公共频道" && hud.NextChannelName == "后勤频道", "HUD wheel resolves channel names without ShellState");
+    Check(hud.ListeningChannels.Count == 3 && hud.ListeningChannels.Single(c => c.IsTransmit).Id == "cmd", "HUD listening strip highlights TX channel");
+    Check(hud.Speakers.Count == 2 && hud.Speakers.Any(s => s.IsSelf && s.Callsign == "Kestrel-1") && hud.Speakers.Any(s => !s.IsSelf && s.Callsign == "Viper-2"), "HUD speakers resolve callsigns from AppState without ShellState");
+    Check(hud.Hints.Any(h => h.ActionLabel == "临:后勤频道"), "HUD binding hints resolve temporary channel name from AppState");
+}
+
 Console.WriteLine($"PASS {checks} client state / API assertions");
 
 sealed class ScriptedHandler : HttpMessageHandler

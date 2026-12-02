@@ -10,7 +10,7 @@ namespace VTR;
 internal sealed partial class MainForm
 {
     VrHudState? lastPushedHudState;
-    readonly VrWristMirror wristMirror = new();
+    PrototypeWristSurface? wristSurface;
     long lastWristCaptureMs;
     long overlayAutoCalDeadlineMs;
     long overlayAutoRayCalDeadlineMs;
@@ -100,9 +100,9 @@ internal sealed partial class MainForm
 
     void TickWristRayInput()
     {
-        if (shuttingDown) return;
-        var ray = vr.Overlay.WristRay;
-        if (!ray.Active)
+        if (shuttingDown || wristSurface is null) return;
+        var pointerEv = vr.Overlay.ReadWristPointerEvent();
+        if (!pointerEv.Active)
         {
             if (wristRayPressed != null || wristRayDragging != null)
             {
@@ -125,14 +125,13 @@ internal sealed partial class MainForm
             return;
         }
 
-        float uiX = Math.Clamp(ray.U, 0f, 1f) * VrWristMirror.RenderWidth;
-        float uiY = Math.Clamp(ray.VTopOrigin, 0f, 1f) * VrWristMirror.RenderHeight;
-        var rayHits = wristMirror.LastHits;
+        var (uiX, uiY) = pointerEv.ToPixel(wristSurface.Width, wristSurface.Height);
+        var rayHits = wristSurface.LastHits;
         var hit = rayHits.LastOrDefault(h => h.Enabled && h.Bounds.Contains(uiX, uiY));
-        var rayTarget = ray.RayHand == "right" ? VrHandTarget.Right : VrHandTarget.Left;
+        var rayTarget = pointerEv.RayHand == "right" ? VrHandTarget.Right : VrHandTarget.Left;
 
         // 另一只手握持键上升沿：在手背 UI 上模拟右键打开上下文菜单
-        if (ray.GripDown && !wristRayWasGrip)
+        if (pointerEv.GripDown && !wristRayWasGrip)
         {
             if (hit is not null && hit.Action is "channel" or "member" or "roster")
             {
@@ -144,7 +143,7 @@ internal sealed partial class MainForm
         }
 
         // 扳机上升沿：按下命中项或开始拖动滑块
-        if (ray.TriggerDown && !wristRayWasTrigger)
+        if (pointerEv.TriggerDown && !wristRayWasTrigger)
         {
             FinishEdit();
             if (state.MenuKey.Length > 0 && hit is null)
@@ -188,13 +187,13 @@ internal sealed partial class MainForm
             }
         }
         // 扳机按住拖动中
-        else if (ray.TriggerDown && wristRayDragging is not null)
+        else if (pointerEv.TriggerDown && wristRayDragging is not null)
         {
             ApplyWristRayDrag(wristRayDragging, uiX, uiY);
             Invalidate();
         }
         // 扳机下降沿：提交点击或结束滑块拖动
-        else if (!ray.TriggerDown && wristRayWasTrigger)
+        else if (!pointerEv.TriggerDown && wristRayWasTrigger)
         {
             if (wristRayDragging is { } dragged)
             {
@@ -254,8 +253,8 @@ internal sealed partial class MainForm
             Invalidate();
         }
 
-        wristRayWasTrigger = ray.TriggerDown;
-        wristRayWasGrip = ray.GripDown;
+        wristRayWasTrigger = pointerEv.TriggerDown;
+        wristRayWasGrip = pointerEv.GripDown;
     }
 
     void ApplyWristRayDrag(Hit dragHit, float uiX, float uiY)
@@ -577,16 +576,17 @@ internal sealed partial class MainForm
 
     void PushWristMirror(bool force)
     {
-        if (shuttingDown || !vr.Overlay.WantsWristUpdates) return;
+        if (shuttingDown || !vr.Overlay.WantsWristUpdates || wristSurface is null) return;
         long nowMs = Environment.TickCount64;
         int fps = Math.Clamp(vr.Overlay.CurrentConfig.Wrist.RefreshFps, 4, 24);
         long minIntervalMs = Math.Max(40, 1000 / fps);
         if (!force && lastWristCaptureMs != 0 && nowMs - lastWristCaptureMs < minIntervalMs) return;
 
         lastWristCaptureMs = nowMs;
-        if (wristMirror.Capture(state, force: false, out var rgba))
+        IVrWristSurface surface = wristSurface;
+        if (surface.CaptureRgba(force: false, out var rgba))
         {
-            vr.Overlay.UpdateWristFrame(rgba, wristMirror.Width, wristMirror.Height);
+            vr.Overlay.UpdateWristFrame(rgba, surface.Width, surface.Height);
         }
     }
 
@@ -611,126 +611,30 @@ internal sealed partial class MainForm
         if (!force && !vr.Overlay.WantsHudUpdates) return;
 
         var overlayCfg = vr.Overlay.CurrentConfig;
-        var colorOverrides = overlayCfg.ChannelColors;
-
-        var channelIndex = new Dictionary<string, int>(app.Channels.Count);
-        for (int i = 0; i < app.Channels.Count; i++)
-            channelIndex[app.Channels[i].Id] = i;
-
-        Color ColorFor(string channelId, bool isBroadcast) =>
-            VrHudState.ResolveChannelColor(
-                channelId,
-                isBroadcast,
-                channelIndex.GetValueOrDefault(channelId, -1),
-                colorOverrides);
-
-        var switchable = app.Channels
-            .Where(c => c.Kind != "broadcast" && c.CanEnter && c.CanTransmit && app.Listening.Contains(c.Id))
-            .ToArray();
-
-        bool isTemp = borrow?.Borrowed == true && !string.IsNullOrEmpty(borrow.ActiveTempChannel);
-        bool txConnecting = app.Connected && (borrow?.IsTempConnecting == true || app.IsSwitchingTx
-            || (!string.IsNullOrEmpty(app.TxChannelId) && !app.TxMediaReady));
-        // 切换中或临时切入时优先展示目标频道名 + 连接中徽章，让用户操作瞬间即见响应，同时明确未就绪前勿开口。
-        string txId = isTemp ? (borrow?.ActiveTempChannel ?? "")
-            : app.IsSwitchingTx ? (app.PendingChannelId ?? app.TxChannelId ?? "")
-            : (app.TxChannelId ?? "");
-        var currentRow = app.Channels.FirstOrDefault(c => c.Id == txId);
-        bool currentIsBroadcast = currentRow?.Kind == "broadcast";
-
-        string prevName = "";
-        string nextName = "";
-        if (switchable.Length > 1)
-        {
-            int idx = Array.FindIndex(switchable, c => c.Id == txId);
-            if (idx >= 0)
-            {
-                prevName = switchable[(idx - 1 + switchable.Length) % switchable.Length].Name;
-                nextName = switchable[(idx + 1) % switchable.Length].Name;
-            }
-            else
-            {
-                prevName = switchable[^1].Name;
-                nextName = switchable[0].Name;
-            }
-        }
-
-        string currentName = !app.Connected
-            ? (app.Reconnecting ? "重连中…" : "未连接")
-            : currentRow != null ? currentRow.Name
-            : txId.Length > 0 ? state.ChannelName(txId)
-            : "无发射目标";
-
-        Color currentColor = txId.Length > 0
-            ? ColorFor(txId, currentIsBroadcast)
-            : Color.FromArgb(104, 224, 158);
-
-        var listeningChips = new List<VrHudChannelChip>();
-        foreach (var ch in app.Channels)
-        {
-            if (!app.Listening.Contains(ch.Id)) continue;
-            bool isBcst = ch.Kind == "broadcast";
-            listeningChips.Add(new VrHudChannelChip(
-                ch.Id,
-                ch.Name,
-                ColorFor(ch.Id, isBcst),
-                IsTransmit: ch.Id == txId,
-                IsBroadcast: isBcst,
-                IsTemporary: isTemp && ch.Id == preferences.Mapping.TemporaryChannel));
-        }
-
-        var activeWaves = voiceActivity.Snapshot(overlayCfg.Hud.SquelchTailSec);
-        var speakerRows = new List<VrHudSpeakerRow>(activeWaves.Count);
-        foreach (var w in activeWaves)
-        {
-            var chRow = app.Channels.FirstOrDefault(c => c.Id == w.ChannelId);
-            bool chBcst = chRow?.Kind == "broadcast";
-            string chName = chRow?.Name ?? (w.ChannelId.Length > 0 ? state.ChannelName(w.ChannelId) : "频道");
-            string callsign = w.IsSelf
-                ? (app.Session?.Callsign ?? state.Fields.GetValueOrDefault("callsign", "本机"))
-                : state.MemberLabel(w.Identity);
-            speakerRows.Add(new VrHudSpeakerRow(
-                w.ChannelId,
-                chName,
-                callsign,
-                ColorFor(w.ChannelId, chBcst),
-                w.IsSelf,
-                w.TailAlpha,
-                w.IsTail,
-                w.Bars));
-        }
-
         long nowMs = Environment.TickCount64;
         float highlightMs = Math.Max(100f, overlayCfg.Hud.HintHighlightSec * 1000f);
         float remaining = hudHintHighlightUntilMs - nowMs;
         float highlightProgress = remaining > 0f ? Math.Clamp(remaining / highlightMs, 0f, 1f) : 0f;
         string activeCode = highlightProgress > 0f ? hudHintHighlightAction : "";
 
-        var hints = VrHudState.BuildHints(
-            config.Bindings,
-            config.MappingEnabled,
-            config.PttMode,
-            id => state.ChannelName(id),
-            activeCode);
-
-        var hudState = new VrHudState(
-            Connected: app.Connected,
-            Transmitting: ptt.IsOn,
-            EmergencyMuted: state.Emergency,
-            SafeOff: ptt.State == PttState.SAFE_OFF,
-            PrevChannelName: prevName,
-            CurrentChannelId: txId,
-            CurrentChannelName: currentName,
-            CurrentChannelColor: currentColor,
-            CurrentIsBroadcast: currentIsBroadcast,
-            IsTemporaryBorrow: isTemp,
-            NextChannelName: nextName,
-            ListeningChannels: listeningChips,
-            Speakers: speakerRows,
-            Hints: hints,
-            HintHighlightProgress: highlightProgress,
+        // 头显 HUD 完全由底层数据层构建，不读取任何桌面 UI（ShellState）字段。
+        var hudState = VrHudStateBuilder.Build(new VrHudInput(
+            App: app,
+            PttState: ptt.State,
+            IsTransmitting: ptt.IsOn,
+            EmergencyMuted: ptt.EmergencyMuted,
+            IsTempBorrowed: borrow?.Borrowed == true,
+            IsTempConnecting: borrow?.IsTempConnecting == true,
+            ActiveTempChannelId: borrow?.ActiveTempChannel,
+            ConfiguredTempChannelId: preferences?.Mapping.TemporaryChannel,
+            VoiceActivity: voiceActivity,
+            Bindings: config.Bindings,
+            MappingEnabled: config.MappingEnabled,
+            PttMode: config.PttMode,
+            FallbackCallsign: config.Callsign,
+            OverlayConfig: overlayCfg,
             HighlightActionCode: activeCode,
-            TxConnecting: txConnecting);
+            HighlightProgress: highlightProgress), nowMs);
 
         if (hudState.VisualEquals(lastPushedHudState)) return;
         lastPushedHudState = hudState;

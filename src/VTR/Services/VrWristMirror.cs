@@ -1,88 +1,89 @@
 using System.Drawing;
 using System.Drawing.Imaging;
-using VTR.UI;
+using System.Runtime.InteropServices;
 
 namespace VTR.Services;
 
 /// <summary>
-/// 手背通用 UI（handle_wrist）离屏镜像渲染器（运行于 UI 线程）。
-/// 直接复用现有桌面端 PrototypeScene.Draw + GdiCanvas 绘制当前 ShellState，
-/// 无需脆弱的 Win32 抓窗（桌面窗口被 VRChat 遮挡或最小化时依然正常更新），
-/// 同时保留本帧的逻辑 Hit 列表，为里程碑 3 的短距射线点击做好 1:1 坐标映射准备。
+/// 手背短距射线向桌面 UI 发送的归一化相对坐标交互事件（完全不耦合任何桌面 UI 控件或布局类型）。
+/// 任意桌面 UI（WinForms / WPF / WebView2 / Avalonia）只需把 [0..1]×[0..1] 映射到自身客户区坐标即可响应交互。
 /// </summary>
-public sealed class VrWristMirror : IDisposable
+public readonly record struct VrWristPointerEvent(
+    bool Active,
+    float U,
+    float VTopOrigin,
+    bool TriggerDown,
+    bool GripDown,
+    string RayHand)
 {
-    public const int RenderWidth = 1120;
-    public const int RenderHeight = 760;
+    public static readonly VrWristPointerEvent Inactive = new(false, 0f, 0f, false, false, "");
 
-    private readonly Bitmap _bitmap;
-    private readonly byte[] _rgba;
+    /// <summary>将归一化相对坐标 [0..1]×[0..1] 转换为指定画布/窗口客户区像素坐标。</summary>
+    public (float X, float Y) ToPixel(int width, int height) =>
+        (Math.Clamp(U, 0f, 1f) * Math.Max(1, width),
+         Math.Clamp(VTopOrigin, 0f, 1f) * Math.Max(1, height));
+}
+
+/// <summary>
+/// 手背投射（handle_wrist）帧源抽象。
+/// 底层 VR 覆层只消费此接口输出的 RGBA 像素帧与尺寸，彻底不感知桌面 UI 的实现框架。
+/// </summary>
+public interface IVrWristSurface : IDisposable
+{
+    int Width { get; }
+    int Height { get; }
+
+    /// <summary>
+    /// 抓取最新一帧桌面 UI 图像（RGBA 32bpp 紧凑排列）。
+    /// 当内容与上一帧完全一致且 force=false 时返回 false，跳过 GPU 上传。
+    /// </summary>
+    bool CaptureRgba(bool force, out byte[] rgbaBuffer);
+}
+
+/// <summary>
+/// 可复用的 BGRA Bitmap → 紧凑 RGBA 缓冲转换器（带 FNV-1a 帧哈希去重，静态画面 0 GPU 上传）。
+/// </summary>
+public sealed class VrWristFrameBuffer
+{
+    public const int DefaultWidth = 1120;
+    public const int DefaultHeight = 760;
+
+    private byte[] _rgba = [];
+    private int _width;
+    private int _height;
     private ulong _lastFrameHash;
     private bool _hasRendered;
 
-    /// <summary>最近一次手背离屏绘制的命中区列表（逻辑尺寸 1120×760），供里程碑 3 射线点击映射。</summary>
-    public IReadOnlyList<Hit> LastHits { get; private set; } = [];
+    public int Width => _width;
+    public int Height => _height;
 
-    public int Width => RenderWidth;
-    public int Height => RenderHeight;
-
-    public VrWristMirror()
+    /// <summary>把任意尺寸的 32bpp ARGB/PBGRA Bitmap 转换为紧凑 RGBA 缓冲并执行哈希去重。</summary>
+    public unsafe bool ConvertFromBitmap(Bitmap bitmap, bool force, out byte[] rgbaBuffer)
     {
-        _bitmap = new Bitmap(RenderWidth, RenderHeight, PixelFormat.Format32bppArgb);
-        _rgba = new byte[RenderWidth * RenderHeight * 4];
-    }
-
-    /// <summary>
-    /// 在 UI 线程离屏绘制当前桌面 UI（激光束与落点光斑由 OpenVR 独立覆层以 100Hz 渲染，此处不再绘低帧率光标）。
-    /// 若画面与上一帧完全一致且 force=false，返回 false（跳过上传，静态时 0 GPU 开销）。
-    /// </summary>
-    public bool Capture(ShellState state, bool force, out byte[] rgbaBuffer)
-    {
-        rgbaBuffer = _rgba;
-
-        // 保护桌面窗口的频道拖拽行矩形，避免离屏绘制 1120×760 覆盖主窗口 DPI 布局缓存。
-        var savedRects = state.ChannelRects.Count > 0
-            ? new List<(string Id, string Kind, float Top, float Bottom)>(state.ChannelRects)
-            : null;
-        int savedChanScroll = state.ChannelScroll;
-        int savedMemberScroll = state.MemberScroll;
-        int savedRosterScroll = state.RosterScroll;
-
-        try
+        int w = bitmap.Width;
+        int h = bitmap.Height;
+        int expected = w * h * 4;
+        if (w <= 0 || h <= 0)
         {
-            using var g = Graphics.FromImage(_bitmap);
-            using var canvas = new GdiCanvas(g);
-            using var scene = new Scene(canvas, _bitmap.Size, 1.0f, state);
-            PrototypeScene.Draw(scene, state);
-            LastHits = scene.Hits;
-        }
-        finally
-        {
-            state.ChannelRects.Clear();
-            if (savedRects is not null) state.ChannelRects.AddRange(savedRects);
-            state.ChannelScroll = savedChanScroll;
-            state.MemberScroll = savedMemberScroll;
-            state.RosterScroll = savedRosterScroll;
-        }
-
-        ulong hash = ConvertBgraToRgbaAndHash();
-        if (!force && _hasRendered && hash == _lastFrameHash)
+            rgbaBuffer = _rgba;
             return false;
+        }
 
-        _lastFrameHash = hash;
-        _hasRendered = true;
-        return true;
-    }
+        bool sizeChanged = w != _width || h != _height || _rgba.Length != expected;
+        if (sizeChanged)
+        {
+            _rgba = new byte[expected];
+            _width = w;
+            _height = h;
+            _hasRendered = false;
+        }
 
-    private unsafe ulong ConvertBgraToRgbaAndHash()
-    {
-        var rect = new Rectangle(0, 0, RenderWidth, RenderHeight);
-        var data = _bitmap.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        rgbaBuffer = _rgba;
+        var rect = new Rectangle(0, 0, w, h);
+        var data = bitmap.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
         ulong hash = 14695981039346656037UL;
         try
         {
-            int w = RenderWidth;
-            int h = RenderHeight;
             int srcStride = data.Stride;
             int dstStride = w * 4;
             byte* srcBase = (byte*)data.Scan0;
@@ -114,13 +115,94 @@ public sealed class VrWristMirror : IDisposable
         }
         finally
         {
-            _bitmap.UnlockBits(data);
+            bitmap.UnlockBits(data);
         }
-        return hash;
+
+        if (!force && _hasRendered && hash == _lastFrameHash)
+            return false;
+
+        _lastFrameHash = hash;
+        _hasRendered = true;
+        return true;
+    }
+}
+
+/// <summary>
+/// 通用窗口级手背抓帧实现（基于 Win32 PrintWindow，零 UI 框架依赖）。
+/// 适用于后续任何桌面 UI 重构（WPF / WebView2 / Avalonia / WinUI / 新版 WinForms）：
+/// 只需传入窗口句柄获取委托即可完成窗口客户区抓帧，并配合 <see cref="VrWristPointerEvent"/> 的相对坐标实现交互。
+/// </summary>
+public sealed class WindowWristSurface : IVrWristSurface
+{
+    private const uint PwClientOnly = 0x00000001;
+    private const uint PwRenderFullContent = 0x00000002;
+
+    private readonly Func<IntPtr> _hwndProvider;
+    private readonly VrWristFrameBuffer _buffer = new();
+    private Bitmap? _bitmap;
+
+    public int Width => _bitmap?.Width ?? 0;
+    public int Height => _bitmap?.Height ?? 0;
+
+    public WindowWristSurface(Func<IntPtr> hwndProvider)
+    {
+        _hwndProvider = hwndProvider;
+    }
+
+    public bool CaptureRgba(bool force, out byte[] rgbaBuffer)
+    {
+        rgbaBuffer = [];
+        IntPtr hwnd = _hwndProvider();
+        if (hwnd == IntPtr.Zero || IsIconic(hwnd)) return false;
+        if (!GetClientRect(hwnd, out var rc)) return false;
+
+        int w = rc.Right - rc.Left;
+        int h = rc.Bottom - rc.Top;
+        if (w <= 0 || h <= 0) return false;
+
+        if (_bitmap is null || _bitmap.Width != w || _bitmap.Height != h)
+        {
+            _bitmap?.Dispose();
+            _bitmap = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+        }
+
+        bool captured;
+        using (var g = Graphics.FromImage(_bitmap))
+        {
+            IntPtr hdc = g.GetHdc();
+            try
+            {
+                captured = PrintWindow(hwnd, hdc, PwClientOnly | PwRenderFullContent)
+                    || PrintWindow(hwnd, hdc, PwClientOnly);
+            }
+            finally
+            {
+                g.ReleaseHdc(hdc);
+            }
+        }
+
+        if (!captured) return false;
+        return _buffer.ConvertFromBitmap(_bitmap, force, out rgbaBuffer);
     }
 
     public void Dispose()
     {
-        _bitmap.Dispose();
+        _bitmap?.Dispose();
+        _bitmap = null;
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect { public int Left, Top, Right, Bottom; }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetClientRect(IntPtr hWnd, out Rect lpRect);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint nFlags);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsIconic(IntPtr hWnd);
 }

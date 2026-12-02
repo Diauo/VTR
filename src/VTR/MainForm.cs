@@ -51,6 +51,7 @@ internal sealed partial class MainForm : Form
     {
         Text = "VTR";
         state.Live = app;
+        wristSurface = new PrototypeWristSurface(state);
         preferences = new LocalPreferences(config, state); preferences.Load();
         audio.ApplyChannelPans(config.ChannelPans);
         audio.ApplyRadioEffects(config.RadioEffectChannels, config.RadioEffect);
@@ -832,7 +833,7 @@ internal sealed partial class MainForm : Form
     protected override void OnKeyUp(KeyEventArgs e) { base.OnKeyUp(e); if (e.KeyCode == Keys.F12) emergencyKeyHeld = false; if (e.KeyCode == PttKey) { keyboardHeld = false; UpdatePtt(); Invalidate(); } }
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { frame.Stop(); frame.Dispose(); statusTip.Dispose(); FinishEdit(); wristMirror.Dispose(); }
+        if (disposing) { frame.Stop(); frame.Dispose(); statusTip.Dispose(); FinishEdit(); wristSurface?.Dispose(); }
         base.Dispose(disposing);
     }
 }

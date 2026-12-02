@@ -164,6 +164,15 @@ public sealed class VrOverlayController : IDisposable
     public VrOverlayConfig CurrentConfig => _configWatcher.Current;
     public VrOverlayDebugSnapshot DebugSnapshot => Volatile.Read(ref _debugSnapshot);
     public VrWristRayState WristRay => (VrWristRayState)Volatile.Read(ref _wristRayBox);
+
+    /// <summary>读取 UI 无关的归一化相对坐标交互事件（[0..1]×[0..1]），供任意桌面 UI 消费。</summary>
+    public VrWristPointerEvent ReadWristPointerEvent()
+    {
+        var r = WristRay;
+        return r.Active
+            ? new VrWristPointerEvent(true, r.U, r.VTopOrigin, r.TriggerDown, r.GripDown, r.RayHand)
+            : VrWristPointerEvent.Inactive;
+    }
     public string ConfigPath => _configWatcher.FilePath;
     public bool IsOverlayReady => _overlayReady;
     public bool IsCommsActive => _inCommsMode;
@@ -545,9 +554,9 @@ public sealed class VrOverlayController : IDisposable
 
         var (origin, dir) = VrOverlayMath.ComputeCalibratedRay(rayPose.mDeviceToAbsoluteTracking, cfg.Wrist);
 
-        // 使用纹理真实宽高比 (1120×760) 的精确平面求交，避免 OpenVR ComputeOverlayIntersection 按 1:1 估算高度导致上下越界与纵向偏移
-        int texW = _wristUploadW > 0 ? _wristUploadW : VrWristMirror.RenderWidth;
-        int texH = _wristUploadH > 0 ? _wristUploadH : VrWristMirror.RenderHeight;
+        // 使用纹理真实宽高比的精确平面求交，自动适配任意桌面窗口/离屏帧尺寸，避免上下越界与纵向偏移
+        int texW = _wristUploadW > 0 ? _wristUploadW : VrWristFrameBuffer.DefaultWidth;
+        int texH = _wristUploadH > 0 ? _wristUploadH : VrWristFrameBuffer.DefaultHeight;
         bool inRange = VrOverlayMath.IntersectFlatOverlayQuad(
             wristPose.mDeviceToAbsoluteTracking,
             _wristLocalTransform,

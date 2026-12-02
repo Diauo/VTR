@@ -60,6 +60,7 @@ public sealed class PttController
         else if (_blocks.GetValueOrDefault(key) != reason) { _blocks[key] = reason; ForceOff(reason); }
     }
     public bool HasSafetyBlock(string key) => _blocks.ContainsKey(key);
+    public bool EmergencyMuted => _emergency;
     public void ClearEmergency()
     {
         _emergency = false;
