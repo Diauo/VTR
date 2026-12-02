@@ -50,6 +50,47 @@ public class ShellState
 
     public int MenuScroll;
     public int ChannelScroll, AdminChannelScroll, RoleScroll, RoleChannelScroll, RoleMemberScroll, EditRoleScroll;
+
+    // ── 新版现代科技游戏风 UI 专属交互状态 ─────────────────────────────────────
+    public string VrSubTab = "gesture";          // gesture | overlay | calib | debug
+    public bool RosterOpen = true;
+    public string RosterFilter = "online";       // online | all
+    public bool AudioExpanded;
+    public string ExpandedUserId = "";
+    public string ExpandedAdminChannelId = "";
+    public string TempAddChannelId = "";
+    public string AboutUpdateStatus = "未检查（点击右侧按钮检测新版本）";
+    public float CommsScrollPx, BroadcastScrollPx, VrScrollPx, SettingsScrollPx, AboutScrollPx, RosterScrollPx, AdminRoleScrollPx, AdminMemberScrollPx;
+    public int? PingMs;
+    public readonly Dictionary<string, float> ScrollMax = new();
+    public float GetScrollPx(string key) => key switch
+    {
+        "comms" => CommsScrollPx,
+        "broadcast" => BroadcastScrollPx,
+        "vr" => VrScrollPx,
+        "settings" => SettingsScrollPx,
+        "about" => AboutScrollPx,
+        "roster" => RosterScrollPx,
+        "admin-roles" => AdminRoleScrollPx,
+        "admin-members" => AdminMemberScrollPx,
+        _ => 0f,
+    };
+    public void SetScrollPx(string key, float value)
+    {
+        float max = ScrollMax.GetValueOrDefault(key, 0f);
+        float clamped = Math.Clamp(value, 0f, Math.Max(0f, max));
+        switch (key)
+        {
+            case "comms": CommsScrollPx = clamped; break;
+            case "broadcast": BroadcastScrollPx = clamped; break;
+            case "vr": VrScrollPx = clamped; break;
+            case "settings": SettingsScrollPx = clamped; break;
+            case "about": AboutScrollPx = clamped; break;
+            case "roster": RosterScrollPx = clamped; break;
+            case "admin-roles": AdminRoleScrollPx = clamped; break;
+            case "admin-members": AdminMemberScrollPx = clamped; break;
+        }
+    }
     // v1.5 三栏：左树折叠、右栏全体用户、编辑窗口的绑定草稿
     public readonly List<RosterRow> Roster = [];
     public readonly HashSet<string> Collapsed = [];

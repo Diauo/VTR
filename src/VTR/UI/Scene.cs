@@ -13,6 +13,7 @@ public sealed class Hit
 {
     public RectangleF Bounds;
     public string Action = "", Value = "", Label = "";
+    public string DoubleClickAction = "", DoubleClickValue = "";
     public bool Enabled = true, Hold;
     public float Min, Max;
     public string Key => Action + ":" + Value + ":" + Bounds.X + ":" + Bounds.Y;
