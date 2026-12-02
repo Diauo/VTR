@@ -226,16 +226,37 @@ public static class VtrModalRenderer
         var rolesPanel = new RectangleF(rightX, ry, rightW, 176f);
         d.BoxRounded(rolesPanel, VtrTheme.RadiusSm, VtrTheme.BgBase, VtrTheme.Border, 1f);
         d.Text(Loc.T("modal.edit.roles"), new RectangleF(rolesPanel.X + 10f, rolesPanel.Y + 8f, rolesPanel.Width - 20f, 18f), 11.5f, VtrTheme.TextSub, bold: true);
-        var roles = s.CatalogRoles.Take(4).ToArray();
+        var roles = s.CatalogRoles.ToArray();
         string allowLbl = Loc.T("roles.allow");
-        for (int i = 0; i < roles.Length; i++)
-        {
-            var r = new RectangleF(rolesPanel.X + 8f, rolesPanel.Y + 32f + i * 34f, rolesPanel.Width - 16f, 30f);
-            bool on = s.EditRoles.Contains(roles[i]);
-            d.ToggleTile(r, s.RoleLabel(roles[i]), on, "bind-role", roles[i], onLabel: allowLbl, offLabel: "-", fontSize: 12f);
-        }
+        var rolesList = new RectangleF(rolesPanel.X + 2f, rolesPanel.Y + 30f, rolesPanel.Width - 4f, rolesPanel.Height - 34f);
+        float rolesTotalH = 4f + roles.Length * 34f;
+        float rolesMaxScroll = Math.Max(0f, rolesTotalH - rolesList.Height);
+        s.ScrollMax["edit-roles"] = rolesMaxScroll;
+        s.EditRolesScrollPx = Math.Clamp(s.EditRolesScrollPx, 0f, rolesMaxScroll);
+        d.RegisterScrollRegion(rolesList, "edit-roles", rolesMaxScroll);
+        float roleSbW = rolesMaxScroll > 0f ? VtrTheme.ScrollBarW : 0f;
+        var rolesClip = new RectangleF(rolesList.X, rolesList.Y, rolesList.Width - roleSbW, rolesList.Height);
+        d.PushClip(rolesClip);
         if (roles.Length == 0)
-            d.Text(Loc.T("modal.edit.no_roles"), new RectangleF(rolesPanel.X + 10f, rolesPanel.Y + 36f, rolesPanel.Width - 20f, 20f), 12f, VtrTheme.TextDim);
+        {
+            d.Text(Loc.T("modal.edit.no_roles"), new RectangleF(rolesList.X + 8f, rolesList.Y + 6f, rolesClip.Width - 16f, 20f), 12f, VtrTheme.TextDim);
+        }
+        else
+        {
+            for (int i = 0; i < roles.Length; i++)
+            {
+                var r = new RectangleF(rolesList.X + 6f, rolesList.Y + 2f + i * 34f - s.EditRolesScrollPx, rolesClip.Width - 12f, 30f);
+                if (!d.IsVisible(r)) continue;
+                bool on = s.EditRoles.Contains(roles[i]);
+                d.ToggleTile(r, s.RoleLabel(roles[i]), on, "bind-role", roles[i], onLabel: allowLbl, offLabel: "-", fontSize: 12f);
+            }
+        }
+        d.PopClip();
+        if (rolesMaxScroll > 0f)
+        {
+            d.ScrollBar(new RectangleF(rolesList.Right - VtrTheme.ScrollBarW, rolesList.Y, VtrTheme.ScrollBarW, rolesList.Height),
+                s.EditRolesScrollPx, rolesMaxScroll, rolesList.Height / Math.Max(1f, rolesTotalH), "scroll-bar", "edit-roles");
+        }
 
         ry += 186f;
         var bcastPanel = new RectangleF(rightX, ry, rightW, 176f);
@@ -244,16 +265,37 @@ public static class VtrModalRenderer
             new RectangleF(bcastPanel.X + 10f, bcastPanel.Y + 8f, bcastPanel.Width - 20f, 18f), 11.5f, VtrTheme.TextSub, bold: true);
         if (kind == "voice")
         {
-            var bcasts = (s.Live?.Channels ?? []).Where(c => c.Kind == "broadcast").Take(4).ToArray();
+            var bcasts = (s.Live?.Channels ?? []).Where(c => c.Kind == "broadcast").ToArray();
             string bindOn = Loc.T("modal.edit.bind_on");
-            for (int i = 0; i < bcasts.Length; i++)
-            {
-                var r = new RectangleF(bcastPanel.X + 8f, bcastPanel.Y + 32f + i * 34f, bcastPanel.Width - 16f, 30f);
-                bool on = s.EditBindings.Contains(bcasts[i].Id);
-                d.ToggleTile(r, bcasts[i].Name, on, "bind-broadcast", bcasts[i].Id, onLabel: bindOn, offLabel: "—", fontSize: 12f);
-            }
+            var bcastsList = new RectangleF(bcastPanel.X + 2f, bcastPanel.Y + 30f, bcastPanel.Width - 4f, bcastPanel.Height - 34f);
+            float bcastsTotalH = 4f + bcasts.Length * 34f;
+            float bcastsMaxScroll = Math.Max(0f, bcastsTotalH - bcastsList.Height);
+            s.ScrollMax["edit-bcasts"] = bcastsMaxScroll;
+            s.EditBcastsScrollPx = Math.Clamp(s.EditBcastsScrollPx, 0f, bcastsMaxScroll);
+            d.RegisterScrollRegion(bcastsList, "edit-bcasts", bcastsMaxScroll);
+            float bcastSbW = bcastsMaxScroll > 0f ? VtrTheme.ScrollBarW : 0f;
+            var bcastsClip = new RectangleF(bcastsList.X, bcastsList.Y, bcastsList.Width - bcastSbW, bcastsList.Height);
+            d.PushClip(bcastsClip);
             if (bcasts.Length == 0)
-                d.Text(Loc.T("modal.edit.no_bcast"), new RectangleF(bcastPanel.X + 10f, bcastPanel.Y + 36f, bcastPanel.Width - 20f, 20f), 12f, VtrTheme.TextDim);
+            {
+                d.Text(Loc.T("modal.edit.no_bcast"), new RectangleF(bcastsList.X + 8f, bcastsList.Y + 6f, bcastsClip.Width - 16f, 20f), 12f, VtrTheme.TextDim);
+            }
+            else
+            {
+                for (int i = 0; i < bcasts.Length; i++)
+                {
+                    var r = new RectangleF(bcastsList.X + 6f, bcastsList.Y + 2f + i * 34f - s.EditBcastsScrollPx, bcastsClip.Width - 12f, 30f);
+                    if (!d.IsVisible(r)) continue;
+                    bool on = s.EditBindings.Contains(bcasts[i].Id);
+                    d.ToggleTile(r, bcasts[i].Name, on, "bind-broadcast", bcasts[i].Id, onLabel: bindOn, offLabel: "-", fontSize: 12f);
+                }
+            }
+            d.PopClip();
+            if (bcastsMaxScroll > 0f)
+            {
+                d.ScrollBar(new RectangleF(bcastsList.Right - VtrTheme.ScrollBarW, bcastsList.Y, VtrTheme.ScrollBarW, bcastsList.Height),
+                    s.EditBcastsScrollPx, bcastsMaxScroll, bcastsList.Height / Math.Max(1f, bcastsTotalH), "scroll-bar", "edit-bcasts");
+            }
         }
 
         float fy = b.Bottom - 40f;

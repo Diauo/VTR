@@ -111,7 +111,8 @@ public static class VtrAdminPage
         float totalH = 12f + rows * 48f;
         float maxScroll = Math.Max(0f, totalH - gridBox.Height);
         s.ScrollMax["admin-channels"] = maxScroll;
-        float scrollPx = Math.Clamp(s.RoleChannelScroll * 48f, 0f, maxScroll);
+        s.AdminChannelScrollPx = Math.Clamp(s.AdminChannelScrollPx, 0f, maxScroll);
+        float scrollPx = s.AdminChannelScrollPx;
         d.RegisterScrollRegion(gridBox, "admin-channels", maxScroll);
 
         float innerW = gridBox.Width - 16f - (maxScroll > 0 ? VtrTheme.ScrollBarW : 0f);
@@ -131,6 +132,11 @@ public static class VtrAdminPage
             }
         }
         d.PopClip();
+        if (maxScroll > 0f)
+        {
+            d.ScrollBar(new RectangleF(gridBox.Right - VtrTheme.ScrollBarW, gridBox.Y + 2f, VtrTheme.ScrollBarW, gridBox.Height - 4f),
+                s.AdminChannelScrollPx, maxScroll, gridBox.Height / Math.Max(1f, totalH), "scroll-bar", "admin-channels");
+        }
 
         float fy = rect.Bottom - 50f;
         d.TactileButton(new RectangleF(cx, fy, 88f, 38f), Loc.T("roles.save"), "save-role", "", VtrButtonStyle.Primary, enabled: s.RoleCanSave);

@@ -196,7 +196,7 @@ internal sealed partial class MainForm : Form
             if (app.Reconnecting) return;
             float mx = e.X / ScaleFactor, my = e.Y / ScaleFactor;
             int delta = -Math.Sign(e.Delta);
-            if (state.MenuKey.Length > 0)
+            if (state.MenuKey.Length > 0 && state.MenuItems.Count > 0)
             { state.MenuScroll = Math.Clamp(state.MenuScroll + delta, 0, Math.Max(0, state.MenuItems.Count - Math.Max(1, (int)((ClientSize.Height / ScaleFactor - 120) / 36)))); Invalidate(); return; }
             var region = scrollRegions.LastOrDefault(r => r.Bounds.Contains(mx, my));
             if (region.Key is { Length: > 0 })

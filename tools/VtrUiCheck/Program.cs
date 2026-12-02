@@ -238,6 +238,23 @@ foreach (var vp in viewports)
     Check(VTR.Localization.Loc.T("roles.deny") == "-", "roles.deny must be '-'");
     Check(VtrAboutPage.DeveloperName == "多用途歼击坦克-炎黄", "about: DeveloperName mismatch");
     Check(VtrAboutPage.RepoUrl == "https://github.com/Diauo/vtr", "about: RepoUrl mismatch");
+
+    // 编辑频道弹窗：超过 4 个角色时必须支持滚动并可授权末尾角色
+    var many = DemoState.Fixture("admin");
+    for (int i = 1; i <= 10; i++)
+    {
+        string rid = $"extra_role_{i}";
+        many.RoleLabels[rid] = $"扩展角色{i}";
+        many.RoleDescriptions[rid] = "";
+        many.RoleAdmins[rid] = false;
+        many.RoleChannels[rid] = [];
+    }
+    var editHitsTop = RenderAndInspect(many, 1680, 1140, 1.5f, "edit-modal/many-roles-top");
+    Check(many.ScrollMax.GetValueOrDefault("edit-roles") > 0f, "edit-modal: >4 roles must produce scrollable edit-roles region");
+    Check(editHitsTop.Any(h => h.Action == "scroll-bar" && h.Value == "edit-roles"), "edit-modal: missing edit-roles scrollbar");
+    many.SetScrollPx("edit-roles", many.ScrollMax["edit-roles"]);
+    var editHitsBot = RenderAndInspect(many, 1680, 1140, 1.5f, "edit-modal/many-roles-bottom");
+    Check(editHitsBot.Any(h => h.Action == "bind-role" && h.Value == "extra_role_10"), "edit-modal: scrolling to bottom must expose last role 'extra_role_10'");
 }
 
 // ── 5. 底部总控条状态矩阵（SAFE_OFF / MUTE / TEMP / TX）──────────────────────

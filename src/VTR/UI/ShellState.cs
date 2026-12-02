@@ -44,6 +44,7 @@ public class ShellState
         CloseMenu();
         MenuKey = "user-menu";
         MenuAt = at;
+        UserMenuRolesScrollPx = 0f;
     }
     public static string EffectLabel(string preset) => preset switch { "walkie" => "对讲机", "combine" => "联合军", _ => "关" };
     public string ChannelEffect(string id)
@@ -91,7 +92,7 @@ public class ShellState
     public string TempAddChannelId = "";
     public string AboutUpdateStatus = "";
     public (string Code, string Name)[] LanguageOptions = [("zh-CN", "简体中文")];
-    public float CommsScrollPx, BroadcastScrollPx, VrScrollPx, SettingsScrollPx, AboutScrollPx, RosterScrollPx, AdminRoleScrollPx, AdminMemberScrollPx;
+    public float CommsScrollPx, BroadcastScrollPx, VrScrollPx, SettingsScrollPx, AboutScrollPx, RosterScrollPx, AdminRoleScrollPx, AdminChannelScrollPx, AdminMemberScrollPx, EditRolesScrollPx, EditBcastsScrollPx, UserMenuRolesScrollPx;
     public int? PingMs;
     public readonly Dictionary<string, float> ScrollMax = new();
     public float GetScrollPx(string key) => key switch
@@ -103,7 +104,11 @@ public class ShellState
         "about" => AboutScrollPx,
         "roster" => RosterScrollPx,
         "admin-roles" => AdminRoleScrollPx,
+        "admin-channels" => AdminChannelScrollPx,
         "admin-members" => AdminMemberScrollPx,
+        "edit-roles" => EditRolesScrollPx,
+        "edit-bcasts" => EditBcastsScrollPx,
+        "user-menu-roles" => UserMenuRolesScrollPx,
         _ => 0f,
     };
     public void SetScrollPx(string key, float value)
@@ -119,7 +124,11 @@ public class ShellState
             case "about": AboutScrollPx = clamped; break;
             case "roster": RosterScrollPx = clamped; break;
             case "admin-roles": AdminRoleScrollPx = clamped; break;
+            case "admin-channels": AdminChannelScrollPx = clamped; break;
             case "admin-members": AdminMemberScrollPx = clamped; break;
+            case "edit-roles": EditRolesScrollPx = clamped; break;
+            case "edit-bcasts": EditBcastsScrollPx = clamped; break;
+            case "user-menu-roles": UserMenuRolesScrollPx = clamped; break;
         }
     }
     // v1.5 三栏：左树折叠、右栏全体用户、编辑窗口的绑定草稿
@@ -507,10 +516,10 @@ public class ShellState
                 CloseMenu(); MenuKey = "move"; MenuAt = new PointF(h.Bounds.X, h.Bounds.Y);
                 foreach (var channel in new[] { "全体广播", "公共频道", "指挥频道" }) MenuItems.Add((channel, "menu-action", channel, true)); break;
             case "menu-action": CloseMenu(); break;
-            case "new-channel": EditRoleScroll = 0; Fields["capacity"] = "80"; EditingChannel = ""; Fields["channel-name"] = ""; Fields["description"] = "";                Choices["kind"] = "voice"; EditRoles.Clear(); EditBindings.Clear(); BindPanel = ""; Open("edit"); break;
+            case "new-channel": EditRoleScroll = 0; EditRolesScrollPx = 0f; EditBcastsScrollPx = 0f; Fields["capacity"] = "80"; EditingChannel = ""; Fields["channel-name"] = ""; Fields["description"] = "";                Choices["kind"] = "voice"; EditRoles.Clear(); EditBindings.Clear(); BindPanel = ""; Open("edit"); break;
             case "edit-channel":
                 if (value.Length > 0) AdminChannel = value;
-                EditRoleScroll = 0;
+                EditRoleScroll = 0; EditRolesScrollPx = 0f; EditBcastsScrollPx = 0f;
                 var channelDraft = Live?.Channels.FirstOrDefault(c => c.Id == AdminChannel);
                 if (Live != null && channelDraft == null) break;
                 EditingChannel = AdminChannel; Fields["channel-name"] = ChannelName(AdminChannel);

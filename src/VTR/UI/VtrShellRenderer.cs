@@ -622,12 +622,13 @@ public static class VtrShellRenderer
             ? (selectedRows.FirstOrDefault()?.Name ?? s.MemberLabel(s.SelectedUsers.First()))
             : Loc.F("user_menu.multi_title", s.SelectedUsers.Count);
 
-        var roles = s.Admin ? s.CatalogRoles.Take(8).ToArray() : [];
+        var roles = s.Admin ? s.CatalogRoles.ToArray() : [];
         int roleRows = roles.Length == 0 ? 1 : (roles.Length + 1) / 2;
+        int visibleRoleRows = Math.Min(roleRows, 4);
 
-        float w = 312f;
+        float w = 316f;
         float h = 42f + 108f; // 标题 + 本地音量区
-        if (s.Admin) h += 10f + 24f + roleRows * 36f + 10f + 44f;
+        if (s.Admin) h += 10f + 24f + visibleRoleRows * 36f + 10f + 44f;
         h += 10f;
 
         float x = Math.Clamp(s.MenuAt.X, 8f, d.Width - w - 8f);
@@ -700,20 +701,37 @@ public static class VtrShellRenderer
             }
             else
             {
-                float rw = (cw - 6f) * 0.5f;
+                float roleAreaH = visibleRoleRows * 36f;
+                var roleArea = new RectangleF(cx, cy, cw, roleAreaH);
+                float totalRoleH = roleRows * 36f;
+                float roleMaxScroll = Math.Max(0f, totalRoleH - roleAreaH);
+                s.ScrollMax["user-menu-roles"] = roleMaxScroll;
+                s.UserMenuRolesScrollPx = Math.Clamp(s.UserMenuRolesScrollPx, 0f, roleMaxScroll);
+                if (roleMaxScroll > 0f) d.RegisterScrollRegion(roleArea, "user-menu-roles", roleMaxScroll);
+
+                float innerW = cw - (roleMaxScroll > 0f ? VtrTheme.ScrollBarW + 4f : 0f);
+                float rw = (innerW - 6f) * 0.5f;
+                d.PushClip(new RectangleF(roleArea.X, roleArea.Y, innerW, roleArea.Height));
                 for (int i = 0; i < roles.Length; i++)
                 {
                     int col = i % 2, row = i / 2;
+                    var rr = new RectangleF(cx + col * (rw + 6f), cy + row * 36f - s.UserMenuRolesScrollPx, rw, 30f);
+                    if (!d.IsVisible(rr)) continue;
                     string roleId = roles[i];
                     bool allHave = s.Live != null
                         ? (s.Live.Roles.FirstOrDefault(r => r.Id == roleId)?.Members is { } members && s.SelectedUsers.All(members.Contains))
                         : s.SelectedUsers.All(uid => s.MemberRoles.GetValueOrDefault(uid)?.Contains(roleId) == true);
                     string rLabel = (allHave ? "✓ " : "") + s.RoleLabel(roleId);
-                    var rr = new RectangleF(cx + col * (rw + 6f), cy + row * 36f, rw, 30f);
                     d.TactileButton(rr, rLabel, "grant-user", roleId,
                         allHave ? VtrButtonStyle.Primary : VtrButtonStyle.Subtle, fontSize: 11.5f);
                 }
-                cy += roleRows * 36f;
+                d.PopClip();
+                if (roleMaxScroll > 0f)
+                {
+                    d.ScrollBar(new RectangleF(roleArea.Right - VtrTheme.ScrollBarW, roleArea.Y, VtrTheme.ScrollBarW, roleArea.Height),
+                        s.UserMenuRolesScrollPx, roleMaxScroll, roleAreaH / Math.Max(1f, totalRoleH), "scroll-bar", "user-menu-roles");
+                }
+                cy += roleAreaH;
             }
 
             cy += 6f;

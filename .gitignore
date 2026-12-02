@@ -20,3 +20,4 @@ tools/*/out/
 # 本机配置与凭据
 .env
 vtr.cfg
+vr_overlay.json
