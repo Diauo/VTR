@@ -256,12 +256,14 @@ CREATE INDEX IF NOT EXISTS idx_sessions_device_fp ON sessions(device_fp);
 CREATE INDEX IF NOT EXISTS idx_channel_roles_role ON channel_roles(role_id);
 CREATE INDEX IF NOT EXISTS idx_user_devices_user ON user_devices(user_id);
 CREATE INDEX IF NOT EXISTS idx_credentials_kind_secret ON credentials(kind, secret);
-CREATE INDEX IF NOT EXISTS idx_audio_channel ON audio(channel_id);
-CREATE INDEX IF NOT EXISTS idx_audio_hash ON audio(hash);
 CREATE TABLE IF NOT EXISTS admin_sessions(sid TEXT PRIMARY KEY, expires REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS audio(
   id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, name TEXT NOT NULL,
   hash TEXT NOT NULL, size INTEGER NOT NULL, created_at REAL NOT NULL);
+-- 索引必须建在表之后：空库初始化时 SCHEMA 按字面顺序执行，
+-- 提前建索引会报 "no such table: main.audio"，新库/临时库直接起不来。
+CREATE INDEX IF NOT EXISTS idx_audio_channel ON audio(channel_id);
+CREATE INDEX IF NOT EXISTS idx_audio_hash ON audio(hash);
 CREATE TABLE IF NOT EXISTS playback(
   channel_id TEXT PRIMARY KEY, asset_id TEXT, started_at REAL, offset_ms INTEGER DEFAULT 0,
   loop INTEGER DEFAULT 0, by TEXT, updated_at REAL);
