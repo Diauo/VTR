@@ -67,8 +67,14 @@ public sealed class SessionController : IAsyncDisposable
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { return false; }
         catch (Exception ex)
         {
-            if (state.Session != null) await client.LeaveAsync();
-            state.Session = null; state.Channels.Clear(); state.Members.Clear(); state.Roles.Clear();
+            if (state.Session != null)
+            {
+                using var leaveTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                await client.LeaveAsync(leaveTimeout.Token);
+            }
+            state.Session = null; state.Channels.Clear(); state.Members.Clear(); state.Presence.Clear();
+            state.Roles.Clear(); state.Administration = null;
+            state.Listening.Clear(); state.TxChannelId = null;
             state.Error = ErrorMessage(ex); state.Status = "离线"; login = null;
             return false;
         }
@@ -88,12 +94,15 @@ public sealed class SessionController : IAsyncDisposable
     async Task RefreshAsync(bool members, CancellationToken ct)
     {
         state.Channels = await client.ChannelsAsync(ct);
-        var relations = await client.SessionChannelsAsync();
-        state.SelfMuted = relations.Channels.Any(c => c.Muted);
+        var relations = await client.SessionChannelsAsync(ct);
+        state.SelfMuted = relations.Muted || relations.Channels.Any(c => c.Muted);
         if (!HasPendingChannelOps)
         {
             state.TxChannelId = relations.TxChannelId;
             state.Listening = relations.Channels.Select(c => c.Id).ToHashSet();
+            // 服务端 /api/session/channels 携带实时配方版本号：远端禁言/移动/权限变更时立刻同步，无需干等 30s。
+            if (relations.Version > 0 && recipeVersion != null && relations.Version != recipeVersion)
+                await ReconcileRecipeAsync(false, ct);
         }
         if (!members) return;
         state.Presence = await client.PresenceAsync(ct);
@@ -104,7 +113,7 @@ public sealed class SessionController : IAsyncDisposable
             state.Session = state.Session with { User = user with { Roles = roles, IsAdmin = roles.Any(r => r.IsAdmin) } };
         if (state.Session?.User?.IsAdmin == true)
         {
-            state.Roles = (await client.RolesAsync()).ToList();
+            state.Roles = (await client.RolesAsync(ct)).ToList();
             state.Administration = await client.AdminSnapshotAsync(ct);
         }
         else { state.Roles = roles.ToList(); state.Administration = null; }
@@ -371,11 +380,17 @@ public sealed class SessionController : IAsyncDisposable
 
     public async Task RefreshNowAsync()
     {
-        if (!state.Connected || state.Busy) return;
-        await gate.WaitAsync(lifetime.Token);
-        try { await RefreshAsync(true, lifetime.Token); }
+        if (!state.Connected || state.Busy || disposed) return;
+        var ct = lifetime.Token;
+        try
+        {
+            await gate.WaitAsync(ct);
+            try { if (state.Connected) await RefreshAsync(true, ct); }
+            finally { gate.Release(); }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex) { Disconnect(ex); }
-        finally { gate.Release(); Changed?.Invoke(); }
+        finally { Changed?.Invoke(); }
     }
 
     public async Task<bool> AdminAsync(Func<ControlClient, Task> command)
@@ -439,7 +454,8 @@ public sealed class SessionController : IAsyncDisposable
         await gate.WaitAsync();
         try
         {
-            await client.LeaveAsync(); login = null; recipeVersion = null;
+            using var leaveTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            await client.LeaveAsync(leaveTimeout.Token); login = null; recipeVersion = null;
             state.Session = null; state.Channels.Clear(); state.Members.Clear(); state.Roles.Clear();
             state.Administration = null;
             state.Listening.Clear(); state.TxChannelId = null;

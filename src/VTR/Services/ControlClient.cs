@@ -67,10 +67,11 @@ public sealed class ControlClient : IDisposable
     private static readonly JsonSerializerOptions J = new(JsonSerializerDefaults.Web);
 
     private string _baseUrl = "http://211.136.195.100:49060";
+    private string? _adminSid;
     public string BaseUrl
     {
         get => _baseUrl;
-        set { if (_baseUrl != value) { _http.DefaultRequestHeaders.Remove("x-vtr-admin"); IsAdmin = false; } _baseUrl = value; }
+        set { if (_baseUrl != value) { _adminSid = null; IsAdmin = false; } _baseUrl = value; }
     }
 
     public string? Sid { get; private set; }
@@ -87,9 +88,17 @@ public sealed class ControlClient : IDisposable
         public ApiException(string message, int statusCode) : base(message) => StatusCode = statusCode;
     }
 
+    private void AttachAdminHeader(HttpRequestMessage req)
+    {
+        if (_adminSid is { Length: > 0 } adminSid)
+            req.Headers.TryAddWithoutValidation("x-vtr-admin", adminSid);
+    }
+
     private async Task<T> PostAsync<T>(string path, object body, CancellationToken ct = default)
     {
-        using var res = await _http.PostAsJsonAsync(BaseUrl + path, body, J, ct);
+        using var req = new HttpRequestMessage(HttpMethod.Post, BaseUrl + path) { Content = JsonContent.Create(body, options: J) };
+        AttachAdminHeader(req);
+        using var res = await _http.SendAsync(req, ct);
         var text = await res.Content.ReadAsStringAsync(ct);
         if (!res.IsSuccessStatusCode)
             throw new ApiException(path.StartsWith("/api/admin/") && (int)res.StatusCode is 401 or 403 ? "需要服务器管理员" : ExtractError(text) ?? $"HTTP {(int)res.StatusCode}", (int)res.StatusCode);
@@ -135,7 +144,9 @@ public sealed class ControlClient : IDisposable
 
     private async Task<T> GetAsync<T>(string path, CancellationToken ct = default)
     {
-        using var res = await _http.GetAsync(BaseUrl + path, ct);
+        using var req = new HttpRequestMessage(HttpMethod.Get, BaseUrl + path);
+        AttachAdminHeader(req);
+        using var res = await _http.SendAsync(req, ct);
         var text = await res.Content.ReadAsStringAsync(ct);
         if (!res.IsSuccessStatusCode) throw new ApiException(ExtractError(text) ?? $"HTTP {(int)res.StatusCode}", (int)res.StatusCode);
         return JsonSerializer.Deserialize<T>(text, J) ?? throw new ApiException("空响应");
@@ -149,33 +160,34 @@ public sealed class ControlClient : IDisposable
         return result.Channels.Select(Row).ToList();
     }
 
-    public Task<RoleInfo[]> RolesAsync() => GetAsync<RoleInfo[]>("/api/roles");
+    public Task<RoleInfo[]> RolesAsync(CancellationToken ct = default) => GetAsync<RoleInfo[]>("/api/roles", ct);
     public Task<AdminSnapshot> AdminSnapshotAsync(CancellationToken ct = default)
         => GetAsync<AdminSnapshot>("/api/admin/state", ct);
 
-    public async Task<bool> SaveRoleAsync(string? id, object body)
+    public async Task<bool> SaveRoleAsync(string? id, object body, CancellationToken ct = default)
     {
-        var role = await PostAsync<RoleInfo>("/api/roles" + (id == null ? "" : "/" + Uri.EscapeDataString(id)), body);
+        var role = await PostAsync<RoleInfo>("/api/roles" + (id == null ? "" : "/" + Uri.EscapeDataString(id)), body, ct);
         // The create endpoint accepts metadata only; channel assignments use the update endpoint.
         var payload = JsonSerializer.SerializeToElement(body, J);
         if (id == null && payload.TryGetProperty("channels", out var channels) && channels.GetArrayLength() > 0)
-            await PostAsync<RoleInfo>("/api/roles/" + Uri.EscapeDataString(role.Id), new { channels });
+            await PostAsync<RoleInfo>("/api/roles/" + Uri.EscapeDataString(role.Id), new { channels }, ct);
         return true;
     }
-    public async Task<bool> DeleteRoleAsync(string id)
-    { await SendAdminAsync(HttpMethod.Delete, "/api/roles/" + Uri.EscapeDataString(id)); return true; }
-    public async Task<bool> GrantRoleAsync(string roleId, string[] userIds)
-    { await PostAsync<RoleInfo>("/api/roles/" + Uri.EscapeDataString(roleId) + "/members", new { user_ids = userIds }); return true; }
-    public async Task<bool> RevokeRoleAsync(string roleId, string[] userIds)
-    { await SendAdminAsync(HttpMethod.Delete, "/api/roles/" + Uri.EscapeDataString(roleId) + "/members", new { user_ids = userIds }); return true; }
+    public async Task<bool> DeleteRoleAsync(string id, CancellationToken ct = default)
+    { await SendAdminAsync(HttpMethod.Delete, "/api/roles/" + Uri.EscapeDataString(id), ct: ct); return true; }
+    public async Task<bool> GrantRoleAsync(string roleId, string[] userIds, CancellationToken ct = default)
+    { await PostAsync<RoleInfo>("/api/roles/" + Uri.EscapeDataString(roleId) + "/members", new { user_ids = userIds }, ct); return true; }
+    public async Task<bool> RevokeRoleAsync(string roleId, string[] userIds, CancellationToken ct = default)
+    { await SendAdminAsync(HttpMethod.Delete, "/api/roles/" + Uri.EscapeDataString(roleId) + "/members", new { user_ids = userIds }, ct); return true; }
 
-    async Task SendAdminAsync(HttpMethod method, string path, object? body = null)
+    async Task SendAdminAsync(HttpMethod method, string path, object? body = null, CancellationToken ct = default)
     {
         using var request = new HttpRequestMessage(method, BaseUrl + path);
+        AttachAdminHeader(request);
         if (body != null) request.Content = JsonContent.Create(body, options: J);
-        using var response = await _http.SendAsync(request);
+        using var response = await _http.SendAsync(request, ct);
         if (!response.IsSuccessStatusCode)
-            throw new ApiException(ExtractError(await response.Content.ReadAsStringAsync()) ?? $"HTTP {(int)response.StatusCode}", (int)response.StatusCode);
+            throw new ApiException(ExtractError(await response.Content.ReadAsStringAsync(ct)) ?? $"HTTP {(int)response.StatusCode}", (int)response.StatusCode);
     }
     /// <summary>临时账号转正：保留 user_id 与全部角色，可继续用本会话。</summary>
     public async Task<bool> PromoteAsync(string username, string password, CancellationToken ct = default)
@@ -218,8 +230,7 @@ public sealed class ControlClient : IDisposable
     {
         var d = await PostAsync<JoinDto>("/api/session/join", payload, ct);
         IsAdmin = d.User?.IsAdmin == true;
-        _http.DefaultRequestHeaders.Remove("x-vtr-admin");
-        _http.DefaultRequestHeaders.Add("x-vtr-admin", d.Sid);
+        _adminSid = d.Sid;
         Sid = d.Sid; Identity = d.Identity; Callsign = d.Callsign;
         Channels = Map(d.Channels);
         ServerWs = d.Server.Ws;
@@ -250,31 +261,27 @@ public sealed class ControlClient : IDisposable
             d.Bindings.Select(b => new BindingTarget(b.ChannelId, b.Name, b.Priority, b.Token, false)).ToList(),
             d.Listen?.Select(b => new BindingTarget(b.ChannelId, b.Name, b.Priority, b.Token, b.PrewarmPublish)).ToList(), d.Channels, d.TxChannelId);
     public sealed record SessionChannel(string Id, string Name, string Kind, string Role, bool Muted, bool TalkAllowed);
-    public sealed record SessionState(string? TxChannelId, List<SessionChannel> Channels);
-    public async Task<SessionState> SessionChannelsAsync()
+    public sealed record SessionState(string? TxChannelId, List<SessionChannel> Channels, bool Muted = false, long Version = 0);
+    public async Task<SessionState> SessionChannelsAsync(CancellationToken ct = default)
     {
-        using var res = await _http.GetAsync($"{BaseUrl}/api/session/channels?sid={Uri.EscapeDataString(Sid ?? "")}");
-        if (!res.IsSuccessStatusCode) throw new ApiException("会话已失效，请重新连接", (int)res.StatusCode);
-        return await res.Content.ReadFromJsonAsync<SessionState>(J) ?? new(null, new());
+        using var req = new HttpRequestMessage(HttpMethod.Get, $"{BaseUrl}/api/session/channels?sid={Uri.EscapeDataString(Sid ?? "")}");
+        AttachAdminHeader(req);
+        using var res = await _http.SendAsync(req, ct);
+        var text = await res.Content.ReadAsStringAsync(ct);
+        if (!res.IsSuccessStatusCode)
+            throw new ApiException(ExtractError(text) ?? ((int)res.StatusCode == 401 ? "会话已失效，请重新连接" : $"HTTP {(int)res.StatusCode}"), (int)res.StatusCode);
+        return JsonSerializer.Deserialize<SessionState>(text, J) ?? new(null, new());
     }
     public bool IsAdmin { get; private set; }
-    public async Task<JsonElement> AdminStateAsync()
-    {
-        using var res = await _http.GetAsync(BaseUrl + "/api/admin/state");
-        if (!res.IsSuccessStatusCode) throw new ApiException("需要服务器管理员");
-        return JsonSerializer.Deserialize<JsonElement>(await res.Content.ReadAsStringAsync());
-    }
-    public async Task SaveChannelAsync(string? id, object body)
+    public async Task SaveChannelAsync(string? id, object body, CancellationToken ct = default)
     {
         await SendAdminAsync(id == null ? HttpMethod.Post : HttpMethod.Patch,
-            "/api/admin/channels" + (id == null ? "" : "/" + Uri.EscapeDataString(id)), body);
+            "/api/admin/channels" + (id == null ? "" : "/" + Uri.EscapeDataString(id)), body, ct);
     }
-    public async Task DeleteChannelAsync(string id)
+    public async Task DeleteChannelAsync(string id, CancellationToken ct = default)
     {
-        await SendAdminAsync(HttpMethod.Delete, "/api/admin/channels/" + Uri.EscapeDataString(id));
+        await SendAdminAsync(HttpMethod.Delete, "/api/admin/channels/" + Uri.EscapeDataString(id), ct: ct);
     }
-    public Task GrantAsync(string channel, string user, bool listen, bool transmit, bool manage)
-        => PostAsync<JsonElement>("/api/admin/grants?cid=" + Uri.EscapeDataString(channel), new { user_id = user, listen, transmit, manage });
 
     public async Task<List<ChannelInfo>> RefreshChannelsAsync(CancellationToken ct = default)
     {
@@ -371,7 +378,7 @@ public sealed class ControlClient : IDisposable
     {
         if (Sid is null) return;
         try { await PostAsync<JsonElement>("/api/session/leave", new { sid = Sid }, ct); } catch { }
-        IsAdmin = false; _http.DefaultRequestHeaders.Remove("x-vtr-admin");
+        IsAdmin = false; _adminSid = null;
         Sid = null; Identity = null; Channels.Clear(); Callsign = "";
     }
 
