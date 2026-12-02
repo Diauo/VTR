@@ -103,10 +103,14 @@ internal static class Program
         using var singleInstance = SingleInstanceGuard.TryAcquire(waitForHandover: elevatedRestart);
         if (singleInstance == null) return;
 
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Log.Info($"VTR 启动 ver={VtrAboutPage.AppVersion} elevated={Elevation.IsElevated} base={AppContext.BaseDirectory}");
         Application.ThreadException += (_, e) => { Log.Crash(e.Exception); MessageBox.Show("发生错误，请查看 logs\\vtr-client.log", "VTR"); };
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Crash(e.ExceptionObject as Exception ?? new Exception(e.ExceptionObject?.ToString() ?? "Unknown"));
         TaskScheduler.UnobservedTaskException += (_, e) => { Log.Error("UNOBSERVED " + e.Exception); e.SetObserved(); };
         var form = new MainForm();
+        Application.ApplicationExit += (_, _) => Log.Info($"VTR ApplicationExit closing={form.IsShuttingDown} cleanedUp={form.IsCleanedUp} exitCode={Environment.ExitCode}");
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => Log.Info($"VTR ProcessExit closing={form.IsShuttingDown} cleanedUp={form.IsCleanedUp} exitCode={Environment.ExitCode}");
         singleInstance.StartWakeListener(() => form.WakeFromAnotherInstance());
         Application.Run(form);
     }

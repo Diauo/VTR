@@ -346,6 +346,7 @@ public sealed class VrInputService : IDisposable
                 float lAxis = 0f, rAxis = 0f;
                 float lStickY = 0f, rStickY = 0f;
                 bool actionOk = _actions?.Ready == true && _actions.UpdateState();
+                bool hasStickAxis = actionOk && _actions!.HasStickAxis;
                 if (actionOk)
                 {
                     var h = _actions!.Read();
@@ -356,8 +357,8 @@ public sealed class VrInputService : IDisposable
                     lStickY = h.StickLeftY; rStickY = h.StickRightY;
                 }
 
-                float lDist = Dist(sys, poses, li, hmdOk, hmd, actionOk, ref lTrig, ref lGrip, ref lAxis, ref lStickY);
-                float rDist = Dist(sys, poses, ri, hmdOk, hmd, actionOk, ref rTrig, ref rGrip, ref rAxis, ref rStickY);
+                float lDist = Dist(sys, poses, li, hmdOk, hmd, actionOk, hasStickAxis, ref lTrig, ref lGrip, ref lAxis, ref lStickY);
+                float rDist = Dist(sys, poses, ri, hmdOk, hmd, actionOk, hasStickAxis, ref rTrig, ref rGrip, ref rAxis, ref rStickY);
 
                 // 同线程复用刚采样的 poses[] 驱动覆层 HUD、手背投射、短距射线与触觉脉冲（零重复采样 / 零额外 OpenVR 线程）。
                 Overlay.Tick(sys, poses, hmdOk, li, ri, lDist, rDist, lTrig, rTrig, lGrip, rGrip, lStickY, rStickY);
@@ -399,7 +400,7 @@ public sealed class VrInputService : IDisposable
     }
 
     private static float Dist(CVRSystem sys, TrackedDevicePose_t[] poses, uint idx,
-        bool hmdOk, Vec3 hmd, bool actionOk, ref bool trigger, ref bool grip, ref float axis, ref float stickY)
+        bool hmdOk, Vec3 hmd, bool actionOk, bool hasStickAxis, ref bool trigger, ref bool grip, ref float axis, ref float stickY)
     {
         if (idx == 0 || idx >= MaxDevices) return float.NaN;
         var p = poses[idx];
@@ -409,8 +410,8 @@ public sealed class VrInputService : IDisposable
         var pos = Pos(p.mDeviceToAbsoluteTracking);
         float d = (p.bPoseIsValid && hmdOk) ? Vec3.Distance(pos, hmd) : float.NaN;
 
-        // 动作层已经给出按键时不再读 legacy；仅在动作层未提供摇杆轴且 stickY==0 时尝试回退读 rAxis0.y（支持未更新 SteamVR 自定义绑定的老配置）
-        if (actionOk && MathF.Abs(stickY) > 0.01f) return d;
+        // 动作层已提供按键且已绑定摇杆轴时，严禁以 200Hz 混调已弃用的 legacy GetControllerStateWithPose。
+        if (actionOk && (hasStickAxis || MathF.Abs(stickY) > 0.01f)) return d;
 
         try
         {

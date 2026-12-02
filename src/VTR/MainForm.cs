@@ -37,6 +37,8 @@ internal sealed partial class MainForm : Form
     DateTime lastVrRetry;
     float micPeak;
     bool shuttingDown, cleanedUp, forceExit;
+    internal bool IsShuttingDown => shuttingDown;
+    internal bool IsCleanedUp => cleanedUp;
     bool updatingPtt, pendingUpdatePtt;
     VtrTrayIcon? trayIcon;
     DateTime lastLevels, lastBgmRefresh;
@@ -836,6 +838,7 @@ internal sealed partial class MainForm : Form
         e.Cancel = true;
         if (shuttingDown) return;
         shuttingDown = true; frame.Stop(); ptt.ForceOff("程序退出");
+        Log.Info($"主窗口开始退出 reason={e.CloseReason} forceExit={forceExit} closeToTray={config.CloseToTray}");
         if (WindowState == FormWindowState.Normal)
         {
             config.WindowWidth = Math.Max(960, (int)Math.Round(ClientSize.Width / ScaleFactor));
@@ -870,6 +873,7 @@ internal sealed partial class MainForm : Form
         if (m.Msg == WM_GETMINMAXINFO)
         {
             base.WndProc(ref m);
+            if (m.LParam == IntPtr.Zero || IsDisposed || !IsHandleCreated) return;
             var scr = Screen.FromHandle(Handle);
             var wa = scr.WorkingArea;
             var sb = scr.Bounds;
@@ -877,7 +881,7 @@ internal sealed partial class MainForm : Form
             info.ptMaxPosition = new POINT { X = wa.Left - sb.Left, Y = wa.Top - sb.Top };
             info.ptMaxSize = new POINT { X = wa.Width, Y = wa.Height };
             info.ptMinTrackSize = new POINT { X = MinimumSize.Width, Y = MinimumSize.Height };
-            Marshal.StructureToPtr(info, m.LParam, true);
+            Marshal.StructureToPtr(info, m.LParam, false);
             return;
         }
         if (m.Msg == WM_NCHITTEST)

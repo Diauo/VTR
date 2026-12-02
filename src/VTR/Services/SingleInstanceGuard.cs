@@ -15,13 +15,13 @@ internal sealed class SingleInstanceGuard : IDisposable
     private const string MutexName = @"Local\VTR.SingleInstance.Mutex.v1";
     private const string WakeEventName = @"Local\VTR.SingleInstance.Wake.v1";
 
-    private readonly Mutex _mutex;
-    private readonly EventWaitHandle _wakeEvent;
+    private readonly Mutex? _mutex;
+    private readonly EventWaitHandle? _wakeEvent;
     private readonly ManualResetEventSlim _stopEvent = new(false);
     private Thread? _listener;
     private bool _disposed;
 
-    private SingleInstanceGuard(Mutex mutex, EventWaitHandle wakeEvent)
+    private SingleInstanceGuard(Mutex? mutex, EventWaitHandle? wakeEvent)
     {
         _mutex = mutex;
         _wakeEvent = wakeEvent;
@@ -46,21 +46,29 @@ internal sealed class SingleInstanceGuard : IDisposable
                 return null;
             }
 
-            var wake = new EventWaitHandle(false, EventResetMode.AutoReset, WakeEventName);
+            EventWaitHandle? wake = null;
+            try { wake = new EventWaitHandle(false, EventResetMode.AutoReset, WakeEventName); }
+            catch (Exception ex) { Log.Warn("单实例唤醒事件创建失败（保留互斥锁继续启动）: " + ex.Message); }
             return new SingleInstanceGuard(mutex, wake);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // 已有管理员权限实例持有同名互斥锁，唤醒已有实例并退出。
+            SignalExistingInstance();
+            return null;
         }
         catch (Exception ex)
         {
             Log.Warn("单实例锁初始化异常（允许继续启动）: " + ex.Message);
             try { if (owned) mutex?.ReleaseMutex(); } catch { }
             mutex?.Dispose();
-            return null;
+            return new SingleInstanceGuard(null, null);
         }
     }
 
     public void StartWakeListener(Action onWake)
     {
-        if (_listener != null) return;
+        if (_listener != null || _wakeEvent == null) return;
         _listener = new Thread(() =>
         {
             var handles = new WaitHandle[] { _wakeEvent, _stopEvent.WaitHandle };
@@ -122,10 +130,10 @@ internal sealed class SingleInstanceGuard : IDisposable
         _disposed = true;
         try { _stopEvent.Set(); } catch { }
         try { _listener?.Join(300); } catch { }
-        try { _wakeEvent.Dispose(); } catch { }
+        try { _wakeEvent?.Dispose(); } catch { }
         try { _stopEvent.Dispose(); } catch { }
-        try { _mutex.ReleaseMutex(); } catch { }
-        try { _mutex.Dispose(); } catch { }
+        try { _mutex?.ReleaseMutex(); } catch { }
+        try { _mutex?.Dispose(); } catch { }
     }
 
     [DllImport("user32.dll")]

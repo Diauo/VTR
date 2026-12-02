@@ -28,7 +28,7 @@ internal static class Log
                         File.Move(file, Path.Combine(dir, "vtr-client.old.log"), overwrite: true);
                 }
                 catch { }
-                File.AppendAllText(file, $"{DateTimeOffset.Now:O} {level} {message}{Environment.NewLine}");
+                File.AppendAllText(file, $"{DateTimeOffset.Now:O} [{Environment.ProcessId}] {level} {message}{Environment.NewLine}");
             }
         }
         catch { }

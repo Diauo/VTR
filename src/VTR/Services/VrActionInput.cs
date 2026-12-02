@@ -57,6 +57,8 @@ internal sealed class VrActionInput
     volatile string _error = "";
 
     public bool Ready { get; private set; }
+    /// <summary>动作层是否已成功绑定至少一只手的摇杆二维轴（已绑定时无需回退 legacy GetControllerStateWithPose）。</summary>
+    public bool HasStickAxis => _stickAxisLeft != 0 || _stickAxisRight != 0;
     /// <summary>运行期失败原因（已去重）。空串表示正常。</summary>
     public string Error => _error;
     /// <summary>是否有动作收到过非零值，用于区分「绑错」与「没按」。</summary>
