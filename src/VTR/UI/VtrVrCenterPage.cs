@@ -79,13 +79,13 @@ public static class VtrVrCenterPage
             "overlay" => 14f + (w >= 720f ? 56f : 118f) + 14f + (twoCol ? 366f : 690f) + 20f,
             "calib" => 14f + (twoCol ? 548f : 790f) + 20f,
             "debug" => 14f + 420f + 20f,
-            _ => 14f + (s.VrUnavailable ? 156f : 114f) + 14f + 242f + 14f + (164f + Math.Max(1, s.TemporaryChannels.Count) * 68f) + 20f,
+            _ => 14f + (s.VrUnavailable ? 210f : 168f) + 14f + 242f + 14f + (164f + Math.Max(1, s.TemporaryChannels.Count) * 68f) + 20f,
         };
     }
 
     private static void DrawGestureTab(VtrDraw d, ShellState s, float x, float y, float w)
     {
-        float card1H = s.VrUnavailable ? 156f : 114f;
+        float card1H = s.VrUnavailable ? 210f : 168f;
         var card1 = new RectangleF(x, y, w, card1H);
         if (d.IsVisible(card1))
         {
@@ -106,6 +106,10 @@ public static class VtrVrCenterPage
             d.SliderRow(new RectangleF(cx, cy, sw, 46f), Loc.T("vr.gesture.enter"), "enter", 0.05f, 0.50f);
             d.SliderRow(new RectangleF(cx + sw + 12f, cy, sw, 46f), Loc.T("vr.gesture.exit"), "exit", 0.05f, 0.60f);
             d.SliderRow(new RectangleF(cx + (sw + 12f) * 2f, cy, sw, 46f), Loc.T("vr.gesture.debounce"), "debounce", 0f, 300f);
+            cy += 54f;
+
+            d.ToggleTile(new RectangleF(cx, cy, cw, 44f), Loc.T("vr.gesture.disable_right"),
+                s.Switches.GetValueOrDefault("disable-right-hand"), "toggle", "disable-right-hand", fontSize: 12.5f);
             cy += 52f;
 
             if (s.VrUnavailable)
@@ -208,6 +212,8 @@ public static class VtrVrCenterPage
         bool trigOn = s.Switches.GetValueOrDefault(key + ":trigger");
         bool gripOn = s.Switches.GetValueOrDefault(key + ":grip");
         bool stickOn = s.Switches.GetValueOrDefault(key + ":stick");
+        bool rightDisabled = s.Switches.GetValueOrDefault("disable-right-hand");
+        bool suppressedByRight = rightOn && rightDisabled;
 
         string trigLbl = Loc.T("vr.gesture.key_trigger");
         string gripLbl = Loc.T("vr.gesture.key_grip");
@@ -220,7 +226,8 @@ public static class VtrVrCenterPage
         if (gripOn) btnNames.Add(gripLbl);
         if (stickOn) btnNames.Add(stickLbl);
         string handName = leftOn ? leftLbl : rightOn ? rightLbl : Loc.T("vr.gesture.hand_none");
-        string comboSummary = $"{handName} · {(btnNames.Count > 0 ? string.Join(" + ", btnNames) : Loc.T("vr.gesture.key_none"))}";
+        string comboSummary = $"{handName} · {(btnNames.Count > 0 ? string.Join(" + ", btnNames) : Loc.T("vr.gesture.key_none"))}"
+            + (suppressedByRight ? $" ({Loc.T("vr.gesture.right_disabled_tag")})" : "");
 
         float lx = row.X + 14f;
         if (isTemp)
@@ -232,8 +239,8 @@ public static class VtrVrCenterPage
         {
             d.Text(title, new RectangleF(lx, row.Y + 6f, 180f, 24f), 13.5f, VtrTheme.TextMain, bold: true);
         }
-        d.Text(comboSummary, new RectangleF(lx, row.Y + 32f, 210f, 18f), 11f,
-            leftOn || rightOn ? (isTemp ? VtrTheme.TempCyan : VtrTheme.Accent) : VtrTheme.DangerText, mono: true);
+        d.Text(comboSummary, new RectangleF(lx, row.Y + 32f, 230f, 18f), 11f,
+            (leftOn || rightOn) && !suppressedByRight ? (isTemp ? VtrTheme.TempCyan : VtrTheme.Accent) : VtrTheme.DangerText, mono: true);
 
         float rx = row.Right - 10f;
         float by = row.Y + (row.Height - 38f) * 0.5f;
@@ -260,7 +267,7 @@ public static class VtrVrCenterPage
         d.SegmentedGroup(new RectangleF(rx, by, handW, 38f),
         [
             new(leftLbl, "hand", key + ":left", leftOn),
-            new(rightLbl, "hand", key + ":right", rightOn),
+            new(rightLbl, "hand", key + ":right", rightOn, Enabled: !rightDisabled),
         ], fontSize: 12f, mono: false);
     }
 

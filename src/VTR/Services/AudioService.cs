@@ -28,6 +28,8 @@ public sealed class AudioService : IDisposable
     private readonly HashSet<string> _broadcastChannels = new();
     private readonly Dictionary<string, string> _radioEffects = new();
     private readonly Dictionary<string, float> _identityGains = new();
+    private float _globalReceiveGain = 1f;
+    private volatile float _micOutputGain = 1f;
     private string _radioFallback = "off";
 
     // 广播必须显式识别：未出现在语音列表的未知频道仍应使用全局音效。
@@ -123,6 +125,42 @@ public sealed class AudioService : IDisposable
         foreach (var pair in _remote) pair.Value.Provider.Pan = PanForRemote(pair.Key);
     }
 
+    /// <summary>全局接收音量倍率（0.0 = 0%，1.0 = 100%，最高 3.0 = 300%），与单用户音量叠加生效。</summary>
+    public float GlobalReceiveGain { get { lock (_mixGate) return _globalReceiveGain; } }
+
+    public void SetGlobalReceiveGain(float gain)
+    {
+        lock (_mixGate)
+        {
+            _globalReceiveGain = Math.Clamp(gain, 0f, 3f);
+            UpdateRemoteGains();
+        }
+    }
+
+    /// <summary>本机麦克风输出音量倍率（0.0 = 闭麦，1.0 = 100%，最高 3.0 = 300%）。</summary>
+    public float MicOutputGain
+    {
+        get => _micOutputGain;
+        set => _micOutputGain = Math.Clamp(value, 0f, 3f);
+    }
+
+    /// <summary>按增益倍率原地缩放 16-bit PCM 样本（0..3.0，带饱和限幅防溢出破音）。</summary>
+    public static void ApplyPcmGain(short[] pcm, float gain)
+    {
+        float g = Math.Clamp(gain, 0f, 3f);
+        if (g <= 0.0001f)
+        {
+            Array.Clear(pcm, 0, pcm.Length);
+            return;
+        }
+        if (MathF.Abs(g - 1f) < 0.001f) return;
+        for (int i = 0; i < pcm.Length; i++)
+        {
+            int scaled = (int)MathF.Round(pcm[i] * g);
+            pcm[i] = (short)Math.Clamp(scaled, short.MinValue, short.MaxValue);
+        }
+    }
+
     /// <summary>按远端 identity 应用个人本地音量倍率（0.0 = 本地静音，1.0 = 100%，最高 3.0 = 300%）。</summary>
     public void ApplyIdentityVolumes(IReadOnlyDictionary<string, float> identityGains)
     {
@@ -142,7 +180,8 @@ public sealed class AudioService : IDisposable
     {
         int sep = id.IndexOf('|');
         string identity = sep >= 0 && sep + 1 < id.Length ? id[(sep + 1)..] : id;
-        return _identityGains.GetValueOrDefault(identity, 1f);
+        float userGain = _identityGains.GetValueOrDefault(identity, 1f);
+        return Math.Clamp(_globalReceiveGain * userGain, 0f, 9f);
     }
 
     void UpdateRemoteGains()
@@ -153,7 +192,7 @@ public sealed class AudioService : IDisposable
     private sealed class GainSampleProvider(ISampleProvider source) : ISampleProvider
     {
         private volatile float _gain = 1f;
-        public float Gain { get => _gain; set => _gain = Math.Clamp(value, 0f, 3f); }
+        public float Gain { get => _gain; set => _gain = Math.Clamp(value, 0f, 9f); }
         public WaveFormat WaveFormat => source.WaveFormat;
         public int Read(float[] buffer, int offset, int count)
         {
@@ -555,6 +594,7 @@ public sealed class AudioService : IDisposable
             foreach (var pcm in frames)
             {
                 if (!ReferenceEquals(sender, _capture)) return;
+                ApplyPcmGain(pcm, _micOutputGain);
                 MicLevel?.Invoke(RmsLevel(pcm));
                 if (MonitorMic && _monitorBuf is { } monBuf)
                 {

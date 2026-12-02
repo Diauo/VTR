@@ -26,6 +26,9 @@ public sealed class LocalPreferences(AppConfig config, ShellState state)
         state.Sliders["cache"] = config.CacheLimitMb; state.Sliders["enter"] = (float)config.OnM;
         state.Sliders["exit"] = (float)config.OffM; state.Sliders["debounce"] = config.DebounceMs;
         state.Sliders["volume"] = config.BgmVolume; state.Switches["bgm-local"] = config.BgmLocal;
+        state.GlobalVolume = config.GlobalVolume;
+        state.MicVolume = config.MicVolume;
+        state.Switches["disable-right-hand"] = config.DisableRightHand;
         state.ChannelPans.Clear(); foreach (var pair in config.ChannelPans) state.ChannelPans[pair.Key] = pair.Value;
         state.RadioEffect = config.RadioEffect;
         state.RadioEffectChannels.Clear(); foreach (var pair in config.RadioEffectChannels) state.RadioEffectChannels[pair.Key] = pair.Value;
@@ -59,6 +62,7 @@ public sealed class LocalPreferences(AppConfig config, ShellState state)
         for (int i = 0; i < Functions.Length; i++) Add("map:" + Functions[i], Codes[i]);
         foreach (string channel in state.TemporaryChannels) Add("temp:" + channel, "temporary", channel);
         config.Bindings = bindings.ToArray(); config.TemporaryChannels = bindings.Where(b => b.Func == "temporary").Select(b => b.ChannelId!).ToArray();
+        config.DisableRightHand = state.Switches.GetValueOrDefault("disable-right-hand");
         config.OnM = state.Sliders["enter"]; config.OffM = Math.Max(config.OnM, state.Sliders["exit"]);
         config.DebounceMs = (int)state.Sliders["debounce"];
         config.Save(path); Rebuild();
@@ -70,6 +74,8 @@ public sealed class LocalPreferences(AppConfig config, ShellState state)
         config.ChannelPans = new(state.ChannelPans);
         config.RadioEffect = state.RadioEffect;
         config.RadioEffectChannels = new(state.RadioEffectChannels);
+        config.GlobalVolume = state.GlobalVolume;
+        config.MicVolume = state.MicVolume;
         config.UserVolumes = state.UserVolumes
             .Where(kv => !string.IsNullOrEmpty(kv.Key) && kv.Value != 100)
             .ToDictionary(kv => kv.Key, kv => Math.Clamp(kv.Value, 0, 300));
@@ -86,6 +92,9 @@ public sealed class LocalPreferences(AppConfig config, ShellState state)
         if (state.Choices.TryGetValue("language", out var lang) && lang.Length > 0) config.Language = lang;
         config.BgmVolume = Math.Clamp((int)state.Sliders["volume"], 0, 100);
         config.BgmLocal = state.Switches.GetValueOrDefault("bgm-local");
+        config.GlobalVolume = state.GlobalVolume;
+        config.MicVolume = state.MicVolume;
+        config.DisableRightHand = state.Switches.GetValueOrDefault("disable-right-hand");
         config.RadioEffect = state.RadioEffect;
         SaveLogin(); config.Save(path);
     }
@@ -104,5 +113,5 @@ public sealed class LocalPreferences(AppConfig config, ShellState state)
         state.Choices["output"] = state.DeviceOptions["output"].ElementAtOrDefault(config.Output + 1) ?? state.DeviceOptions["output"][0];
     }
     // 保持实例不变：保存即生效时 MainForm 上的事件订阅（Switch / TemporaryChanged）不丢。
-    void Rebuild() { Mapping.Reset(); Mapping.Bindings = config.Bindings; }
+    void Rebuild() { Mapping.Reset(); Mapping.Bindings = config.Bindings; Mapping.DisableRightHand = config.DisableRightHand; }
 }

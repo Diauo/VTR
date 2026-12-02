@@ -66,6 +66,7 @@ internal sealed partial class MainForm : Form
         preferences = new LocalPreferences(config, state); preferences.Load();
         audio.ApplyChannelPans(config.ChannelPans);
         audio.ApplyRadioEffects(config.RadioEffectChannels, config.RadioEffect);
+        ApplyAudioGains();
         preferences.LoadDevices(AudioService.InputDevices(), AudioService.OutputDevices());
         state.Fields["address"] = Environment.GetEnvironmentVariable("VTR_CONTROL_URL") ?? config.ServerApi;
         audio.InputDeviceNumber = preferences.DeviceNumber("input"); audio.OutputDeviceNumber = preferences.DeviceNumber("output");
@@ -222,7 +223,17 @@ internal sealed partial class MainForm : Form
                     int pct = (int)MathF.Round(Math.Clamp((e.X / ScaleFactor - dragging.Bounds.Left) / Math.Max(1f, dragging.Bounds.Width), 0f, 1f) * 300f);
                     SetSelectedUsersVolume(pct, persist: false);
                 }
-                else state.Drag(dragging, e.X / ScaleFactor);
+                else if (dragging.Action == "mic-vol-slider")
+                {
+                    int pct = (int)MathF.Round(Math.Clamp((e.X / ScaleFactor - dragging.Bounds.Left) / Math.Max(1f, dragging.Bounds.Width), 0f, 1f) * 300f);
+                    state.MicVolume = pct;
+                    ApplyAudioGains();
+                }
+                else
+                {
+                    state.Drag(dragging, e.X / ScaleFactor);
+                    if (dragging.Value is "global-volume" or "mic-volume") ApplyAudioGains();
+                }
                 if (dragging.Value.StartsWith("ovl-")) SaveOverlaySlidersAndToggles(liveDrag: true);
                 Invalidate(); return;
             }
@@ -323,19 +334,24 @@ internal sealed partial class MainForm : Form
         bool stale = DateTime.UtcNow - vrSampleAt >= TimeSpan.FromMilliseconds(250);
         var raw = (!stale || !vr.IsInitialized) ? vrSample : vrSample with
         { HmdValid = false, LeftDist = float.NaN, RightDist = float.NaN, Status = "追踪数据中断" };
+        // 开启「禁用右手手柄」后，右手距离与按键均不参与无线电手势、遗留 PTT 与追踪安全判定（防双手持枪误触）。
+        var effectiveRaw = config.DisableRightHand
+            ? raw with { RightDist = float.NaN, RightTrigger = false, RightGrip = false, RightStick = false, RightTriggerAxis = 0f }
+            : raw;
         if (config.MappingEnabled)
         {
             // 四功能映射接管 VR：发射/切换/临时频道都由 InputMapping 判定（固定门控）。
-            // 当激光正在指向手背 UI 时，屏蔽射线手的扳机/握持，避免点击手背按钮时误触切台或 PTT。
-            var mappingRaw = raw;
+            // 当激光正在指向手背 UI 时，屏蔽射线手的扳机/握持/摇杆，避免点击手背按钮时误触切台或 PTT。
+            var mappingRaw = effectiveRaw;
             var ray = vr.Overlay.WristRay;
             if (ray.Active)
             {
                 mappingRaw = ray.RayHand == "right"
-                    ? raw with { RightTrigger = false, RightGrip = false, RightTriggerAxis = 0f }
-                    : raw with { LeftTrigger = false, LeftGrip = false, LeftTriggerAxis = 0f };
+                    ? effectiveRaw with { RightTrigger = false, RightGrip = false, RightStick = false, RightTriggerAxis = 0f }
+                    : effectiveRaw with { LeftTrigger = false, LeftGrip = false, LeftStick = false, LeftTriggerAxis = 0f };
             }
             ptt.ManualOnly = true;
+            preferences.Mapping.DisableRightHand = config.DisableRightHand;
             preferences.Mapping.Update(mappingRaw);
             ptt.SetSource(PttSource.VR, preferences.Mapping.TransmitHeld && txReady);
         }
@@ -350,8 +366,8 @@ internal sealed partial class MainForm : Form
         ptt.SetSource(PttSource.KEYBOARD, keyboardHeld && txReady);
         ptt.SetSource(PttSource.MOUSE, (buttonHeld || sideMouseHeld) && txReady);
 
-        ptt.ObserveSafety(raw, ptt.ManualPtt);
-        ptt.Update(raw);
+        ptt.ObserveSafety(effectiveRaw, ptt.ManualPtt);
+        ptt.Update(effectiveRaw);
         state.Talking = ptt.IsOn; state.PttSafeOff = ptt.State == PttState.SAFE_OFF;
         if (borrow.IsTempConnecting)
             state.PttStatus = "临时连接中 · " + state.ChannelName(borrow.ActiveTempChannel ?? "");
@@ -367,7 +383,8 @@ internal sealed partial class MainForm : Form
         state.VrStatus = raw.Status; state.VrReady = raw.HmdValid;
         state.LeftDistance = float.IsFinite(raw.LeftDist) ? raw.LeftDist : null;
         state.RightDistance = float.IsFinite(raw.RightDist) ? raw.RightDist : null;
-        state.VrDebug = $"L {DistanceText(state.LeftDistance)} R {DistanceText(state.RightDistance)} · 按键：{vr.KeySourceLabel} · 命中：{preferences.Mapping.HitFunction} · PTT {(ptt.IsOn ? "发射中" : "待机")}";
+        string rightDbg = config.DisableRightHand ? $"{DistanceText(state.RightDistance)}(禁)" : DistanceText(state.RightDistance);
+        state.VrDebug = $"L {DistanceText(state.LeftDistance)} R {rightDbg} · 按键：{vr.KeySourceLabel} · 命中：{preferences.Mapping.HitFunction} · PTT {(ptt.IsOn ? "发射中" : "待机")}";
         state.VrDebugTarget = preferences.Mapping.HitFunction == "无" ? "→ 无命中"
             : $"→ {preferences.Mapping.HitFunction}（{(app.TxChannelId is string tx ? state.ChannelName(tx) : "无发射目标")}）";
         state.VrUnavailable = !vr.IsInitialized;
@@ -459,6 +476,11 @@ internal sealed partial class MainForm : Form
         Invalidate();
     }
     internal void WakeFromAnotherInstance() => OnUi(ShowFromTray);
+    void ApplyAudioGains()
+    {
+        audio.SetGlobalReceiveGain(state.GlobalVolume / 100f);
+        audio.MicOutputGain = state.MicVolume / 100f;
+    }
     void SetSelectedUsersVolume(int percent, bool persist)
     {
         state.SetSelectedUsersVolume(percent);
@@ -467,11 +489,13 @@ internal sealed partial class MainForm : Form
     }
     void SaveUserVolumes()
     {
+        ApplyAudioGains();
         ApplyUserVolumesToAudio();
         preferences.SaveAudioPreferences();
     }
     void ApplyUserVolumesToAudio()
     {
+        ApplyAudioGains();
         if (state.UserVolumes.Count == 0)
         {
             audio.ApplyIdentityVolumes(new Dictionary<string, float>());
@@ -480,6 +504,7 @@ internal sealed partial class MainForm : Form
         var gains = new Dictionary<string, float>(StringComparer.Ordinal);
         foreach (var u in app.Presence)
         {
+            if (state.IsSelfUser(u.UserId)) continue;
             if (state.UserVolumes.TryGetValue(u.UserId, out int pct))
             {
                 float g = Math.Clamp(pct / 100f, 0f, 3f);
@@ -489,7 +514,10 @@ internal sealed partial class MainForm : Form
             }
         }
         foreach (var kv in state.UserVolumes)
+        {
+            if (state.IsSelfUser(kv.Key)) continue;
             gains.TryAdd(kv.Key, Math.Clamp(kv.Value / 100f, 0f, 3f));
+        }
         audio.ApplyIdentityVolumes(gains);
     }
     void UpdateTrayIcon() => trayIcon?.Update(state, app, Visible && WindowState != FormWindowState.Minimized);
@@ -654,6 +682,7 @@ internal sealed partial class MainForm : Form
                 case "reconnect": this.control.Disconnect(); break;
                 case "click" when hit.Value == "save-settings":
                     preferences.SaveSettings();
+                    ApplyAudioGains();
                     audio.ApplyRadioEffects(config.RadioEffectChannels, config.RadioEffect);
                     ApplyBgmCacheLimit();
                     audio.SetInputDevice(preferences.DeviceNumber("input")); audio.StopPlayback();
@@ -663,6 +692,7 @@ internal sealed partial class MainForm : Form
                     ShowToast("设置已保存"); break;
                 case "click" when hit.Value == "cancel-settings":
                     preferences.Load();
+                    ApplyAudioGains();
                     audio.ApplyChannelPans(config.ChannelPans);
                     audio.ApplyRadioEffects(config.RadioEffectChannels, config.RadioEffect);
                     preferences.LoadDevices(AudioService.InputDevices(), AudioService.OutputDevices()); ApplyBgmCacheLimit(); ShowToast("已取消更改"); break;
@@ -683,17 +713,8 @@ internal sealed partial class MainForm : Form
                     break;
                 case "gesture-btn":
                 {
-                    int sep = hit.Value.LastIndexOf(':');
-                    if (sep <= 0) break;
-                    string prefix = hit.Value[..sep];
+                    // 允许取消全部按键（0 按键 = 仅手柄抬手靠近头显即触发，适配手势追踪与特殊手柄）
                     bool cur = state.Switches.GetValueOrDefault(hit.Value);
-                    if (cur)
-                    {
-                        int activeCount = (state.Switches.GetValueOrDefault(prefix + ":trigger") ? 1 : 0)
-                            + (state.Switches.GetValueOrDefault(prefix + ":grip") ? 1 : 0)
-                            + (state.Switches.GetValueOrDefault(prefix + ":stick") ? 1 : 0);
-                        if (activeCount <= 1) { ShowToast("至少保留 1 个触发按键"); break; }
-                    }
                     state.Switches[hit.Value] = !cur;
                     SaveMappingPreferences();
                     break;
@@ -784,7 +805,7 @@ internal sealed partial class MainForm : Form
                 case "page": case "modal": case "close": case "radio": case "dropdown": case "choose": case "toggle": case "hand":
                 case "member": case "roster": case "admin-channel": case "temporary-scroll":
                 case "toggle-roster": case "toggle-vr-roster": case "roster-filter": case "toggle-user-admin": case "toggle-channel-admin":
-                case "clear-user-selection": case "user-item": case "vr-user-item": case "open-user-menu": case "set-user-vol":
+                case "clear-user-selection": case "user-item": case "vr-user-item": case "open-user-menu": case "set-user-vol": case "set-mic-vol": case "set-global-vol":
                 case "toggle-audio-drawer": case "toggle-channel-expand": case "expand-all-channels": case "collapse-all-channels":
                 case "select-channel": case "close-menu": case "vr-subtab": case "inline-grant-user": case "noop":
                     if (hit.Action == "noop") break;
@@ -792,7 +813,7 @@ internal sealed partial class MainForm : Form
                     if (hit.Action == "select-channel") state.SelectedUsers.Clear();
                     if (hit.Action == "edit-channel" && hit.Value.Length > 0) state.AdminChannel = hit.Value;
                     state.Activate(hit, shift, controlKey);
-                    if (hit.Action == "set-user-vol") SaveUserVolumes();
+                    if (hit.Action is "set-user-vol" or "set-mic-vol" or "set-global-vol") SaveUserVolumes();
                     if (hit.Action == "choose" && (hit.Value.StartsWith("input|") || hit.Value.StartsWith("output|")))
                     {
                         // 大厅或设置页切换音频设备时立即生效并落盘，避免点测试音仍走旧设备。
@@ -826,7 +847,7 @@ internal sealed partial class MainForm : Form
                     }
                     if (hit.Action == "modal" && hit.Value == "vr-overlay") SyncOverlayControlsFromConfig();
                     if (hit.Action == "toggle" && hit.Value.StartsWith("ovl-")) SaveOverlaySlidersAndToggles(liveDrag: false);
-                    if (hit.Action == "hand" || hit.Action == "toggle" && (hit.Value.StartsWith("map:") || hit.Value.StartsWith("temp:")))
+                    if (hit.Action == "hand" || hit.Action == "toggle" && (hit.Value == "disable-right-hand" || hit.Value.StartsWith("map:") || hit.Value.StartsWith("temp:")))
                         SaveMappingPreferences();
                     break;
                 default: ShowToast("此功能将在后续接入"); break;
@@ -972,7 +993,7 @@ internal sealed partial class MainForm : Form
         pointer = hit; state.Focus = hit.Key; state.Pressed = hit.Key;
         if (hit.Action == "mic-test") { audio.MonitorMic = true; state.Notify("测试麦克风"); Capture = true; Invalidate(); return; }
         if (hit.Action == "field") { state.Notify(hit.Label); Edit(hit); pointer = null; state.Pressed = ""; }
-        else if (hit.Action is "slider" or "scroll-bar" or "bgm-seek" or "user-vol-slider")
+        else if (hit.Action is "slider" or "scroll-bar" or "bgm-seek" or "user-vol-slider" or "mic-vol-slider")
         {
             dragging = hit; Capture = true; state.Notify(hit.Label);
             if (hit.Action == "scroll-bar")
@@ -986,7 +1007,17 @@ internal sealed partial class MainForm : Form
                 int pct = (int)MathF.Round(Math.Clamp((e.X / ScaleFactor - hit.Bounds.Left) / Math.Max(1f, hit.Bounds.Width), 0f, 1f) * 300f);
                 SetSelectedUsersVolume(pct, persist: false);
             }
-            else { state.Drag(hit, e.X / ScaleFactor); }
+            else if (hit.Action == "mic-vol-slider")
+            {
+                int pct = (int)MathF.Round(Math.Clamp((e.X / ScaleFactor - hit.Bounds.Left) / Math.Max(1f, hit.Bounds.Width), 0f, 1f) * 300f);
+                state.MicVolume = pct;
+                ApplyAudioGains();
+            }
+            else
+            {
+                state.Drag(hit, e.X / ScaleFactor);
+                if (hit.Value is "global-volume" or "mic-volume") ApplyAudioGains();
+            }
         }
         else { Capture = true; if (hit.Hold) Activate(hit); }
         Invalidate();
@@ -1014,7 +1045,8 @@ internal sealed partial class MainForm : Form
         bool saveMapping = dragging?.Action == "slider" && dragging.Value is "enter" or "exit" or "debounce";
         bool saveCache = dragging?.Action == "slider" && dragging.Value == "cache";
         bool saveOverlay = dragging?.Action == "slider" && dragging.Value.StartsWith("ovl-");
-        bool saveUserVol = dragging?.Action == "user-vol-slider";
+        bool saveUserVol = dragging?.Action is "user-vol-slider" or "mic-vol-slider"
+            || (dragging?.Action == "slider" && dragging.Value is "global-volume" or "mic-volume");
         ReleasePointer();
         if (saveMapping) SaveMappingPreferences();
         if (saveCache) ApplyBgmCacheLimit();
@@ -1103,7 +1135,7 @@ internal sealed partial class MainForm : Form
         {
             float step = (focused.Max - focused.Min) / 100;
             state.Sliders[focused.Value] = Math.Clamp(state.Sliders[focused.Value] + (keyData == Keys.Left ? -step : step), focused.Min, focused.Max);
-            state.Notify(focused.Label); if (focused.Value == "cache") ApplyBgmCacheLimit(); if (focused.Value is "enter" or "exit" or "debounce") SaveMappingPreferences(); if (focused.Value.StartsWith("ovl-")) SaveOverlaySlidersAndToggles(liveDrag: false); Invalidate(); return true;
+            state.Notify(focused.Label); if (focused.Value == "cache") ApplyBgmCacheLimit(); if (focused.Value is "enter" or "exit" or "debounce") SaveMappingPreferences(); if (focused.Value is "global-volume" or "mic-volume") SaveUserVolumes(); if (focused.Value.StartsWith("ovl-")) SaveOverlaySlidersAndToggles(liveDrag: false); Invalidate(); return true;
         }
         if (keyData == Keys.Enter && focused is not null)
         {

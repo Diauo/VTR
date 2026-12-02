@@ -19,7 +19,7 @@ public static class VtrSettingsPage
         bool twoCol = contentW >= 600f;
 
         float topRowH = twoCol ? 286f : (160f + 12f + 286f);
-        float audioCardH = 192f;
+        float audioCardH = 250f;
         float keyCardH = 108f;
         float totalH = pad + topRowH + 14f + audioCardH + 14f + keyCardH + pad;
 
@@ -90,7 +90,13 @@ public static class VtrSettingsPage
             float halfW = (cw - 12f) * 0.5f;
             d.DropdownField(new RectangleF(cx, cy, halfW, 58f), Loc.T("settings.audio.input"), "input");
             d.DropdownField(new RectangleF(cx + halfW + 12f, cy, halfW, 58f), Loc.T("settings.audio.output"), "output");
-            cy += 74f;
+            cy += 68f;
+
+            string gVal = s.GlobalVolume == 0 ? $"{Loc.T("user_menu.muted_local")} (0%)" : $"{s.GlobalVolume}%";
+            string mVal = s.MicVolume == 0 ? $"{Loc.T("user_menu.self_muted")} (0%)" : $"{s.MicVolume}%";
+            d.SliderRow(new RectangleF(cx, cy, halfW, 46f), Loc.T("settings.audio.global_vol"), "global-volume", 0f, 300f, valueOverride: gVal, baselineMark: 100f);
+            d.SliderRow(new RectangleF(cx + halfW + 12f, cy, halfW, 46f), Loc.T("settings.audio.mic_vol"), "mic-volume", 0f, 300f, valueOverride: mVal, baselineMark: 100f);
+            cy += 60f;
 
             d.TactileButton(new RectangleF(cx, cy, 88f, 38f), Loc.T("settings.audio.tone"), "click", "tone", VtrButtonStyle.Default, fontSize: 12.5f);
             d.TactileButton(new RectangleF(cx + 96f, cy, 98f, 38f), Loc.T("settings.audio.mic"), "mic-test", "", VtrButtonStyle.Default, hold: true, fontSize: 12.5f);

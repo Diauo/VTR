@@ -25,7 +25,8 @@ public readonly record struct VrHudInput(
     string FallbackCallsign,
     VrOverlayConfig OverlayConfig,
     string HighlightActionCode,
-    float HighlightProgress);
+    float HighlightProgress,
+    bool DisableRightHand = false);
 
 /// <summary>
 /// 纯数据层 HUD 快照构建器：只从核心无线电数据（AppState / PTT / 临时借用 / 音频波形 / 键位绑定 / 覆层配置）
@@ -145,7 +146,8 @@ public static class VrHudStateBuilder
             input.MappingEnabled,
             input.PttMode,
             ResolveChannelName,
-            input.HighlightActionCode);
+            input.HighlightActionCode,
+            input.DisableRightHand);
 
         return new VrHudState(
             Connected: app.Connected,

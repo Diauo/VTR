@@ -175,7 +175,8 @@ public sealed record VrHudState(
         bool mappingEnabled,
         int pttMode,
         Func<string, string> channelNameResolver,
-        string highlightAction)
+        string highlightAction,
+        bool disableRightHand = false)
     {
         var items = new List<VrHudHintItem>();
         if (!mappingEnabled)
@@ -192,7 +193,7 @@ public sealed record VrHudState(
             return items;
         }
 
-        var valid = (bindings ?? []).Where(b => b.Valid).ToArray();
+        var valid = (bindings ?? []).Where(b => b.Valid && (!disableRightHand || b.Hand != "right")).ToArray();
         void AddFunc(string func, string label)
         {
             var b = valid.FirstOrDefault(x => x.Func == func);
@@ -284,8 +285,8 @@ public sealed record VrHudState(
             [
                 new("L·扳机", "PTT", true),
                 new("L·握持", "下一台", false),
-                new("R·握持", "上一台", false),
-                new("L·摇杆", "临:应急", false),
+                new("L·摇杆", "上一台", false),
+                new("L·扳机+握持", "临:应急", false),
                 new("R·摇杆", "临:后勤", false),
             ],
             HintHighlightProgress: 0.85f,

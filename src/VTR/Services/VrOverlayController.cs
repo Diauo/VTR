@@ -146,6 +146,7 @@ public sealed class VrOverlayController : IDisposable
     private VrHudState _latestHudState = VrHudState.Empty;
     private long _hudStateVersion = 1;
     private volatile string _preferredPttHand = "";
+    private volatile bool _disableRightHand;
     private volatile bool _overlayReady;
     private volatile bool _hudCurrentlyActive;
     private volatile bool _wristCurrentlyActive;
@@ -233,6 +234,11 @@ public sealed class VrOverlayController : IDisposable
     public void SetPreferredPttHand(string hand)
     {
         _preferredPttHand = hand is "left" or "right" ? hand : "";
+    }
+
+    public void SetDisableRightHand(bool disabled)
+    {
+        _disableRightHand = disabled;
     }
 
     public void EnqueueHaptic(VrHapticEvent kind, VrHandTarget target = VrHandTarget.Dominant) =>
@@ -837,12 +843,15 @@ public sealed class VrOverlayController : IDisposable
 
     private string ResolveDominantHand(string configured)
     {
+        if (_disableRightHand) return "left";
         if (configured is "left" or "right" or "any") return configured;
         return _preferredPttHand is "left" or "right" ? _preferredPttHand : "any";
     }
 
-    private static uint ResolveWristDevice(string wristHandCfg, string dominantHand, uint leftIndex, uint rightIndex)
+    private uint ResolveWristDevice(string wristHandCfg, string dominantHand, uint leftIndex, uint rightIndex)
     {
+        if (_disableRightHand)
+            return IsValidDevice(leftIndex) ? leftIndex : OpenVR.k_unTrackedDeviceIndexInvalid;
         string side = wristHandCfg is "left" or "right"
             ? wristHandCfg
             : dominantHand is "left" or "right" ? dominantHand : "left";
@@ -863,11 +872,11 @@ public sealed class VrOverlayController : IDisposable
             return;
         }
 
-        // 左右手均可触发头显 HUD：取双手中较近一侧，任一手进入 CommsEnterM 即唤起，双手均离开 CommsExitM 后退出。
+        // 左右手均可触发头显 HUD；开启「禁用右手手柄」后仅左手可唤起与保持头显 HUD（防双手持枪误触）。
         float dist;
         string candidateHand;
         bool lOk = float.IsFinite(leftDist);
-        bool rOk = float.IsFinite(rightDist);
+        bool rOk = !_disableRightHand && float.IsFinite(rightDist);
         if (lOk && (!rOk || leftDist <= rightDist))
         {
             dist = leftDist;

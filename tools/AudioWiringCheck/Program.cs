@@ -773,6 +773,52 @@ foreach (var id in new[] { "broadcast", "voice", "missing" })
     float rms300 = RadioRms(outBuf);
     Check(rms300 > rms100 * 2.5f && outBuf.All(v => v >= -1f && v <= 1f),
         "User volume 300% must amplify ~3x while clamping safely to [-1, 1]");
+
+    // 全局接收音量（0%-300%）与单用户本地音量叠加
+    var quietTone = Enumerable.Range(0, 480).Select(i => (short)(Math.Sin(2 * Math.PI * 1000 * i / 48000.0) * 2000)).ToArray();
+    volAudio.SetGlobalReceiveGain(1f);
+    volAudio.ApplyIdentityVolumes(new Dictionary<string, float>());
+    volAudio.PushRemote("ch1|alice", quietTone);
+    volMixer.Read(outBuf, 0, outBuf.Length);
+    float baseRms = RadioRms(outBuf);
+
+    volAudio.SetGlobalReceiveGain(2f); // 全局 200%，个人默认 100% → 200%
+    volAudio.PushRemote("ch1|alice", quietTone);
+    volMixer.Read(outBuf, 0, outBuf.Length);
+    float global200Rms = RadioRms(outBuf);
+    Check(MathF.Abs(global200Rms - baseRms * 2f) < baseRms * 0.08f,
+        "Global receive gain 200% must double default user volume");
+
+    volAudio.ApplyIdentityVolumes(new Dictionary<string, float> { ["alice"] = 0.5f }); // 200% × 50% = 100%
+    volAudio.PushRemote("ch1|alice", quietTone);
+    volMixer.Read(outBuf, 0, outBuf.Length);
+    Check(MathF.Abs(RadioRms(outBuf) - baseRms) < baseRms * 0.08f,
+        "Global 200% x per-user 50% must cancel out to 100%");
+
+    volAudio.ApplyIdentityVolumes(new Dictionary<string, float> { ["alice"] = 2f }); // 200% × 200% = 400%
+    volAudio.PushRemote("ch1|alice", quietTone);
+    volMixer.Read(outBuf, 0, outBuf.Length);
+    Check(MathF.Abs(RadioRms(outBuf) - baseRms * 4f) < baseRms * 0.12f,
+        "Global 200% x per-user 200% must stack to ~400% without premature 300% cap");
+
+    volAudio.SetGlobalReceiveGain(0f); // 全局 0% 静音覆盖任意单用户设置
+    volAudio.PushRemote("ch1|alice", quietTone);
+    volMixer.Read(outBuf, 0, outBuf.Length);
+    Check(outBuf.All(v => v == 0f), "Global receive gain 0% must mute all remote streams");
+
+    // 麦克风输出增益（0%-300%，带饱和限幅）
+    short[] mic0 = [1000, -2000, 20000];
+    AudioService.ApplyPcmGain(mic0, 0f);
+    Check(mic0.All(s => s == 0), "Mic output gain 0% must zero all PCM samples");
+
+    short[] mic100 = [1000, -2000, 20000];
+    AudioService.ApplyPcmGain(mic100, 1f);
+    Check(mic100.SequenceEqual(new short[] { 1000, -2000, 20000 }), "Mic output gain 100% must preserve exact PCM");
+
+    short[] mic200 = [1000, -2000, 20000, -20000];
+    AudioService.ApplyPcmGain(mic200, 2f);
+    Check(mic200[0] == 2000 && mic200[1] == -4000 && mic200[2] == short.MaxValue && mic200[3] == short.MinValue,
+        "Mic output gain 200% must scale linearly and saturate safely without wraparound");
 }
 
 await SelectionChecks.Run(Check);

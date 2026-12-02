@@ -115,6 +115,9 @@ internal sealed partial class MainForm
                 if (wristRayPressed?.Action == "mic-test") audio.MonitorMic = false;
                 else if (wristRayPressed?.Hold == true) { buttonHeld = false; ptt.SetSource(PttSource.MOUSE, sideMouseHeld); UpdatePtt(); }
                 if (wristRayDragging?.Action == "bgm-seek") state.Seeking = false;
+                if (wristRayDragging?.Action is "user-vol-slider" or "mic-vol-slider"
+                    || (wristRayDragging?.Action == "slider" && wristRayDragging.Value is "global-volume" or "mic-volume"))
+                    SaveUserVolumes();
                 if (wristRayDragging?.Action == "slider" && wristRayDragging.Value is "enter" or "exit" or "debounce")
                     SaveMappingPreferences();
                 if (wristRayDragging?.Action == "slider" && wristRayDragging.Value == "cache")
@@ -190,7 +193,7 @@ internal sealed partial class MainForm
             FinishEdit();
             wristRayScrollDragging = false;
             var underScroll = wristSurface.LastScrollRegions.LastOrDefault(r => r.MaxScroll > 0f && r.Bounds.Contains(uiX, uiY));
-            if (underScroll.Key is { Length: > 0 } && (hit == null || hit.Action is not ("slider" or "scroll-bar" or "bgm-seek" or "user-vol-slider" or "ptt" or "mic-test")))
+            if (underScroll.Key is { Length: > 0 } && (hit == null || hit.Action is not ("slider" or "scroll-bar" or "bgm-seek" or "user-vol-slider" or "mic-vol-slider" or "ptt" or "mic-test")))
             {
                 wristRayScrollKey = underScroll.Key;
                 wristRayScrollMax = underScroll.MaxScroll;
@@ -213,7 +216,7 @@ internal sealed partial class MainForm
             }
             else if (hit is not null)
             {
-                if (hit.Action is "slider" or "scroll-bar" or "bgm-seek" or "user-vol-slider")
+                if (hit.Action is "slider" or "scroll-bar" or "bgm-seek" or "user-vol-slider" or "mic-vol-slider")
                 {
                     wristRayDragging = hit;
                     state.Focus = hit.Key;
@@ -283,7 +286,8 @@ internal sealed partial class MainForm
                     state.Seeking = false;
                     if (SelectedBgm is { } seeking) _ = SeekAndRefreshAsync(seeking, offset);
                 }
-                else if (dragged.Action == "user-vol-slider")
+                else if (dragged.Action is "user-vol-slider" or "mic-vol-slider"
+                    || (dragged.Action == "slider" && dragged.Value is "global-volume" or "mic-volume"))
                 {
                     SaveUserVolumes();
                 }
@@ -351,9 +355,16 @@ internal sealed partial class MainForm
             int pct = (int)MathF.Round(Math.Clamp((uiX - dragHit.Bounds.Left) / Math.Max(1f, dragHit.Bounds.Width), 0f, 1f) * 300f);
             SetSelectedUsersVolume(pct, persist: false);
         }
+        else if (dragHit.Action == "mic-vol-slider")
+        {
+            int pct = (int)MathF.Round(Math.Clamp((uiX - dragHit.Bounds.Left) / Math.Max(1f, dragHit.Bounds.Width), 0f, 1f) * 300f);
+            state.MicVolume = pct;
+            ApplyAudioGains();
+        }
         else
         {
             state.Drag(dragHit, uiX);
+            if (dragHit.Value is "global-volume" or "mic-volume") ApplyAudioGains();
             if (dragHit.Value.StartsWith("ovl-")) SaveOverlaySlidersAndToggles(liveDrag: true);
         }
     }
@@ -694,6 +705,7 @@ internal sealed partial class MainForm
     {
         var pttBinding = config.Bindings.FirstOrDefault(b => b.Valid && b.Func == "ptt");
         vr.Overlay.SetPreferredPttHand(pttBinding?.Hand ?? "");
+        vr.Overlay.SetDisableRightHand(config.DisableRightHand);
         SyncOverlayControlsFromConfig();
         PushHudState(force: true);
     }
@@ -734,7 +746,8 @@ internal sealed partial class MainForm
             FallbackCallsign: config.Callsign,
             OverlayConfig: overlayCfg,
             HighlightActionCode: activeCode,
-            HighlightProgress: highlightProgress), nowMs);
+            HighlightProgress: highlightProgress,
+            DisableRightHand: config.DisableRightHand), nowMs);
 
         if (hudState.VisualEquals(lastPushedHudState)) return;
         lastPushedHudState = hudState;

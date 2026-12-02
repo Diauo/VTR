@@ -25,6 +25,8 @@ public sealed class InputMapping(Func<long>? clock = null)
 
     private readonly Func<long> _clock = clock ?? (() => Environment.TickCount64);
     public InputBinding[]? Bindings { get; set; }
+    /// <summary>禁用右手手柄触发任何无线电手势（双手持枪防误触）。</summary>
+    public bool DisableRightHand { get; set; }
 
     private readonly bool[] _near = new bool[2];
     private readonly long[] _armStart = new long[2];
@@ -56,6 +58,13 @@ public sealed class InputMapping(Func<long>? clock = null)
         int switch1 = 0, switch2 = 0;
         for (int hand = 0; hand < 2; hand++)
         {
+            if (hand == 1 && DisableRightHand)
+            {
+                _near[1] = false;
+                _armStart[1] = 0;
+                _matched[1] = InputAction.None;
+                continue;
+            }
             float distance = hand == 0 ? s.LeftDist : s.RightDist;
             bool tracked = s.HmdValid && float.IsFinite(distance);
             bool wasNear = _near[hand];
@@ -99,12 +108,17 @@ public sealed class InputMapping(Func<long>? clock = null)
         if (tempChanged) TemporaryChanged?.Invoke(temporary);
     }
 
+    static int ButtonCount(InputBinding b) => (b.Trigger ? 1 : 0) + (b.Grip ? 1 : 0) + (b.Stick ? 1 : 0);
+
     InputAction Match(string hand, bool trigger, bool grip, bool stick, out string? channel)
     {
         channel = null;
+        // 按键数量更多（更具体）的绑定优先，保证「仅抬手触发 PTT（0 按键）」不会遮蔽同手的切台/组合键；
+        // 按键数量相同时保持原冲突优先级：临时频道 > 发射 > 切换。
         var binding = Bindings?
             .Where(b => b.Valid && b.Hand == hand && (!b.Trigger || trigger) && (!b.Grip || grip) && (!b.Stick || stick))
-            .OrderBy(b => b.Func switch { "temporary" => 0, "ptt" => 1, _ => 2 })
+            .OrderByDescending(ButtonCount)
+            .ThenBy(b => b.Func switch { "temporary" => 0, "ptt" => 1, _ => 2 })
             .FirstOrDefault();
         if (binding == null) return InputAction.None;
         channel = binding.ChannelId;

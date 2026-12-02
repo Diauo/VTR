@@ -28,10 +28,11 @@ public sealed class AppConfig
     /// <summary>0=靠近头显 1=靠近+扳机 2=按住扳机 3=按住握持</summary>
     public int PttMode { get; set; } = 1;
     public bool MappingEnabled { get; set; } = true;
+    public bool DisableRightHand { get; set; }
     public InputBinding[] Bindings { get; set; } =
     [new() { Func = "ptt", Hand = "left", Trigger = true },
      new() { Func = "next", Hand = "left", Grip = true },
-     new() { Func = "previous", Hand = "right", Grip = true }];
+     new() { Func = "previous", Hand = "left", Stick = true }];
     public string[] TemporaryChannels { get; set; } = [];
     public int CacheLimitMb { get; set; } = 200;
     public bool RememberLogin { get; set; } = true;
@@ -41,6 +42,10 @@ public sealed class AppConfig
     public Dictionary<string, string> ChannelPans { get; set; } = new();
     public string RadioEffect { get; set; } = "off";
     public Dictionary<string, string> RadioEffectChannels { get; set; } = new();
+    /// <summary>全局接收音量增益（0..300%，100 为原音量，与单用户音量叠加生效）。</summary>
+    public int GlobalVolume { get; set; } = 100;
+    /// <summary>本机麦克风输出音量增益（0..300%，0 为闭麦，100 为原音量）。</summary>
+    public int MicVolume { get; set; } = 100;
     /// <summary>单用户本地音量（userId -> 0..300%，0 表示本地静音，100 为原音量）。</summary>
     public Dictionary<string, int> UserVolumes { get; set; } = new();
 
@@ -118,6 +123,7 @@ public sealed class AppConfig
                     case "close_to_tray": cfg.CloseToTray = v == "1"; break;
                     case "language": if (v.Length > 0) cfg.Language = v; break;
                     case "mapping_enabled": cfg.MappingEnabled = v == "1"; break;
+                    case "disable_right_hand": cfg.DisableRightHand = v == "1"; break;
                     case "channel_pans":
                         try { cfg.ChannelPans = JsonSerializer.Deserialize<Dictionary<string, string>>(v) ?? new(); }
                         catch (JsonException) { cfg.ChannelPans = new(); }
@@ -127,6 +133,8 @@ public sealed class AppConfig
                         try { cfg.RadioEffectChannels = JsonSerializer.Deserialize<Dictionary<string, string>>(v) ?? new(); }
                         catch (JsonException) { cfg.RadioEffectChannels = new(); }
                         break;
+                    case "global_volume": if (int.TryParse(v, out var gv)) cfg.GlobalVolume = Math.Clamp(gv, 0, 300); break;
+                    case "mic_volume": if (int.TryParse(v, out var mv)) cfg.MicVolume = Math.Clamp(mv, 0, 300); break;
                     case "user_volumes":
                         try
                         {
@@ -178,11 +186,14 @@ public sealed class AppConfig
         sb.AppendLine("close_to_tray=" + (CloseToTray ? "1" : "0"));
         sb.AppendLine("language=" + Language);
         sb.AppendLine("mapping_enabled=" + (MappingEnabled ? "1" : "0"));
+        sb.AppendLine("disable_right_hand=" + (DisableRightHand ? "1" : "0"));
         sb.AppendLine("bindings=" + JsonSerializer.Serialize(Bindings.Where(b => b.Valid)));
         sb.AppendLine("temporary_channels=" + JsonSerializer.Serialize(TemporaryChannels));
         sb.AppendLine("channel_pans=" + JsonSerializer.Serialize(ChannelPans));
         sb.AppendLine("radio_effect=" + RadioEffect);
         sb.AppendLine("radio_effect_channels=" + JsonSerializer.Serialize(RadioEffectChannels));
+        sb.AppendLine("global_volume=" + Math.Clamp(GlobalVolume, 0, 300));
+        sb.AppendLine("mic_volume=" + Math.Clamp(MicVolume, 0, 300));
         sb.AppendLine("user_volumes=" + JsonSerializer.Serialize(UserVolumes));
         sb.AppendLine("cache_limit_mb=" + CacheLimitMb);
         sb.AppendLine("ptt_key=" + PttKey);

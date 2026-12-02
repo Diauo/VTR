@@ -10,12 +10,23 @@ var configPath = Path.Combine(Path.GetTempPath(), "vtr-temp-config-" + Guid.NewG
 try
 {
     var config = new VTR.Config.AppConfig { RememberLogin = false };
+    // 验证新默认按键方案：左手扳机 PTT / 左手握持下一台 / 左手摇杆上一台
+    Check(config.Bindings.Length == 3
+        && config.Bindings.Any(b => b.Func == "ptt" && b.Hand == "left" && b.Trigger && !b.Grip && !b.Stick)
+        && config.Bindings.Any(b => b.Func == "next" && b.Hand == "left" && !b.Trigger && b.Grip && !b.Stick)
+        && config.Bindings.Any(b => b.Func == "previous" && b.Hand == "left" && !b.Trigger && !b.Grip && b.Stick),
+        "Default bindings must be Left Trigger (PTT), Left Grip (Next), Left Stick (Previous)");
     config.ChannelPans = new() { ["red"] = "left", ["blue"] = "left", ["command"] = "right", ["public"] = "center" };
     config.RadioEffect = "walkie";
+    config.GlobalVolume = 180;
+    config.MicVolume = 140;
+    config.DisableRightHand = true;
     config.Save(configPath);
     var loaded = VTR.Config.AppConfig.Load(configPath);
     Check(loaded.ChannelPans.Count == 4 && config.ChannelPans.All(p => loaded.ChannelPans[p.Key] == p.Value), "Channel pans must round-trip locally");
     Check(loaded.RadioEffect == "walkie", "Radio effect must round-trip locally");
+    Check(loaded.GlobalVolume == 180 && loaded.MicVolume == 140 && loaded.DisableRightHand,
+        "GlobalVolume, MicVolume and DisableRightHand must round-trip locally");
     // 老版本 vtr.cfg 残留的 temp_sounds / temp_feedback / feedback 必须被安全忽略。
     File.WriteAllText(configPath, "temp_sounds={broken\ntemp_feedback=0\nfeedback=3\nradio_effect=combine\n");
     loaded = VTR.Config.AppConfig.Load(configPath);
@@ -54,6 +65,38 @@ mapping.Reset(); Step(S(left: .1f, right: 1f, rt: true));
 Check(!mapping.TransmitHeld && mapping.HitFunction == "无", "Far hand trigger cannot activate near hand PTT");
 mapping.Reset(); Step(S()); Step(S(lt: true));
 Check(mapping.TransmitHeld, "Near trigger maps to PTT");
+
+// 0 按键（仅抬手靠近触发 PTT）+ 同手按键切台不互相遮蔽 + 禁用右手手柄
+{
+    long t = 5000;
+    var handOnly = new InputMapping(() => t)
+    {
+        Bindings =
+        [
+            new() { Func = "ptt", Hand = "left" }, // 无按键：抬起左手靠近头显即发射
+            new() { Func = "next", Hand = "left", Grip = true },
+            new() { Func = "previous", Hand = "right", Trigger = true },
+        ],
+    };
+    int sw = 0;
+    handOnly.Switch += d => sw += d;
+    handOnly.Update(S(left: 0.12f, right: 0.50f));
+    t += InputMapping.DebounceMs;
+    handOnly.Update(S(left: 0.12f, right: 0.50f));
+    Check(handOnly.TransmitHeld && sw == 0, "0-button PTT binding must transmit when hand enters zone without pressing any button");
+
+    // 同手再按握持键时，更具体的 1 按键切台必须优先于 0 按键 PTT
+    handOnly.Update(S(left: 0.12f, right: 0.50f, lg: true));
+    Check(sw == 1 && !handOnly.TransmitHeld, "Buttoned switch binding must take precedence over 0-button PTT on the same hand");
+
+    // 禁用右手手柄后，右手靠近+按扳机不得触发任何动作
+    handOnly.DisableRightHand = true;
+    handOnly.Update(S(left: 0.50f, right: 0.10f, rt: true));
+    t += InputMapping.DebounceMs;
+    handOnly.Update(S(left: 0.50f, right: 0.10f, rt: true));
+    Check(sw == 1 && !handOnly.TransmitHeld && handOnly.HitFunction == "无",
+        "DisableRightHand must completely block right-hand bindings");
+}
 var ptt = new PttController { DebounceMs = 0, ManualOnly = true };
 ptt.SetSource(PttSource.VR, mapping.TransmitHeld);
 ptt.Update(S(lt: true)); Check(ptt.IsOn, "Mapped VR gesture turns on PTT");
@@ -186,6 +229,33 @@ Check(handler.Path == "/api/session/channels" && session.Channels[0].Muted && !s
     Check(hud.ListeningChannels.Count == 3 && hud.ListeningChannels.Single(c => c.IsTransmit).Id == "cmd", "HUD listening strip highlights TX channel");
     Check(hud.Speakers.Count == 2 && hud.Speakers.Any(s => s.IsSelf && s.Callsign == "Kestrel-1") && hud.Speakers.Any(s => !s.IsSelf && s.Callsign == "Viper-2"), "HUD speakers resolve callsigns from AppState without ShellState");
     Check(hud.Hints.Any(h => h.ActionLabel == "临:后勤频道"), "HUD binding hints resolve temporary channel name from AppState");
+
+    var hudNoRight = VrHudStateBuilder.Build(new VrHudInput(
+        App: appState,
+        PttState: pttCtrl.State,
+        IsTransmitting: false,
+        EmergencyMuted: pttCtrl.EmergencyMuted,
+        IsTempBorrowed: false,
+        IsTempConnecting: false,
+        ActiveTempChannelId: null,
+        ConfiguredTempChannelId: "log",
+        VoiceActivity: tracker,
+        Bindings:
+        [
+            new InputBinding { Func = "ptt", Hand = "left" },
+            new InputBinding { Func = "temporary", Hand = "right", Stick = true, ChannelId = "log" },
+        ],
+        MappingEnabled: true,
+        PttMode: 1,
+        FallbackCallsign: "Fallback",
+        OverlayConfig: new VTR.Config.VrOverlayConfig(),
+        HighlightActionCode: "",
+        HighlightProgress: 0f,
+        DisableRightHand: true));
+    Check(hudNoRight.Hints.Any(h => h.KeysText == "L·靠近" && h.ActionLabel == "PTT"),
+        "0-button PTT binding must render as 'L·靠近' in HUD hints");
+    Check(!hudNoRight.Hints.Any(h => h.KeysText.StartsWith("R·")),
+        "DisableRightHand must omit right-hand bindings from HUD hints");
 }
 
 Console.WriteLine($"PASS {checks} client state / API assertions");

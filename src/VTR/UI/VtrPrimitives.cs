@@ -505,14 +505,19 @@ public sealed class VtrDraw
     }
 
     /// <summary>加粗轨道科技感滑块行（44px 高，适配桌面鼠标与 VR 手背激光拖拽）。</summary>
-    public Hit SliderRow(RectangleF bounds, string title, string sliderKey, float min, float max, string? valueOverride = null, bool enabled = true)
+    public Hit SliderRow(RectangleF bounds, string title, string sliderKey, float min, float max, string? valueOverride = null, bool enabled = true, float? baselineMark = null)
     {
         float val = State.Sliders.GetValueOrDefault(sliderKey, min);
         float ratio = max > min ? Math.Clamp((val - min) / (max - min), 0f, 1f) : 0f;
         string display = valueOverride ?? State.Number(sliderKey);
 
+        Color accentCol = !enabled ? VtrTheme.TextDim
+            : baselineMark is float bm
+                ? (val <= min + 0.5f && min == 0f ? VtrTheme.DangerRed : val > bm + 0.5f ? VtrTheme.TxAmber : VtrTheme.Accent)
+                : VtrTheme.Accent;
+
         Text(title, new RectangleF(bounds.X, bounds.Y, bounds.Width - 78f, 18f), 12f, enabled ? VtrTheme.TextSub : VtrTheme.TextDim);
-        Text(display, new RectangleF(bounds.Right - 76f, bounds.Y, 76f, 18f), 12f, enabled ? VtrTheme.Accent : VtrTheme.TextDim, bold: true, mono: true, align: StringAlignment.Far);
+        Text(display, new RectangleF(bounds.Right - 76f, bounds.Y, 76f, 18f), 12f, accentCol, bold: true, mono: true, align: StringAlignment.Far);
 
         var trackHit = new RectangleF(bounds.X, bounds.Y + 18f, bounds.Width, Math.Max(24f, bounds.Height - 18f));
         var hit = AddHit(trackHit, "slider", sliderKey, title, enabled, min: min, max: max);
@@ -522,12 +527,25 @@ public sealed class VtrDraw
         var trackRect = new RectangleF(bounds.X, trackY, bounds.Width, 8f);
         BoxRounded(trackRect, 4f, VtrTheme.BgInput, hovered ? VtrTheme.Accent : VtrTheme.BorderStrong, 1f);
 
-        float fillW = MathF.Max(8f, bounds.Width * ratio);
-        FillRounded(new RectangleF(bounds.X, trackY, fillW, 8f), 4f, enabled ? VtrTheme.Accent : VtrTheme.BorderIdle);
+        if (baselineMark is float mark && max > min)
+        {
+            float mr = Math.Clamp((mark - min) / (max - min), 0f, 1f);
+            float mx = bounds.X + bounds.Width * mr;
+            Line(mx, trackY - 3f, mx, trackY + 11f, VtrTheme.TextDim, 1f);
+        }
+
+        if (ratio > 0f || baselineMark is null)
+        {
+            float fillW = MathF.Max(8f, bounds.Width * ratio);
+            FillRounded(new RectangleF(bounds.X, trackY, fillW, 8f), 4f, enabled ? accentCol : VtrTheme.BorderIdle);
+        }
 
         float thumbX = bounds.X + ratio * Math.Max(1f, bounds.Width - 14f);
         var thumbRect = new RectangleF(thumbX, trackY - 4f, 14f, 16f);
-        BoxRounded(thumbRect, 4f, enabled ? VtrTheme.TextMain : VtrTheme.TextDim, hovered ? VtrTheme.Accent : VtrTheme.DarkInk, 1.5f);
+        Color thumbFill = !enabled ? VtrTheme.TextDim
+            : baselineMark is not null && val <= min + 0.5f && min == 0f ? VtrTheme.DangerRed
+            : VtrTheme.TextMain;
+        BoxRounded(thumbRect, 4f, thumbFill, hovered ? VtrTheme.Accent : VtrTheme.DarkInk, 1.5f);
         return hit;
     }
 

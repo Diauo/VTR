@@ -20,13 +20,49 @@ public class ShellState
     /// <summary>单用户本地音量（userId -> 0..300%，未记录则默认 100%）。</summary>
     public readonly Dictionary<string, int> UserVolumes = new();
     public bool MultiSelectUsers;
+    /// <summary>全局接收音量（0..300%，与单用户本地音量叠加生效）。</summary>
+    public int GlobalVolume
+    {
+        get => Math.Clamp((int)MathF.Round(Sliders.GetValueOrDefault("global-volume", 100f)), 0, 300);
+        set => Sliders["global-volume"] = Math.Clamp(value, 0, 300);
+    }
+    /// <summary>本机麦克风输出音量（0..300%，0 为闭麦，100 为原音量）。</summary>
+    public int MicVolume
+    {
+        get => Math.Clamp((int)MathF.Round(Sliders.GetValueOrDefault("mic-volume", 100f)), 0, 300);
+        set => Sliders["mic-volume"] = Math.Clamp(value, 0, 300);
+    }
+    /// <summary>判断 userId 是否为当前登录的本机用户。</summary>
+    public bool IsSelfUser(string userId)
+    {
+        if (string.IsNullOrEmpty(userId)) return false;
+        if (Live != null)
+        {
+            if (Live.Session?.User?.Id is { Length: > 0 } selfUid && selfUid == userId) return true;
+            if (Live.Session?.Identity is { Length: > 0 } selfId)
+            {
+                if (selfId == userId) return true;
+                var row = Roster.FirstOrDefault(r => r.UserId == userId);
+                if (row != null && row.Identities.Contains(selfId)) return true;
+            }
+            return false;
+        }
+        return Members.Count > 0 && Members[0].Name == userId;
+    }
+    public bool IsSelfOnlySelected => SelectedUsers.Count == 1 && IsSelfUser(SelectedUsers.First());
     public int UserVolume(string userId) => Math.Clamp(UserVolumes.GetValueOrDefault(userId, 100), 0, 300);
     public int SelectedUsersVolume()
     {
         if (SelectedUsers.Count == 0) return 100;
-        int sum = 0;
-        foreach (string uid in SelectedUsers) sum += UserVolume(uid);
-        return Math.Clamp((int)MathF.Round((float)sum / SelectedUsers.Count), 0, 300);
+        int sum = 0, count = 0;
+        foreach (string uid in SelectedUsers)
+        {
+            if (IsSelfUser(uid)) continue;
+            sum += UserVolume(uid);
+            count++;
+        }
+        if (count == 0) return 100;
+        return Math.Clamp((int)MathF.Round((float)sum / count), 0, 300);
     }
     public void SetUserVolume(string userId, int percent)
     {
@@ -37,7 +73,11 @@ public class ShellState
     }
     public void SetSelectedUsersVolume(int percent)
     {
-        foreach (string uid in SelectedUsers) SetUserVolume(uid, percent);
+        foreach (string uid in SelectedUsers)
+        {
+            if (IsSelfUser(uid)) continue;
+            SetUserVolume(uid, percent);
+        }
     }
     public void OpenUserMenu(PointF at)
     {
@@ -305,12 +345,13 @@ public class ShellState
     public readonly Dictionary<string, bool> Switches = new()
     {
         ["bgm-local"] = true, ["listen"] = true, ["transmit"] = true, ["remember"] = true, ["auto"] = false, ["startup"] = false,
+        ["disable-right-hand"] = false,
         ["ovl-enabled"] = true, ["ovl-hud-enabled"] = true, ["ovl-wrist-enabled"] = true, ["ovl-haptics-enabled"] = true,
         ["ovl-laser-enabled"] = true, ["ovl-hud-flip"] = false, ["ovl-wrist-flip"] = false,
     };
     public readonly Dictionary<string, float> Sliders = new()
     {
-        ["volume"] = 65, ["cache"] = 200, ["enter"] = .20f, ["exit"] = .28f, ["debounce"] = 80,
+        ["volume"] = 65, ["global-volume"] = 100f, ["mic-volume"] = 100f, ["cache"] = 200, ["enter"] = .20f, ["exit"] = .28f, ["debounce"] = 80,
         ["ovl-hud-width"] = 0.40f, ["ovl-hud-dist"] = 0.75f, ["ovl-hud-curve"] = 0.18f, ["ovl-hud-alpha"] = 92f,
         ["ovl-hud-ox"] = -0.15f, ["ovl-hud-oy"] = 0.00f,
         ["ovl-wrist-width"] = 0.35f, ["ovl-wrist-alpha"] = 95f, ["ovl-wrist-ray"] = 0.38f, ["ovl-ray-oz"] = 0.02f,
@@ -338,7 +379,7 @@ public class ShellState
     {
         if (!h.Enabled) return;
         LastAction = h.Action + "|" + h.Value;
-        if (h.Action is not ("dropdown" or "grant-menu" or "inline-grant-user" or "user-item" or "vr-user-item" or "open-user-menu" or "set-user-vol" or "grant-user")) CloseMenu();
+        if (h.Action is not ("dropdown" or "grant-menu" or "inline-grant-user" or "user-item" or "vr-user-item" or "open-user-menu" or "set-user-vol" or "set-mic-vol" or "set-global-vol" or "grant-user")) CloseMenu();
         string value = h.Value;
         switch (h.Action)
         {
@@ -365,6 +406,12 @@ public class ShellState
                 break;
             case "set-user-vol":
                 if (int.TryParse(value, out int volPct)) SetSelectedUsersVolume(volPct);
+                break;
+            case "set-mic-vol":
+                if (int.TryParse(value, out int micPct)) MicVolume = micPct;
+                break;
+            case "set-global-vol":
+                if (int.TryParse(value, out int globalPct)) GlobalVolume = globalPct;
                 break;
             case "grant-user":
                 if (Admin && Live == null && SelectedUsers.Count > 0)

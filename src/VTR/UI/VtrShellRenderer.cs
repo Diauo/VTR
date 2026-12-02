@@ -395,11 +395,14 @@ public static class VtrShellRenderer
 
                 d.Dot(card.X + 14f, card.Y + 17f, 4f, selected ? VtrTheme.Accent : u.Online ? VtrTheme.RxGreen : VtrTheme.TextDim);
 
-                int vol = s.UserVolume(u.UserId);
+                bool isSelf = s.IsSelfUser(u.UserId);
+                int vol = isSelf ? s.MicVolume : s.UserVolume(u.UserId);
                 float rightBadgeW = 0f;
                 if (vol != 100)
                 {
-                    string vStr = vol == 0 ? localMuteTag : $"{vol}%";
+                    string vStr = isSelf
+                        ? (vol == 0 ? Loc.T("user_menu.self_muted") : $"麦{vol}%")
+                        : (vol == 0 ? localMuteTag : $"{vol}%");
                     float vw = MathF.Ceiling(d.MeasureText(vStr, 10.5f, bold: true, mono: true)) + 12f;
                     d.BadgeTag(card.Right - vw - 8f, card.Y + 7f, vStr,
                         vol == 0 ? VtrTheme.DangerSoft : Color.FromArgb(24, 38, 56),
@@ -650,16 +653,32 @@ public static class VtrShellRenderer
         d.Line(cx, cy, cx + cw, cy, VtrTheme.Border);
         cy += 10f;
 
-        // ── 本地音量区（0% 静音 – 300%）────────────────────────────────────
-        int vol = s.SelectedUsersVolume();
-        string volTxt = vol == 0 ? $"{Loc.T("user_menu.muted_local")} (0%)" : $"{vol}%";
-        d.Text(Loc.T("user_menu.volume"), new RectangleF(cx, cy, cw * 0.55f, 20f), 12f, VtrTheme.TextSub, bold: true);
-        d.Text(volTxt, new RectangleF(cx + cw * 0.45f, cy, cw * 0.55f, 20f), 12.5f,
+        // ── 音量区：点自己时控制麦克风输出音量（0%-300%），点他人时控制单人本地音量（叠加在全局接收音量之上）──
+        bool isSelfOnly = s.IsSelfOnlySelected;
+        int vol = isSelfOnly ? s.MicVolume : s.SelectedUsersVolume();
+        string volSectionTitle = isSelfOnly ? Loc.T("user_menu.self_mic_volume") : Loc.T("user_menu.volume");
+        string muteZeroLbl = isSelfOnly ? Loc.T("user_menu.self_muted") : Loc.T("user_menu.muted_local");
+        string volTxt;
+        if (vol == 0)
+        {
+            volTxt = $"{muteZeroLbl} (0%)";
+        }
+        else if (!isSelfOnly && s.GlobalVolume != 100)
+        {
+            int eff = (int)MathF.Round(vol * s.GlobalVolume / 100f);
+            volTxt = $"{vol}% · {Loc.F("user_menu.effective_vol", eff)}";
+        }
+        else
+        {
+            volTxt = $"{vol}%";
+        }
+        d.Text(volSectionTitle, new RectangleF(cx, cy, cw * 0.50f, 20f), 12f, VtrTheme.TextSub, bold: true);
+        d.Text(volTxt, new RectangleF(cx + cw * 0.42f, cy, cw * 0.58f, 20f), 12.5f,
             vol == 0 ? VtrTheme.DangerRed : (vol > 100 ? VtrTheme.TxAmber : VtrTheme.Accent), bold: true, mono: true, align: StringAlignment.Far);
         cy += 24f;
 
         var sliderHitRect = new RectangleF(cx, cy, cw, 24f);
-        d.AddHit(sliderHitRect, "user-vol-slider", "", Loc.T("user_menu.volume"), min: 0f, max: 300f);
+        d.AddHit(sliderHitRect, isSelfOnly ? "mic-vol-slider" : "user-vol-slider", "", volSectionTitle, min: 0f, max: 300f);
         float t = Math.Clamp(vol / 300f, 0f, 1f);
         var track = new RectangleF(cx, cy + 8f, cw, 8f);
         d.BoxRounded(track, 4f, VtrTheme.BgInput, VtrTheme.BorderStrong, 1f);
@@ -672,17 +691,18 @@ public static class VtrShellRenderer
         d.Dot(track.X + track.Width * t, track.Y + 4f, 6.5f, vol == 0 ? VtrTheme.DangerRed : Color.White);
         cy += 30f;
 
-        // 6 档快捷预设：静音 / 50% / 100% / 150% / 200% / 300%
+        // 6 档快捷预设：静音(闭麦) / 50% / 100% / 150% / 200% / 300%
         int[] presets = [0, 50, 100, 150, 200, 300];
         float gap = 4f;
         float pw = (cw - gap * (presets.Length - 1)) / presets.Length;
+        string presetAction = isSelfOnly ? "set-mic-vol" : "set-user-vol";
         for (int i = 0; i < presets.Length; i++)
         {
             int p = presets[i];
-            string pLbl = p == 0 ? Loc.T("user_menu.muted_local") : $"{p}%";
+            string pLbl = p == 0 ? muteZeroLbl : $"{p}%";
             bool active = vol == p;
             var style = active ? (p == 0 ? VtrButtonStyle.Danger : VtrButtonStyle.Primary) : VtrButtonStyle.Subtle;
-            d.TactileButton(new RectangleF(cx + i * (pw + gap), cy, pw, 30f), pLbl, "set-user-vol", p.ToString(), style, fontSize: 11f);
+            d.TactileButton(new RectangleF(cx + i * (pw + gap), cy, pw, 30f), pLbl, presetAction, p.ToString(), style, fontSize: 11f);
         }
         cy += 38f;
 

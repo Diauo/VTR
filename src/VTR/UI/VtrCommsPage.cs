@@ -72,8 +72,8 @@ public static class VtrCommsPage
         if (rx - tx > 96f)
             d.Text(Loc.T("comms.hint"), new RectangleF(tx, toolbar.Y, rx - tx - 10f, toolbarH), 12f, VtrTheme.TextSub);
 
-        // 2. 底部可折叠音频快捷条（收起 46px / 展开 128px）
-        float audioH = s.AudioExpanded ? 128f : 46f;
+        // 2. 底部可折叠音频快捷条（收起 96px 含全局接收/麦克风输出双滑块 / 展开 172px 含设备选择）
+        float audioH = s.AudioExpanded ? 172f : 96f;
         var audioBar = new RectangleF(ws.X, ws.Bottom - audioH, ws.Width, audioH);
         DrawAudioDrawer(d, s, audioBar);
 
@@ -204,7 +204,9 @@ public static class VtrCommsPage
                 int rows = 1;
                 foreach (var m in ch.Members)
                 {
-                    float pw = MeasureMemberPillWidth(d, m.Name, m.Role, m.Talking, s.UserVolume(m.UserId));
+                    bool isSelf = s.IsSelfUser(m.UserId);
+                    int vol = isSelf ? s.MicVolume : s.UserVolume(m.UserId);
+                    float pw = MeasureMemberPillWidth(d, m.Name, m.Role, m.Talking, vol, isSelf);
                     if (cx > 0f && cx + pw > availW) { rows++; cx = 0f; }
                     cx += pw + 8f;
                 }
@@ -214,11 +216,19 @@ public static class VtrCommsPage
         return h;
     }
 
-    private static float MeasureMemberPillWidth(VtrDraw d, string name, string role, bool talking, int volumePct)
+    private static string FormatMemberVolBadge(int volumePct, bool isSelf)
+    {
+        if (volumePct == 100) return "";
+        if (isSelf) return volumePct == 0 ? Loc.T("user_menu.self_muted") : $"麦{volumePct}%";
+        return volumePct == 0 ? Loc.T("user_menu.muted_local") : $"{volumePct}%";
+    }
+
+    private static float MeasureMemberPillWidth(VtrDraw d, string name, string role, bool talking, int volumePct, bool isSelf)
     {
         float nw = d.MeasureText(name, 13f, bold: true);
         float rw = string.IsNullOrEmpty(role) ? 0f : d.MeasureText($"[{role}]", 11f) + 6f;
-        float vw = volumePct == 100 ? 0f : d.MeasureText(volumePct == 0 ? Loc.T("user_menu.muted_local") : $"{volumePct}%", 10.5f, bold: true, mono: true) + 12f;
+        string vBadge = FormatMemberVolBadge(volumePct, isSelf);
+        float vw = vBadge.Length == 0 ? 0f : d.MeasureText(vBadge, 10.5f, bold: true, mono: true) + 12f;
         return MathF.Ceiling((talking ? 26f : 22f) + nw + rw + vw + 18f);
     }
 
@@ -412,8 +422,9 @@ public static class VtrCommsPage
             {
                 foreach (var m in ch.Members)
                 {
-                    int vol = s.UserVolume(m.UserId);
-                    float pw = MeasureMemberPillWidth(d, m.Name, m.Role, m.Talking, vol);
+                    bool isSelf = s.IsSelfUser(m.UserId);
+                    int vol = isSelf ? s.MicVolume : s.UserVolume(m.UserId);
+                    float pw = MeasureMemberPillWidth(d, m.Name, m.Role, m.Talking, vol, isSelf);
                     if (mx > tray.X + 52f && mx + pw > maxRight)
                     {
                         mx = tray.X + 52f;
@@ -447,10 +458,9 @@ public static class VtrCommsPage
                     }
 
                     float volReserve = 0f;
-                    string volLabel = "";
-                    if (vol != 100)
+                    string volLabel = FormatMemberVolBadge(vol, isSelf);
+                    if (volLabel.Length > 0)
                     {
-                        volLabel = vol == 0 ? Loc.T("user_menu.muted_local") : $"{vol}%";
                         volReserve = MathF.Ceiling(d.MeasureText(volLabel, 10.5f, bold: true, mono: true)) + 10f;
                     }
 
@@ -508,12 +518,20 @@ public static class VtrCommsPage
             s.AudioExpanded ? Loc.T("comms.audio.devices_close") : Loc.T("comms.audio.devices_open"),
             "toggle-audio-drawer", "", VtrButtonStyle.Subtle, fontSize: 12f);
 
+        // 常驻双增益滑块：全局接收音量（0%-300%）+ 麦克风输出音量（0%-300%）并排展示
+        float gainY = bar.Y + 46f;
+        float gainColW = (bar.Width - 48f) * 0.5f;
+        string gVal = s.GlobalVolume == 0 ? $"{Loc.T("user_menu.muted_local")} (0%)" : $"{s.GlobalVolume}%";
+        string mVal = s.MicVolume == 0 ? $"{Loc.T("user_menu.self_muted")} (0%)" : $"{s.MicVolume}%";
+        d.SliderRow(new RectangleF(bar.X + 16f, gainY, gainColW, 44f), Loc.T("comms.audio.global_vol"), "global-volume", 0f, 300f, valueOverride: gVal, baselineMark: 100f);
+        d.SliderRow(new RectangleF(bar.X + 32f + gainColW, gainY, gainColW, 44f), Loc.T("comms.audio.mic_vol"), "mic-volume", 0f, 300f, valueOverride: mVal, baselineMark: 100f);
+
         if (s.AudioExpanded)
         {
-            d.Line(bar.X + 16f, bar.Y + 46f, bar.Right - 16f, bar.Y + 46f, VtrTheme.Border);
+            d.Line(bar.X + 16f, bar.Y + 96f, bar.Right - 16f, bar.Y + 96f, VtrTheme.Border);
             float colW = (bar.Width - 44f) * 0.5f;
-            d.DropdownField(new RectangleF(bar.X + 16f, bar.Y + 56f, colW, 60f), Loc.T("comms.audio.input"), "input");
-            d.DropdownField(new RectangleF(bar.X + 28f + colW, bar.Y + 56f, colW, 60f), Loc.T("comms.audio.output"), "output");
+            d.DropdownField(new RectangleF(bar.X + 16f, bar.Y + 104f, colW, 60f), Loc.T("comms.audio.input"), "input");
+            d.DropdownField(new RectangleF(bar.X + 28f + colW, bar.Y + 104f, colW, 60f), Loc.T("comms.audio.output"), "output");
         }
     }
 

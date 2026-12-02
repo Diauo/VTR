@@ -177,12 +177,15 @@ foreach (var vp in viewports)
     Check(hits.Any(h => h.Action == "channel-down" && h.Value == "公共频道"), "lobby: expanded channel admin missing channel-down");
     Check(hits.Any(h => h.Action == "delete-channel" && h.Value == "公共频道"), "lobby: expanded channel admin missing delete-channel");
     Check(hits.Any(h => h.Action == "mic-test"), "lobby: expanded audio drawer missing mic-test");
+    Check(hits.Any(h => h.Action == "slider" && h.Value == "global-volume"), "lobby: audio drawer missing global-volume slider");
+    Check(hits.Any(h => h.Action == "slider" && h.Value == "mic-volume"), "lobby: audio drawer missing mic-volume slider");
     Check(hits.Any(h => h.Action == "dropdown" && h.Value == "input"), "lobby: expanded audio drawer missing input device dropdown");
     Check(hits.Any(h => h.Action == "dropdown" && h.Value == "output"), "lobby: expanded audio drawer missing output device dropdown");
 
-    // 桌面端标准选择：左键单选不弹菜单、Ctrl 多选、右键展开菜单、Esc 取消选择
-    var u1 = userHits[0];
-    var u2 = userHits.First(h => h.Value != u1.Value);
+    // 桌面端标准选择：左键单选不弹菜单、Ctrl 多选、右键展开菜单、Esc 取消选择（测试远端用户）
+    var remoteUsers = userHits.Where(h => !st.IsSelfUser(h.Value)).ToList();
+    var u1 = remoteUsers[0];
+    var u2 = remoteUsers.First(h => h.Value != u1.Value);
     st.Activate(u1, shift: false, control: false);
     Check(st.SelectedUsers.Count == 1 && st.MenuKey == "", "desktop left-click: must single-select without popping menu");
     st.Activate(u2, shift: false, control: true);
@@ -207,6 +210,22 @@ foreach (var vp in viewports)
     Check(st.UserVolume(u1.Value) == 250 && st.UserVolume(u2.Value) == 250, "user-vol: batch boost (250%) failed");
     st.SetSelectedUsersVolume(100);
     Check(!st.UserVolumes.ContainsKey(u1.Value) && !st.UserVolumes.ContainsKey(u2.Value), "user-vol: 100% should clear override");
+
+    // 点击自己打开用户菜单：音量滑条切换为「麦克风输出音量」(mic-vol-slider / set-mic-vol)
+    var selfHit = userHits.First(h => st.IsSelfUser(h.Value));
+    st.Activate(selfHit, shift: false, control: false);
+    st.OpenUserMenu(new PointF(selfHit.Bounds.X, selfHit.Bounds.Bottom + 4f));
+    var selfMenuHits = RenderAndInspect(st, 1680, 1140, 1.5f, "self/user-menu");
+    Check(selfMenuHits.Any(h => h.Action == "mic-vol-slider"), "self user-menu: must expose mic-vol-slider instead of local receive slider");
+    Check(!selfMenuHits.Any(h => h.Action == "user-vol-slider"), "self user-menu: must NOT expose user-vol-slider for self");
+    Check(selfMenuHits.Any(h => h.Action == "set-mic-vol" && h.Value == "200"), "self user-menu: missing set-mic-vol presets");
+    st.Activate(new Hit { Action = "set-mic-vol", Value = "180", Enabled = true });
+    Check(st.MicVolume == 180, "self user-menu: set-mic-vol must update MicVolume");
+    st.MicVolume = 100;
+
+    // 切回远端单人验证普通玩家视角
+    st.Activate(u1, shift: false, control: false);
+    st.OpenUserMenu(new PointF(u1.Bounds.X, u1.Bounds.Bottom + 4f));
 
     // 普通玩家视角打开用户菜单：有 0-300% 音量调节，绝无任何管理按钮
     st.Admin = false;
@@ -411,6 +430,18 @@ foreach (var vp in viewports)
     var deskSettings = RenderAndInspect(DemoState.Fixture("settings"), 1680, 1140, 1.5f, "frameless/settings");
     Check(deskSettings.Any(h => h.Action == "dropdown" && h.Value == "language"), "settings: missing language dropdown");
     Check(deskSettings.Any(h => h.Action == "toggle" && h.Value == "close-to-tray"), "settings: missing close-to-tray toggle");
+    Check(deskSettings.Any(h => h.Action == "slider" && h.Value == "global-volume"), "settings: missing global-volume slider");
+    Check(deskSettings.Any(h => h.Action == "slider" && h.Value == "mic-volume"), "settings: missing mic-volume slider");
+
+    // VR 手势页：禁用右手手柄开关存在，开启后右手选择项置灰禁用
+    var vrGesture = DemoState.Fixture("vr");
+    vrGesture.VrSubTab = "gesture";
+    var vrGestureHits = RenderAndInspect(vrGesture, 1680, 1140, 1.5f, "vr/gesture-right-toggle");
+    Check(vrGestureHits.Any(h => h.Action == "toggle" && h.Value == "disable-right-hand"), "vr/gesture: missing disable-right-hand toggle");
+    vrGesture.Switches["disable-right-hand"] = true;
+    var vrGestureDisabledHits = RenderAndInspect(vrGesture, 1680, 1140, 1.5f, "vr/gesture-right-disabled");
+    var rightHandHits = vrGestureDisabledHits.Where(h => h.Action == "hand" && h.Value.EndsWith(":right")).ToList();
+    Check(rightHandHits.Count >= 3 && rightHandHits.All(h => !h.Enabled), "vr/gesture: disable-right-hand must disable all ':right' hand buttons");
 
     // VR 手背模式绝不能出现桌面窗口控制按钮
     var vrLobby = RenderAndInspect(DemoState.Fixture("lobby"), 1120, 760, 1.0f, "vr/no-win-controls", vrMode: true);
