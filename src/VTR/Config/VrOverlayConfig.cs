@@ -230,7 +230,7 @@ public sealed class VrOverlayConfig
         public float RayOffsetYM { get; set; } = -0.005f;
 
         [JsonPropertyName("ray_offset_z_m")]
-        public float RayOffsetZM { get; set; } = -0.04f;
+        public float RayOffsetZM { get; set; } = 0.02f;
 
         /// <summary>激光指向相对手柄前向 (-Z) 的俯仰/偏航校准角（度），适配自然食指指向习惯。</summary>
         [JsonPropertyName("ray_pitch_deg")]
@@ -304,7 +304,7 @@ public sealed class VrOverlayConfig
         Wrist.FadeSpeed = Math.Clamp(Wrist.FadeSpeed, 1f, 30f);
         Wrist.RefreshFps = Math.Clamp(Wrist.RefreshFps, 4, 24);
         Wrist.LaserRefreshFps = Math.Clamp(Wrist.LaserRefreshFps, 20, 90);
-        Wrist.RayMaxDistanceM = Math.Clamp(Wrist.RayMaxDistanceM, 0.15f, 0.65f);
+        Wrist.RayMaxDistanceM = Math.Clamp(Wrist.RayMaxDistanceM, 0.15f, 0.80f);
         Wrist.RayOffsetXM = Math.Clamp(Wrist.RayOffsetXM, -0.15f, 0.15f);
         Wrist.RayOffsetYM = Math.Clamp(Wrist.RayOffsetYM, -0.15f, 0.15f);
         Wrist.RayOffsetZM = Math.Clamp(Wrist.RayOffsetZM, -0.20f, 0.15f);

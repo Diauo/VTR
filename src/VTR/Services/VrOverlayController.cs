@@ -264,14 +264,15 @@ public sealed class VrOverlayController : IDisposable
             }
 
             _overlay = overlay;
-            if (!CreateOverlayHandle(overlay, CommsOverlayKey, CommsOverlayName, sortOrder: 120, out _commsHandle))
+            // 排序层：手背面板（近距 ~0.3m）与激光层级高于头显 HUD（远距 ~0.75m），二者共存时手背与激光始终清晰位于前景
+            if (!CreateOverlayHandle(overlay, CommsOverlayKey, CommsOverlayName, sortOrder: 110, out _commsHandle))
             {
                 _overlayReady = false;
                 return;
             }
 
             // 手背覆层独立句柄；若失败不阻断头显 HUD 工作
-            CreateOverlayHandle(overlay, WristOverlayKey, WristOverlayName, sortOrder: 110, out _wristHandle);
+            CreateOverlayHandle(overlay, WristOverlayKey, WristOverlayName, sortOrder: 120, out _wristHandle);
             // 100Hz 3D 辅助激光束与独立落点光斑（静态纹理仅初始化上传一次，零每帧重绘开销）
             InitLaserOverlays(overlay);
 
@@ -318,7 +319,7 @@ public sealed class VrOverlayController : IDisposable
 
     private unsafe void InitLaserOverlays(CVROverlay overlay)
     {
-        if (CreateOverlayHandle(overlay, LaserBeamOverlayKey, LaserBeamOverlayName, sortOrder: 114, out _laserBeamHandle))
+        if (CreateOverlayHandle(overlay, LaserBeamOverlayKey, LaserBeamOverlayName, sortOrder: 124, out _laserBeamHandle))
         {
             var beamBytes = BuildLaserBeamRgba();
             fixed (byte* p = beamBytes)
@@ -326,7 +327,7 @@ public sealed class VrOverlayController : IDisposable
             overlay.SetOverlayWidthInMeters(_laserBeamHandle, LaserBeamWidthM);
         }
 
-        if (CreateOverlayHandle(overlay, LaserDotOverlayKey, LaserDotOverlayName, sortOrder: 115, out _laserDotHandle))
+        if (CreateOverlayHandle(overlay, LaserDotOverlayKey, LaserDotOverlayName, sortOrder: 125, out _laserDotHandle))
         {
             var dotBytes = BuildLaserDotRgba();
             fixed (byte* p = dotBytes)
@@ -487,7 +488,7 @@ public sealed class VrOverlayController : IDisposable
             if (configReloaded) Log.Info("已热重载 VR 覆层配置: " + _configWatcher.FilePath);
         }
 
-        // 3. 双面板互斥更新：沟通态（≤20cm）强制隐藏手背、淡入头显 HUD；非沟通态允许翻手显隐手背 UI
+        // 3. 双面板独立共存更新：头显 HUD 与手背 UI 互不强行打断，手背层级高于 HUD
         UpdateCommsHud(_overlay, poses, hmdOk, cfg, dt);
         UpdateWristOverlay(_overlay, poses, hmdOk, leftIndex, rightIndex, dominantHand, cfg, dt);
 
@@ -495,7 +496,7 @@ public sealed class VrOverlayController : IDisposable
         long nowMs = Environment.TickCount64;
         long laserIntervalMs = Math.Max(10, 1000 / Math.Clamp(cfg.Wrist.LaserRefreshFps, 20, 90));
         VrWristRayState ray;
-        if (!_wristVisible || _wristAlpha <= 0.15f || _inCommsMode)
+        if (!_wristVisible || _wristAlpha <= 0.15f)
         {
             HideLasers(_overlay);
             ray = VrWristRayState.Inactive;
@@ -535,7 +536,7 @@ public sealed class VrOverlayController : IDisposable
         float rightStickY,
         VrOverlayConfig cfg)
     {
-        if (_wristHandle == 0 || !_wristVisible || _wristAlpha <= 0.15f || _inCommsMode || !IsValidDevice(_boundWristDevice))
+        if (_wristHandle == 0 || !_wristVisible || _wristAlpha <= 0.15f || !IsValidDevice(_boundWristDevice))
         {
             HideLasers(overlay);
             return VrWristRayState.Inactive;
@@ -580,18 +581,26 @@ public sealed class VrOverlayController : IDisposable
         bool trig = rayIsRight ? rightTrigger : leftTrigger;
         bool grip = rayIsRight ? rightGrip : leftGrip;
 
-        // 面板打开期间即显示 3D 辅助激光，方便自然对准；命中后截断到面板表面并亮起独立落点光斑
+        // 面板打开期间即显示 3D 辅助激光，方便自然对准；命中后截断到面板表面并亮起独立落点光斑。
+        // 当手柄极近贴面板或轻微穿透（hitDist < 1.5cm）时隐藏光束、仅保留面板落点光斑，避免出现反向光束。
         if (cfg.Wrist.LaserEnabled && hmdOk)
         {
             Vector3 hmdPos = VrOverlayMath.GetPosition(poses[0].mDeviceToAbsoluteTracking);
-            float beamLen = inRange ? MathF.Max(0.02f, hitDist) : MathF.Max(0.10f, cfg.Wrist.RayMaxDistanceM);
-            Vector3 beamEnd = inRange ? hitPoint : origin + dir * beamLen;
-
-            UpdateLaserBeam(overlay, origin, beamEnd, beamLen, hmdPos, inRange, trig, _wristAlpha);
             if (inRange)
-                UpdateLaserDot(overlay, wristPose.mDeviceToAbsoluteTracking, beamEnd, trig, _wristAlpha);
+            {
+                if (hitDist >= 0.015f)
+                    UpdateLaserBeam(overlay, origin, hitPoint, hitDist, hmdPos, true, trig, _wristAlpha);
+                else
+                    HideLaserBeam(overlay);
+                UpdateLaserDot(overlay, wristPose.mDeviceToAbsoluteTracking, hitPoint, trig, _wristAlpha);
+            }
             else
+            {
+                float beamLen = MathF.Max(0.10f, cfg.Wrist.RayMaxDistanceM);
+                Vector3 beamEnd = origin + dir * beamLen;
+                UpdateLaserBeam(overlay, origin, beamEnd, beamLen, hmdPos, false, trig, _wristAlpha);
                 HideLaserDot(overlay);
+            }
         }
         else
         {
@@ -690,13 +699,18 @@ public sealed class VrOverlayController : IDisposable
         }
     }
 
-    private void HideLasers(CVROverlay overlay)
+    private void HideLaserBeam(CVROverlay overlay)
     {
         if (_laserBeamVisible && _laserBeamHandle != 0)
         {
             overlay.HideOverlay(_laserBeamHandle);
             _laserBeamVisible = false;
         }
+    }
+
+    private void HideLasers(CVROverlay overlay)
+    {
+        HideLaserBeam(overlay);
         HideLaserDot(overlay);
     }
 
@@ -978,8 +992,8 @@ public sealed class VrOverlayController : IDisposable
     {
         if (_wristHandle == 0) return;
 
-        // 互斥优先级：进入沟通态（≤20cm）时强制立刻隐藏手背面板，不与头显 HUD 同时出现。
-        if (_inCommsMode || !cfg.Enabled || !cfg.Wrist.Enabled || !hmdOk)
+        // 手背面板与头显 HUD 支持共存，不因任一手触发 HUD 而强制隐藏手背 UI。
+        if (!cfg.Enabled || !cfg.Wrist.Enabled || !hmdOk)
         {
             HideWristImmediate(overlay);
             return;

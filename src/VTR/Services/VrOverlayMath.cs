@@ -361,7 +361,8 @@ public static class VrOverlayMath
         if (denom >= -1e-4f) return false;
 
         float t = Vector3.Dot(center - rayOrigin, normal) / denom;
-        if (!float.IsFinite(t) || t < 0.01f || t > maxDistanceM) return false;
+        // 允许极近距离贴近甚至轻微穿透面板平面（最多 -6cm）仍保持命中，避免手柄靠近手背面板时操作中断
+        if (!float.IsFinite(t) || t < -0.06f || t > maxDistanceM) return false;
 
         Vector3 hit = rayOrigin + rayDir * t;
         Vector3 offset = hit - center;

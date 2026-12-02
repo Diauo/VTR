@@ -313,7 +313,7 @@ public class ShellState
         ["volume"] = 65, ["cache"] = 200, ["enter"] = .20f, ["exit"] = .28f, ["debounce"] = 80,
         ["ovl-hud-width"] = 0.40f, ["ovl-hud-dist"] = 0.75f, ["ovl-hud-curve"] = 0.18f, ["ovl-hud-alpha"] = 92f,
         ["ovl-hud-ox"] = -0.15f, ["ovl-hud-oy"] = 0.00f,
-        ["ovl-wrist-width"] = 0.35f, ["ovl-wrist-alpha"] = 95f, ["ovl-wrist-ray"] = 0.38f,
+        ["ovl-wrist-width"] = 0.35f, ["ovl-wrist-alpha"] = 95f, ["ovl-wrist-ray"] = 0.38f, ["ovl-ray-oz"] = 0.02f,
         ["ovl-wrist-maxdist"] = 0.40f, ["ovl-ray-pitch"] = -24.6f, ["ovl-ray-yaw"] = 4.7f,
         ["ovl-wrist-ox"] = -0.027f, ["ovl-wrist-oy"] = -0.028f, ["ovl-wrist-oz"] = 0.017f,
         ["ovl-wrist-show"] = 40f, ["ovl-wrist-hide"] = 55f,
@@ -651,7 +651,7 @@ public class ShellState
     public string Number(string key) => key switch
     {
         "enter" or "exit" or "ovl-hud-width" or "ovl-hud-dist" or "ovl-hud-ox" or "ovl-hud-oy"
-            or "ovl-wrist-width" or "ovl-wrist-ray" or "ovl-wrist-maxdist" or "ovl-wrist-ox" or "ovl-wrist-oy" or "ovl-wrist-oz"
+            or "ovl-wrist-width" or "ovl-wrist-ray" or "ovl-ray-oz" or "ovl-wrist-maxdist" or "ovl-wrist-ox" or "ovl-wrist-oy" or "ovl-wrist-oz"
             => Sliders[key].ToString("0.00", CultureInfo.InvariantCulture) + "m",
         "ovl-hud-curve" => Sliders[key].ToString("0.00", CultureInfo.InvariantCulture),
         "ovl-wrist-show" or "ovl-wrist-hide" or "ovl-ray-pitch" or "ovl-ray-yaw" => MathF.Round(Sliders[key]) + "°",

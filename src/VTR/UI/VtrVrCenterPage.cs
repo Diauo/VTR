@@ -289,7 +289,7 @@ public static class VtrVrCenterPage
         bool twoCol = w >= 600f;
         float colW = twoCol ? (w - 12f) * 0.5f : w;
         var hudCard = new RectangleF(x, y, colW, 356f);
-        var wristCard = twoCol ? new RectangleF(x + colW + 12f, y, colW, 356f) : new RectangleF(x, y + 370f, colW, 316f);
+        var wristCard = twoCol ? new RectangleF(x + colW + 12f, y, colW, 356f) : new RectangleF(x, y + 370f, colW, 356f);
 
         if (d.IsVisible(hudCard))
         {
@@ -311,11 +311,12 @@ public static class VtrVrCenterPage
             float cx = wristCard.X + 16f, cw = wristCard.Width - 32f, cy = wristCard.Y + 14f;
             d.Text(Loc.T("vr.overlay.wrist_title"), new RectangleF(cx, cy, cw, 22f), 14f, VtrTheme.TextMain, bold: true);
             cy += 34f;
-            d.ToggleTile(new RectangleF(cx, cy, cw, 48f), Loc.T("vr.overlay.sw_laser"), s.Switches.GetValueOrDefault("ovl-laser-enabled", true), "toggle", "ovl-laser-enabled");
-            cy += 58f;
-            d.SliderRow(new RectangleF(cx, cy, cw, 44f), Loc.T("vr.overlay.wrist_width"), "ovl-wrist-width", 0.15f, 0.90f); cy += 52f;
-            d.SliderRow(new RectangleF(cx, cy, cw, 44f), Loc.T("vr.overlay.wrist_alpha"), "ovl-wrist-alpha", 20f, 100f); cy += 52f;
-            d.SliderRow(new RectangleF(cx, cy, cw, 44f), Loc.T("vr.overlay.wrist_ray"), "ovl-wrist-ray", 0.20f, 0.55f); cy += 60f;
+            d.ToggleTile(new RectangleF(cx, cy, cw, 44f), Loc.T("vr.overlay.sw_laser"), s.Switches.GetValueOrDefault("ovl-laser-enabled", true), "toggle", "ovl-laser-enabled");
+            cy += 50f;
+            d.SliderRow(new RectangleF(cx, cy, cw, 44f), Loc.T("vr.overlay.wrist_width"), "ovl-wrist-width", 0.15f, 0.90f); cy += 48f;
+            d.SliderRow(new RectangleF(cx, cy, cw, 44f), Loc.T("vr.overlay.wrist_alpha"), "ovl-wrist-alpha", 20f, 100f); cy += 48f;
+            d.SliderRow(new RectangleF(cx, cy, cw, 44f), Loc.T("vr.overlay.wrist_ray"), "ovl-wrist-ray", 0.20f, 0.65f); cy += 48f;
+            d.SliderRow(new RectangleF(cx, cy, cw, 44f), Loc.T("vr.overlay.ray_oz"), "ovl-ray-oz", -0.12f, 0.12f); cy += 52f;
             d.TactileButton(new RectangleF(cx, cy, cw, 38f), Loc.T("vr.overlay.reset_all"), "ovl-reset-all", "", VtrButtonStyle.Default);
         }
     }
