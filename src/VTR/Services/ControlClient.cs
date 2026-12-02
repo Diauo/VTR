@@ -343,10 +343,6 @@ public sealed class ControlClient : IDisposable
     private sealed record PresenceDtoUser(string UserId, string Name, string Kind, bool Online, int Sessions,
         List<string>? Channels, string? TxChannelId, List<string>? Identities, string State, RoleInfo[]? Roles);
 
-    private sealed record MembersDto(Dictionary<string, RoomDto> Rooms);
-    private sealed record RoomDto(string Name, List<MemberDto> Members);
-    private sealed record MemberDto(string Identity, string? Name, bool Muted, bool? Online, string[]? RoleIds);
-
     public async Task ReorderChannelsAsync(string kind, string[] ids, CancellationToken ct = default)
     {
         if (Sid is null) throw new ApiException("尚未加入服务器");

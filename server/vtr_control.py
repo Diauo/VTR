@@ -54,7 +54,7 @@ API_SECRET = os.environ.get("VTR_API_SECRET", "")
 DB_PATH = os.environ.get("VTR_DB", "/var/lib/vtr/vtr.db")
 TOKEN_TTL = int(os.environ.get("VTR_MEDIA_TTL", "1800"))          # 媒体凭证 30 分钟
 SESSION_TTL = int(os.environ.get("VTR_SESSION_TTL", "300"))     # 会话存活 = 心跳容错窗口（5 分钟），不是登录有效期
-ADMIN_PASSWORD = os.environ.get("VTR_ADMIN_PASSWORD", "")
+# 统一身份与权限表（旧独立管理员口令入口已移除）
 CALLSIGN_MAX = 16
 
 app = FastAPI(title="VTR Control Service", docs_url=None, redoc_url=None)
@@ -379,10 +379,25 @@ def migrate(c: sqlite3.Connection, bootstrap_roles: bool = True) -> None:
         c.execute("INSERT INTO settings(k,v) VALUES('schema_person_mutes_global','1')")
 
 
-def backup_db() -> None:
-    if os.path.isfile(DB_PATH):
-        with sqlite3.connect(DB_PATH) as source, sqlite3.connect(DB_PATH + ".bak-" + str(time.time_ns())) as dest:
-            source.backup(dest)
+def backup_db(keep: int = 5) -> None:
+    if not os.path.isfile(DB_PATH):
+        return
+    with sqlite3.connect(DB_PATH) as source, sqlite3.connect(DB_PATH + ".bak-" + str(time.time_ns())) as dest:
+        source.backup(dest)
+    db_dir = os.path.dirname(DB_PATH) or "."
+    prefix = os.path.basename(DB_PATH) + ".bak-"
+    try:
+        backups = sorted(
+            (os.path.join(db_dir, f) for f in os.listdir(db_dir) if f.startswith(prefix)),
+            reverse=True,
+        )
+        for stale in backups[keep:]:
+            try:
+                os.remove(stale)
+            except OSError:
+                pass
+    except OSError:
+        pass
 
 
 def init_db(bootstrap_roles: bool = True) -> None:
@@ -647,13 +662,6 @@ def permissions_for(c: sqlite3.Connection, user_id: str | None, channel: sqlite3
     s = {"user_id": user_id}
     return {"listen": can_enter_channel(c, s, channel),
             "transmit": can_transmit(c, s, channel), "manage": is_admin_user(c, user_id)}
-
-
-def has_sys(c: sqlite3.Connection, user_id: str | None, perm: str) -> bool:
-    if user_id is None:
-        return False
-    return c.execute("SELECT 1 FROM sys_perms WHERE user_id=? AND perm=?",
-                     (user_id, perm)).fetchone() is not None
 
 
 def channel_online(c: sqlite3.Connection) -> dict[str, int]:
@@ -2170,11 +2178,10 @@ def admin_delete_channel(cid: str, request: Request):
         ch = c.execute("SELECT * FROM channels WHERE id=?", (cid,)).fetchone()
         if not ch:
             raise HTTPException(404, "频道不存在")
-        for row in c.execute("SELECT id FROM channels WHERE bindings LIKE ?", (f"%{cid}%",)).fetchall():
+        for row in c.execute("SELECT id, bindings FROM channels WHERE bindings LIKE ?", (f"%{cid}%",)).fetchall():
+            updated_bindings = [b for b in json.loads(row["bindings"] or "[]") if b != cid]
             c.execute("UPDATE channels SET bindings=? WHERE id=?",
-                      (json.dumps([b for b in json.loads(
-                          c.execute("SELECT bindings FROM channels WHERE id=?", (row["id"],)).fetchone()["bindings"])
-                          if b != cid]), row["id"]))
+                      (json.dumps(updated_bindings), row["id"]))
         c.execute("DELETE FROM channels WHERE id=?", (cid,))
         c.execute("DELETE FROM channel_roles WHERE channel_id=?", (cid,))
         c.execute("DELETE FROM session_channels WHERE channel_id=?", (cid,))
@@ -2182,6 +2189,7 @@ def admin_delete_channel(cid: str, request: Request):
         # 用户级禁言不随频道删除；person_mutes 没有 channel_id 维度
         c.execute("UPDATE sessions SET tx_channel_id=NULL, channel_id=NULL, tx_scopes='[]' "
                   "WHERE tx_channel_id=?", (cid,))
+        sync_all_recipe_versions(c)
         # 删广播频道连带清曲库：playback 与 audio 行、以及不再被任何频道引用的音频文件。
         purged: list[str] = []
         if ch["kind"] == "broadcast":

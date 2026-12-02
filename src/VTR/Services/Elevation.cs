@@ -90,7 +90,7 @@ internal static class Elevation
                 Verb = "runas",              // 触发 UAC
                 WorkingDirectory = AppContext.BaseDirectory,
             };
-            Process.Start(startInfo);
+            using var _ = Process.Start(startInfo);
             log("已请求提权启动新实例");
             return true;
         }

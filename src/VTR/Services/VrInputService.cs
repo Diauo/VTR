@@ -73,7 +73,6 @@ public sealed class VrInputService : IDisposable
     private Thread? _thread;
     private volatile bool _running;
     private CVRSystem? _system;
-    private EVRInitError _initError = EVRInitError.None;
     private bool _initialized;
 
     /// <summary>每次采样后触发（在工作线程上）。</summary>
@@ -120,17 +119,6 @@ public sealed class VrInputService : IDisposable
         NeedsInteractiveSession = false;
     }
 
-    public void Stop()
-    {
-        _running = false;
-        // 给 VR_Shutdown 留出时间。超时就放弃等待 —— 绝不在调用方线程上再补一次 Shutdown，
-        // 两个线程同时进 VR_Shutdown 会把客户端管道半关，SteamVR 那边就是 CLOSING 卡死。
-        bool joined = false;
-        try { joined = _thread?.Join(3000) ?? true; } catch { }
-        if (!joined) Log.Warn("VR 线程 3 秒内未退出，跳过二次 Shutdown（避免并发关闭）");
-        _thread = null;
-    }
-
     /// <summary>
     /// 退出前调用：给 VR 线程收尾窗口。
     ///
@@ -166,7 +154,6 @@ public sealed class VrInputService : IDisposable
             // 它们内部同样要跟 SteamVR 握手，重试期间会把失败次数成倍放大。
             var err = EVRInitError.None;
             OpenVR.InitInternal2(ref err, EVRApplicationType.VRApplication_Overlay, "vtr");
-            _initError = err;
             if (err != EVRInitError.None)
             {
                 // 121 = Init_NoServerForBackgroundApp，两种成因：

@@ -20,17 +20,14 @@ public sealed class AppConfig
     /// <summary>Token 或 "用户名:密码"（本地保存，生产环境建议只在必要时保留）</summary>
     public string AuthSecret { get; set; } = "";
 
-    /// <summary>0=靠近头显 1=靠近+扳机 2=按住扳机 3=按住握持</summary>
     public string PttKey { get; set; } = "Space";
     // 0 = off, 1/2 = mouse side button.
     public int MousePttButton { get; set; }
     public float DuckGain { get; set; } = .25118864f;
     public bool DuckingEnabled { get; set; } = true;
+    /// <summary>0=靠近头显 1=靠近+扳机 2=按住扳机 3=按住握持</summary>
     public int PttMode { get; set; } = 1;
     public bool MappingEnabled { get; set; } = true;
-    public bool LeftHand { get; set; } = true;
-    public bool RightHand { get; set; } = true;
-    public int[] Mapping { get; set; } = { 0, 1, 2, 0 };
     public InputBinding[] Bindings { get; set; } =
     [new() { Func = "ptt", Hand = "left", Trigger = true },
      new() { Func = "next", Hand = "left", Grip = true },
@@ -115,12 +112,6 @@ public sealed class AppConfig
                     case "remember_login": cfg.RememberLogin = v == "1"; break;
                     case "auto_login": cfg.AutoLogin = v == "1"; break;
                     case "mapping_enabled": cfg.MappingEnabled = v == "1"; break;
-                    case "left_hand": cfg.LeftHand = v == "1"; break;
-                    case "right_hand": cfg.RightHand = v == "1"; break;
-                    case "mapping":
-                        var values = v.Split(',').Select(x => int.TryParse(x, out var n) ? Math.Clamp(n, 0, 3) : 0).ToArray();
-                        if (values.Length == 4) cfg.Mapping = values;
-                        break;
                     case "channel_pans":
                         try { cfg.ChannelPans = JsonSerializer.Deserialize<Dictionary<string, string>>(v) ?? new(); }
                         catch (JsonException) { cfg.ChannelPans = new(); }
@@ -168,15 +159,12 @@ public sealed class AppConfig
         sb.AppendLine("remember_login=" + (RememberLogin ? "1" : "0"));
         sb.AppendLine("auto_login=" + (AutoLogin ? "1" : "0"));
         sb.AppendLine("mapping_enabled=" + (MappingEnabled ? "1" : "0"));
-        sb.AppendLine("left_hand=" + (LeftHand ? "1" : "0"));
-        sb.AppendLine("right_hand=" + (RightHand ? "1" : "0"));
         sb.AppendLine("bindings=" + JsonSerializer.Serialize(Bindings.Where(b => b.Valid)));
         sb.AppendLine("temporary_channels=" + JsonSerializer.Serialize(TemporaryChannels));
         sb.AppendLine("channel_pans=" + JsonSerializer.Serialize(ChannelPans));
         sb.AppendLine("radio_effect=" + RadioEffect);
         sb.AppendLine("radio_effect_channels=" + JsonSerializer.Serialize(RadioEffectChannels));
         sb.AppendLine("cache_limit_mb=" + CacheLimitMb);
-        sb.AppendLine("mapping=" + string.Join(',', Mapping));
         sb.AppendLine("ptt_key=" + PttKey);
         sb.AppendLine("mouse_ptt_button=" + MousePttButton);
         sb.AppendLine("duck_gain=" + DuckGain.ToString(CultureInfo.InvariantCulture));
