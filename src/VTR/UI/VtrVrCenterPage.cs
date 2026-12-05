@@ -76,7 +76,7 @@ public static class VtrVrCenterPage
         bool twoCol = w >= 600f;
         return s.VrSubTab switch
         {
-            "overlay" => 14f + (w >= 720f ? 56f : 118f) + 14f + (twoCol ? 366f : 690f) + 20f,
+            "overlay" => 14f + (w >= 720f ? 56f : 118f) + 12f + (w >= 720f ? 56f : 118f) + 14f + (twoCol ? 414f : 746f) + 20f,
             "calib" => 14f + (twoCol ? 548f : 790f) + 20f,
             "debug" => 14f + 420f + 20f,
             _ => 14f + (s.VrUnavailable ? 210f : 168f) + 14f + 242f + 14f + (164f + Math.Max(1, s.TemporaryChannels.Count) * 68f) + 20f,
@@ -291,12 +291,35 @@ public static class VtrVrCenterPage
             if (d.IsVisible(r))
                 d.ToggleTile(r, toggles[i].Title, s.Switches.GetValueOrDefault(toggles[i].Key, true), "toggle", toggles[i].Key);
         }
+        y += (fourCol ? 56f : 114f) + 12f;
+
+        // 第二排开关：双模式常驻开关 + 头像显示 + 滚动字幕显示（受服务端总开关联动管控）
+        bool srvAvatarOn = s.Live == null || s.Features.AvatarEnabled;
+        bool srvSttOn = s.Live == null || s.Features.SttActive;
+        (string Title, string Key, bool Enabled)[] enhToggles =
+        [
+            (Loc.T("vr.overlay.sw_ambient"), "ovl-hud-ambient", true),
+            (srvAvatarOn ? Loc.T("vr.overlay.sw_avatars") : Loc.T("vr.overlay.sw_avatars_srv_off"), "ovl-hud-avatars", srvAvatarOn),
+            (srvSttOn ? Loc.T("vr.overlay.sw_subtitles") : Loc.T("vr.overlay.sw_subtitles_srv_off"), "ovl-hud-subtitles", srvSttOn),
+        ];
+        int enhCols = fourCol ? 3 : 2;
+        float enhTileW = (w - gap * (enhCols - 1)) / enhCols;
+        for (int i = 0; i < enhToggles.Length; i++)
+        {
+            int col = i % enhCols, row = i / enhCols;
+            var r = new RectangleF(x + col * (enhTileW + gap), y + row * 58f, enhTileW, 52f);
+            if (d.IsVisible(r))
+            {
+                bool isOn = enhToggles[i].Enabled && s.Switches.GetValueOrDefault(enhToggles[i].Key, true);
+                d.ToggleTile(r, enhToggles[i].Title, isOn, "toggle", enhToggles[i].Key, enabled: enhToggles[i].Enabled, fontSize: 12.5f);
+            }
+        }
         y += (fourCol ? 56f : 114f) + 14f;
 
         bool twoCol = w >= 600f;
         float colW = twoCol ? (w - 12f) * 0.5f : w;
-        var hudCard = new RectangleF(x, y, colW, 356f);
-        var wristCard = twoCol ? new RectangleF(x + colW + 12f, y, colW, 356f) : new RectangleF(x, y + 370f, colW, 316f);
+        var hudCard = new RectangleF(x, y, colW, 404f);
+        var wristCard = twoCol ? new RectangleF(x + colW + 12f, y, colW, 404f) : new RectangleF(x, y + 418f, colW, 316f);
 
         if (d.IsVisible(hudCard))
         {
@@ -309,7 +332,16 @@ public static class VtrVrCenterPage
             d.SliderRow(new RectangleF(cx, cy, cw, 44f), Loc.T("vr.overlay.hud_curve"), "ovl-hud-curve", 0.00f, 0.50f); cy += 48f;
             d.SliderRow(new RectangleF(cx, cy, cw, 44f), Loc.T("vr.overlay.hud_alpha"), "ovl-hud-alpha", 20f, 100f); cy += 48f;
             d.SliderRow(new RectangleF(cx, cy, cw, 44f), Loc.T("vr.overlay.hud_ox"), "ovl-hud-ox", -0.30f, 0.30f); cy += 48f;
-            d.SliderRow(new RectangleF(cx, cy, cw, 44f), Loc.T("vr.overlay.hud_oy"), "ovl-hud-oy", -0.25f, 0.25f);
+            d.SliderRow(new RectangleF(cx, cy, cw, 44f), Loc.T("vr.overlay.hud_oy"), "ovl-hud-oy", -0.25f, 0.25f); cy += 52f;
+
+            // 激活态右侧停靠头像排布方式（横向 / 竖向）
+            float lblW = Math.Max(120f, cw - 156f);
+            d.Text(Loc.T("vr.overlay.avatar_layout"), new RectangleF(cx, cy, lblW, 36f), 12.5f, VtrTheme.TextSub, bold: true);
+            d.SegmentedGroup(new RectangleF(cx + cw - 148f, cy, 148f, 36f),
+            [
+                new(Loc.T("vr.overlay.layout_horiz"), "ovl-avatar-layout", "horizontal", s.OverlayActiveAvatarLayout != "vertical"),
+                new(Loc.T("vr.overlay.layout_vert"), "ovl-avatar-layout", "vertical", s.OverlayActiveAvatarLayout == "vertical"),
+            ], fontSize: 12f, mono: false);
         }
 
         if (d.IsVisible(wristCard))

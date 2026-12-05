@@ -50,7 +50,8 @@ internal sealed class VoiceRoomConnection : IVoiceRoomConnection
         room.Reconnecting += (_, _) => { if (!IsDisposed) Disconnected?.Invoke(); };
         room.DataReceived += (_, e) =>
         {
-            if (!IsDisposed && e.Participant == null && e.Topic == "vtr.bgm.state") DataReceived?.Invoke(e.Topic, e.Data.ToArray());
+            if (!IsDisposed && e.Participant == null && (e.Topic == "vtr.bgm.state" || e.Topic == "vtr.stt.subtitle"))
+                DataReceived?.Invoke(e.Topic, e.Data.ToArray());
         };
         room.TrackSubscribed += (_, e) =>
         {

@@ -248,7 +248,10 @@ public class ShellState
     public string OverlayDebugRecommended = "推荐值：请戴头显并保持手柄可见，摆出自然看表姿势…";
     public string OverlayWristHandLabel = "auto";
     public string OverlayWristSideLabel = "手背";
+    public string OverlayActiveAvatarLayout = "horizontal";
     public bool OverlayWristAlwaysShow, OverlayHudAlwaysShow;
+    public VTR.Services.ServerFeatures Features = VTR.Services.ServerFeatures.Default;
+    public string SelfAvatarHash = "";
     public int OverlayAutoCalSeconds;
     public int OverlayAutoRayCalSeconds;
     public string OverlayConfigPathHint = "配置：data\\vr_overlay.json（修改即热重载）";
@@ -351,6 +354,7 @@ public class ShellState
         ["disable-right-hand"] = false,
         ["ovl-enabled"] = true, ["ovl-hud-enabled"] = true, ["ovl-wrist-enabled"] = true, ["ovl-haptics-enabled"] = true,
         ["ovl-laser-enabled"] = true, ["ovl-hud-flip"] = false, ["ovl-wrist-flip"] = false,
+        ["ovl-hud-ambient"] = true, ["ovl-hud-avatars"] = true, ["ovl-hud-subtitles"] = true,
     };
     public readonly Dictionary<string, float> Sliders = new()
     {
@@ -608,6 +612,26 @@ public class ShellState
                 break;
             case "ovl-wrist-always": OverlayWristAlwaysShow = !OverlayWristAlwaysShow; break;
             case "ovl-hud-always": OverlayHudAlwaysShow = !OverlayHudAlwaysShow; break;
+            case "ovl-avatar-layout":
+                OverlayActiveAvatarLayout = value == "vertical" ? "vertical" : "horizontal";
+                break;
+            case "admin-feat-avatar":
+                Features = Features with { AvatarEnabled = !Features.AvatarEnabled };
+                break;
+            case "admin-feat-stt":
+                Features = Features with { SttEnabled = !Features.SttEnabled, SttActive = Features.SttReady && !Features.SttEnabled };
+                break;
+            case "admin-stt-ch-step":
+                if (int.TryParse(value, out int chDelta))
+                    Features = Features with { SttMaxChannel = Math.Clamp(Features.SttMaxChannel + chDelta, 1, 16) };
+                break;
+            case "admin-stt-gl-step":
+                if (int.TryParse(value, out int glDelta))
+                    Features = Features with { SttMaxGlobal = Math.Clamp(Features.SttMaxGlobal + glDelta, 1, 32) };
+                break;
+            case "upload-avatar":
+            case "clear-avatar":
+                break;
             case "ovl-auto-cal": OverlayAutoCalSeconds = OverlayAutoCalSeconds > 0 ? 0 : 5; OverlayAutoRayCalSeconds = 0; break;
             case "ovl-auto-ray-cal": OverlayAutoRayCalSeconds = OverlayAutoRayCalSeconds > 0 ? 0 : 5; OverlayAutoCalSeconds = 0; break;
             case "ovl-apply-rec":

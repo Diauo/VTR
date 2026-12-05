@@ -40,6 +40,9 @@ internal sealed partial class MainForm
         state.Switches["ovl-laser-enabled"] = cfg.Wrist.LaserEnabled;
         state.Switches["ovl-hud-flip"] = cfg.Hud.FlipVertical;
         state.Switches["ovl-wrist-flip"] = cfg.Wrist.FlipVertical;
+        state.Switches["ovl-hud-ambient"] = cfg.Hud.AmbientModeEnabled;
+        state.Switches["ovl-hud-avatars"] = cfg.Hud.AvatarsEnabled;
+        state.Switches["ovl-hud-subtitles"] = cfg.Hud.SubtitlesEnabled;
 
         state.Sliders["ovl-hud-width"] = cfg.Hud.WidthM;
         state.Sliders["ovl-hud-dist"] = cfg.Hud.DistanceM;
@@ -62,6 +65,7 @@ internal sealed partial class MainForm
 
         state.OverlayWristHandLabel = cfg.Wrist.Hand switch { "left" => "左手", "right" => "右手", _ => "auto" };
         state.OverlayWristSideLabel = cfg.Wrist.MountSide == "inner" ? "内侧" : "手背";
+        state.OverlayActiveAvatarLayout = cfg.Hud.ActiveAvatarLayout == "vertical" ? "vertical" : "horizontal";
         state.OverlayWristAlwaysShow = cfg.Wrist.AlwaysShow;
         state.OverlayHudAlwaysShow = cfg.Hud.AlwaysShow;
         if (!state.Admin && state.OverlayTab == "debug") state.OverlayTab = "basic";
@@ -82,6 +86,10 @@ internal sealed partial class MainForm
             c.Wrist.LaserEnabled = state.Switches.GetValueOrDefault("ovl-laser-enabled", true);
             c.Hud.FlipVertical = state.Switches.GetValueOrDefault("ovl-hud-flip", false);
             c.Wrist.FlipVertical = state.Switches.GetValueOrDefault("ovl-wrist-flip", false);
+            c.Hud.AmbientModeEnabled = state.Switches.GetValueOrDefault("ovl-hud-ambient", true);
+            c.Hud.AvatarsEnabled = state.Switches.GetValueOrDefault("ovl-hud-avatars", true);
+            c.Hud.SubtitlesEnabled = state.Switches.GetValueOrDefault("ovl-hud-subtitles", true);
+            c.Hud.ActiveAvatarLayout = state.OverlayActiveAvatarLayout == "vertical" ? "vertical" : "horizontal";
 
             c.Hud.WidthM = MathF.Round(state.Sliders["ovl-hud-width"], 2);
             c.Hud.DistanceM = MathF.Round(state.Sliders["ovl-hud-dist"], 2);
@@ -419,6 +427,7 @@ internal sealed partial class MainForm
 
         state.OverlayWristHandLabel = cfg.Wrist.Hand switch { "left" => "左手", "right" => "右手", _ => "auto" };
         state.OverlayWristSideLabel = cfg.Wrist.MountSide == "inner" ? "内侧" : "手背";
+        state.OverlayActiveAvatarLayout = cfg.Hud.ActiveAvatarLayout == "vertical" ? "vertical" : "horizontal";
         state.OverlayWristAlwaysShow = cfg.Wrist.AlwaysShow;
         state.OverlayHudAlwaysShow = cfg.Hud.AlwaysShow;
         state.OverlayConfigPathHint = "配置：" + Path.GetFileName(vr.Overlay.ConfigPath) + "（保存即热重载）";
@@ -509,6 +518,11 @@ internal sealed partial class MainForm
                 UpdateOverlayConfig(c => c.Hud.AlwaysShow = !c.Hud.AlwaysShow);
                 SyncOverlayControlsFromConfig();
                 ShowToast("HUD 常驻校准已切换");
+                return true;
+            case "ovl-avatar-layout":
+                UpdateOverlayConfig(c => c.Hud.ActiveAvatarLayout = hit.Value == "vertical" ? "vertical" : "horizontal");
+                SyncOverlayControlsFromConfig();
+                ShowToast(hit.Value == "vertical" ? "激活态头像已切换为竖向停靠" : "激活态头像已切换为横向停靠");
                 return true;
             case "ovl-auto-cal":
                 overlayAutoRayCalDeadlineMs = 0;
@@ -748,10 +762,69 @@ internal sealed partial class MainForm
             HighlightActionCode: activeCode,
             HighlightProgress: highlightProgress,
             DisableRightHand: config.DisableRightHand,
-            OpenMic: state.OpenMic), nowMs);
+            OpenMic: state.OpenMic,
+            AvatarSlots: avatarSlots,
+            Subtitles: subtitleManager,
+            ServerFeatures: app.Features), nowMs);
 
         if (hudState.VisualEquals(lastPushedHudState)) return;
         lastPushedHudState = hudState;
         vr.Overlay.UpdateHudState(hudState);
+    }
+
+    void PrefetchPresenceAvatars()
+    {
+        var hashes = new List<string>(app.Presence.Count + 1);
+        if (!string.IsNullOrEmpty(app.Session?.User?.AvatarHash))
+            hashes.Add(app.Session!.User!.AvatarHash);
+        for (int i = 0; i < app.Presence.Count; i++)
+        {
+            if (!string.IsNullOrEmpty(app.Presence[i].AvatarHash))
+                hashes.Add(app.Presence[i].AvatarHash);
+        }
+        if (hashes.Count > 0)
+            avatarCache.Prefetch(hashes, (h, ct) => client.DownloadAvatarAsync(h, ct));
+    }
+
+    async Task UploadCustomAvatarAsync()
+    {
+        if (!app.Connected || app.Session?.User == null)
+        {
+            ShowToast("请先登录服务器再上传头像");
+            return;
+        }
+        if (!app.Features.AvatarEnabled)
+        {
+            ShowToast("服务端已关闭头像功能");
+            return;
+        }
+        using var dlg = new OpenFileDialog
+        {
+            Title = "选择自定义战术头像（将自动缩放为 128×128 PNG）",
+            Filter = "图片文件 (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp",
+            CheckFileExists = true,
+            Multiselect = false,
+        };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+
+        try
+        {
+            byte[] png128 = await Task.Run(() => AvatarCacheService.ResizeFileTo128Png(dlg.FileName));
+            string hash = await client.UploadAvatarAsync(png128);
+            if (!string.IsNullOrEmpty(hash))
+            {
+                avatarCache.Put(hash, png128);
+                if (app.Session?.User is { } u)
+                    app.Session = app.Session with { User = u with { AvatarHash = hash } };
+            }
+            await control.RefreshNowAsync();
+            lastPushedHudState = null;
+            PushHudState(force: true);
+            ShowToast("头像已缩放至 128×128 并上传生效");
+        }
+        catch (Exception ex)
+        {
+            ShowToast("上传头像失败：" + ex.Message);
+        }
     }
 }

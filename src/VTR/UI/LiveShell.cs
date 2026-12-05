@@ -7,6 +7,11 @@ public static class LiveShell
     public static void Sync(ShellState state, AppState app, Func<ControlClient.Member, float>? speakingLevel = null)
     {
         state.Admin = app.Session?.User?.IsAdmin == true;
+        state.Features = app.Features;
+        string selfUid = app.Session?.User?.Id ?? "";
+        state.SelfAvatarHash = !string.IsNullOrEmpty(app.Session?.User?.AvatarHash)
+            ? app.Session!.User!.AvatarHash
+            : app.Presence.FirstOrDefault(u => u.UserId == selfUid)?.AvatarHash ?? "";
         state.Target = app.TxChannelId ?? "";
         state.BroadcastBusy = app.Channels.Any(c => c.Kind == "broadcast" && app.Listening.Contains(c.Id));
         if (!app.Connected) state.Talking = false;

@@ -341,6 +341,10 @@ foreach (var vp in viewports)
     Check(rHits.Any(h => h.Action == "save-role"), "roles: missing save-role");
     Check(rHits.Any(h => h.Action == "delete-role"), "roles: missing delete-role");
     Check(rHits.Any(h => h.Action == "remove-role-member-id"), "roles: missing inline remove-role-member-id");
+    Check(rHits.Any(h => h.Action == "admin-feat-avatar"), "roles: missing server avatar feature toggle");
+    Check(rHits.Any(h => h.Action == "admin-feat-stt"), "roles: missing server STT feature toggle");
+    Check(rHits.Any(h => h.Action == "admin-stt-ch-step"), "roles: missing STT per-channel cap stepper");
+    Check(rHits.Any(h => h.Action == "admin-stt-gl-step"), "roles: missing STT global cap stepper");
 }
 
 // ── 7. VR 手背投射适配器（IVrWristSurface + FNV-1a 去重 + 归一化射线映射）────
@@ -462,11 +466,55 @@ foreach (var vp in viewports)
     Check(deskLogin.Any(h => h.Action == "toggle" && h.Value == "remember"), "login modal: missing remember toggle");
     Check(deskLogin.Any(h => h.Action == "toggle" && h.Value == "auto"), "login modal: missing auto-login toggle");
 
-    var deskSettings = RenderAndInspect(DemoState.Fixture("settings"), 1680, 1140, 1.5f, "frameless/settings");
+    var settingsSt = DemoState.Fixture("settings");
+    var deskSettings = RenderAndInspect(settingsSt, 1680, 1140, 1.5f, "frameless/settings");
     Check(deskSettings.Any(h => h.Action == "dropdown" && h.Value == "language"), "settings: missing language dropdown");
     Check(deskSettings.Any(h => h.Action == "toggle" && h.Value == "close-to-tray"), "settings: missing close-to-tray toggle");
     Check(deskSettings.Any(h => h.Action == "slider" && h.Value == "global-volume"), "settings: missing global-volume slider");
     Check(deskSettings.Any(h => h.Action == "slider" && h.Value == "mic-volume"), "settings: missing mic-volume slider");
+    // 滚动到底部校验头像上传与 VR 本地三开关
+    settingsSt.SetScrollPx("settings", settingsSt.ScrollMax.GetValueOrDefault("settings"));
+    var deskSettingsBottom = RenderAndInspect(settingsSt, 1680, 1140, 1.5f, "frameless/settings-bottom");
+    Check(deskSettingsBottom.Any(h => h.Action == "upload-avatar"), "settings: missing upload-avatar button");
+    Check(deskSettingsBottom.Any(h => h.Action == "toggle" && h.Value == "ovl-hud-ambient"), "settings: missing HUD ambient toggle");
+    Check(deskSettingsBottom.Any(h => h.Action == "toggle" && h.Value == "ovl-hud-avatars"), "settings: missing VR avatars toggle");
+    Check(deskSettingsBottom.Any(h => h.Action == "toggle" && h.Value == "ovl-hud-subtitles"), "settings: missing VR subtitles toggle");
+
+    // VR 覆层与 HUD 页：双模式开关 + 激活态头像排布切换
+    var vrOvl = DemoState.Fixture("vr");
+    vrOvl.VrSubTab = "overlay";
+    var vrOvlHits = RenderAndInspect(vrOvl, 1680, 1140, 1.5f, "vr/overlay-dual-mode");
+    Check(vrOvlHits.Any(h => h.Action == "toggle" && h.Value == "ovl-hud-ambient"), "vr/overlay: missing ovl-hud-ambient toggle");
+    Check(vrOvlHits.Any(h => h.Action == "toggle" && h.Value == "ovl-hud-avatars"), "vr/overlay: missing ovl-hud-avatars toggle");
+    Check(vrOvlHits.Any(h => h.Action == "toggle" && h.Value == "ovl-hud-subtitles"), "vr/overlay: missing ovl-hud-subtitles toggle");
+    Check(vrOvlHits.Any(h => h.Action == "ovl-avatar-layout" && h.Value == "horizontal"), "vr/overlay: missing horizontal avatar layout");
+    Check(vrOvlHits.Any(h => h.Action == "ovl-avatar-layout" && h.Value == "vertical"), "vr/overlay: missing vertical avatar layout");
+
+    // 头像缩放至 128x128 + 首字母占位图 + 本地缓存落盘往返
+    string avTmpDir = Path.Combine(Path.GetTempPath(), "vtr-avatar-test-" + Guid.NewGuid());
+    try
+    {
+        using var srcBmp = new Bitmap(300, 200, PixelFormat.Format32bppArgb);
+        using (var sg = Graphics.FromImage(srcBmp)) sg.Clear(Color.CornflowerBlue);
+        using var ms = new MemoryStream();
+        srcBmp.Save(ms, ImageFormat.Png);
+        byte[] resized = AvatarCacheService.ResizeTo128Png(ms.ToArray());
+        using var checkMs = new MemoryStream(resized);
+        using var checkImg = Image.FromStream(checkMs);
+        Check(checkImg.Width == 128 && checkImg.Height == 128, $"avatar: expected 128x128 resized PNG, got {checkImg.Width}x{checkImg.Height}");
+
+        Check(AvatarCacheService.ExtractInitials("Kestrel-1") == "K1", "avatar: Latin initials mismatch");
+        Check(AvatarCacheService.ExtractInitials("炎黄") == "炎", "avatar: CJK initials mismatch");
+
+        using var avCache = new AvatarCacheService(avTmpDir);
+        string h = AvatarCacheService.ComputeHash(resized);
+        Check(avCache.Put(h, resized) && avCache.HasInMemory(h), "avatar: Put must populate memory cache");
+        Check(File.Exists(Path.Combine(avTmpDir, h + ".png")), "avatar: Put must persist to disk cache");
+    }
+    finally
+    {
+        if (Directory.Exists(avTmpDir)) Directory.Delete(avTmpDir, recursive: true);
+    }
 
     // VR 手势页：禁用右手手柄开关存在，开启后右手选择项置灰禁用
     var vrGesture = DemoState.Fixture("vr");

@@ -12,6 +12,7 @@ public sealed class AppState
     public List<ControlClient.PresenceUser> Presence = new();
     public List<RoleInfo> Roles = new();
     public AdminSnapshot? Administration;
+    public ServerFeatures Features = ServerFeatures.Default;
     public string? TxChannelId;
     public HashSet<string> Listening = new();
     /// <summary>当前在途/排队中的频道意图（select/join/leave）及目标频道，用于在 HTTP/媒体完成前立即展示「连接中/切换中」。</summary>

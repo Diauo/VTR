@@ -47,8 +47,15 @@ public sealed record VrHudState(
     float HintHighlightProgress,
     string HighlightActionCode,
     bool TxConnecting = false,
-    bool OpenMic = false)
+    bool OpenMic = false,
+    IReadOnlyList<VrHudAvatarCard>? Avatars = null,
+    IReadOnlyList<VrHudSubtitleLine>? Subtitles = null,
+    bool AvatarsFeatureEnabled = true,
+    bool SubtitlesFeatureEnabled = true)
 {
+    public IReadOnlyList<VrHudAvatarCard> AvatarList => Avatars ?? [];
+    public IReadOnlyList<VrHudSubtitleLine> SubtitleList => Subtitles ?? [];
+
     /// <summary>按视觉内容做值比对，避免无变化帧触发多余重绘与 GPU 上传。</summary>
     public bool VisualEquals(VrHudState? other)
     {
@@ -63,6 +70,8 @@ public sealed record VrHudState(
             || IsTemporaryBorrow != other.IsTemporaryBorrow
             || TxConnecting != other.TxConnecting
             || OpenMic != other.OpenMic
+            || AvatarsFeatureEnabled != other.AvatarsFeatureEnabled
+            || SubtitlesFeatureEnabled != other.SubtitlesFeatureEnabled
             || CurrentChannelColor.ToArgb() != other.CurrentChannelColor.ToArgb()
             || PrevChannelName != other.PrevChannelName
             || CurrentChannelId != other.CurrentChannelId
@@ -104,6 +113,45 @@ public sealed record VrHudState(
                 if ((int)MathF.Round(a.WaveformBars[j] * 24f) != (int)MathF.Round(b.WaveformBars[j] * 24f))
                     return false;
             }
+        }
+
+        var avA = AvatarList;
+        var avB = other.AvatarList;
+        if (avA.Count != avB.Count) return false;
+        for (int i = 0; i < avA.Count; i++)
+        {
+            var a = avA[i];
+            var b = avB[i];
+            if (a.SpeakerKey != b.SpeakerKey
+                || a.Callsign != b.Callsign
+                || a.ChannelId != b.ChannelId
+                || a.AvatarHash != b.AvatarHash
+                || a.IsSelf != b.IsSelf
+                || a.IsSpeaking != b.IsSpeaking
+                || a.TargetSlot != b.TargetSlot
+                || a.ChannelColor.ToArgb() != b.ChannelColor.ToArgb()
+                || (int)MathF.Round(a.VisualSlotPos * 40f) != (int)MathF.Round(b.VisualSlotPos * 40f)
+                || (int)MathF.Round(a.Alpha * 30f) != (int)MathF.Round(b.Alpha * 30f)
+                || (int)MathF.Round(a.RmsLevel * 24f) != (int)MathF.Round(b.RmsLevel * 24f))
+                return false;
+        }
+
+        var subA = SubtitleList;
+        var subB = other.SubtitleList;
+        if (subA.Count != subB.Count) return false;
+        for (int i = 0; i < subA.Count; i++)
+        {
+            var a = subA[i];
+            var b = subB[i];
+            if (a.UtteranceId != b.UtteranceId
+                || a.ChannelName != b.ChannelName
+                || a.SenderName != b.SenderName
+                || a.Text != b.Text
+                || a.IsFinal != b.IsFinal
+                || a.ChannelColor.ToArgb() != b.ChannelColor.ToArgb()
+                || (int)MathF.Round(a.VisualRowIndex * 40f) != (int)MathF.Round(b.VisualRowIndex * 40f)
+                || (int)MathF.Round(a.Alpha * 30f) != (int)MathF.Round(b.Alpha * 30f))
+                return false;
         }
 
         return true;
@@ -263,6 +311,35 @@ public sealed record VrHudState(
         if (speakerCount < speakers.Count)
             speakers.RemoveRange(Math.Max(0, speakerCount), speakers.Count - Math.Max(0, speakerCount));
 
+        var demoAvatars = new List<VrHudAvatarCard>();
+        for (int i = 0; i < Math.Min(3, speakers.Count); i++)
+        {
+            var sp = speakers[i];
+            float rms = sp.IsTail ? 0.08f : sp.WaveformBars.Length > 0 ? sp.WaveformBars.Max() : 0.6f;
+            demoAvatars.Add(new VrHudAvatarCard(
+                SpeakerKey: "demo-" + i,
+                UserId: "demo-u-" + i,
+                Callsign: sp.Callsign.Replace(" (本机)", ""),
+                ChannelId: sp.ChannelId,
+                ChannelName: sp.ChannelName,
+                ChannelColor: sp.ChannelColor,
+                AvatarHash: "",
+                IsSelf: sp.IsSelf,
+                RmsLevel: rms,
+                IsSpeaking: !sp.IsTail,
+                TargetSlot: i,
+                VisualSlotPos: i,
+                Alpha: sp.IsTail ? 0.82f : 1.0f));
+        }
+
+        var demoSubtitles = new List<VrHudSubtitleLine>
+        {
+            new("demo-utt-1", "all", "全体广播", BroadcastAccent, "战区指挥", "全体注意，B2 防线东侧发现敌方装甲排正在机动。", true, 0f, 0.88f),
+            new("demo-utt-2", "cmd", "指挥频道", amber, "Kestrel-1", "收到，一排向右翼高地迂回建立交叉火力。", true, 1f, 0.96f),
+            new("demo-utt-3", "pub", "公共频道", green, "Viper-2", "二排已就位，反坦克小组锁定目标，请求开火许可。", true, 2f, 1.0f),
+            new("demo-utt-4", "log", "后勤辎重", cyan, "Mule-6", "补给车两分钟内抵达集结点，注意清空降落区…", false, 3f, 1.0f),
+        };
+
         return new VrHudState(
             Connected: true,
             Transmitting: true,
@@ -292,6 +369,10 @@ public sealed record VrHudState(
                 new("R·摇杆", "临:后勤", false),
             ],
             HintHighlightProgress: 0.85f,
-            HighlightActionCode: "ptt");
+            HighlightActionCode: "ptt",
+            Avatars: demoAvatars,
+            Subtitles: demoSubtitles,
+            AvatarsFeatureEnabled: true,
+            SubtitlesFeatureEnabled: true);
     }
 }

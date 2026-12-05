@@ -15,7 +15,7 @@
     <EmbeddedResource Include="../../src/VTR/Resources/icons/vtr_app_512.png" LogicalName="VTR.Icons.vtr_app_512.png" />
     <EmbeddedResource Include="../../src/VTR/Resources/lang/*.json" LogicalName="VTR.Lang.%(Filename)%(Extension)" />
     <Compile Include="../../src/VTR/Localization/Loc.cs" />
-    <Compile Include="../../src/VTR/Services/ControlClient.cs;../../src/VTR/Services/ControlModels.cs;../../src/VTR/Services/InputMapping.cs;../../src/VTR/Services/VrSnapshot.cs;../../src/VTR/Services/VrWristMirror.cs" />
+    <Compile Include="../../src/VTR/Services/ControlClient.cs;../../src/VTR/Services/ControlModels.cs;../../src/VTR/Services/InputMapping.cs;../../src/VTR/Services/VrSnapshot.cs;../../src/VTR/Services/VrWristMirror.cs;../../src/VTR/Services/AvatarCacheService.cs" />
     <Compile Include="../../src/VTR/Config/AppConfig.cs;../../src/VTR/Config/CredentialStore.cs;../../src/VTR/Config/DeviceIdentity.cs;../../src/VTR/Config/VrOverlayConfig.cs" />
     <Compile Include="../../src/VTR/UI/AppState.cs;../../src/VTR/UI/SessionController.cs;../../src/VTR/UI/ShellState.cs;../../src/VTR/UI/DemoState.cs;../../src/VTR/UI/LiveShell.cs;../../src/VTR/UI/LocalPreferences.cs;../../src/VTR/UI/Scene.cs;../../src/VTR/UI/VtrTheme.cs;../../src/VTR/UI/VtrPrimitives.cs;../../src/VTR/UI/VtrAssets.cs;../../src/VTR/UI/VtrTrayIcon.cs;../../src/VTR/UI/VtrShellRenderer.cs;../../src/VTR/UI/VtrCommsPage.cs;../../src/VTR/UI/VtrBroadcastPage.cs;../../src/VTR/UI/VtrVrCenterPage.cs;../../src/VTR/UI/VtrSettingsPage.cs;../../src/VTR/UI/VtrAboutPage.cs;../../src/VTR/UI/VtrAdminPage.cs;../../src/VTR/UI/VtrModalRenderer.cs;../../src/VTR/UI/VtrWristSurface.cs" />
   </ItemGroup>

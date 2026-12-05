@@ -33,17 +33,48 @@ public sealed record RoleInfo
     public string[] Channels { get; init; } = [];
 }
 
+public sealed record ServerFeatures
+{
+    public bool AvatarEnabled { get; init; } = true;
+    public bool SttEnabled { get; init; } = true;
+    public bool SttReady { get; init; }
+    public bool SttActive { get; init; }
+    public string SttStatus { get; init; } = "model_missing";
+    public string SttDetail { get; init; } = "";
+    public int SttMaxChannel { get; init; } = 4;
+    public int SttMaxGlobal { get; init; } = 8;
+
+    public static readonly ServerFeatures Default = new();
+}
+
+public sealed record SubtitlePacket(
+    string UtteranceId,
+    string ChannelId,
+    string ChannelName,
+    string ChannelColor,
+    string SenderId,
+    string SenderName,
+    string Text,
+    bool IsFinal);
+
 public sealed record SessionUser(string Id, string Name, bool IsAdmin, RoleInfo[] Roles)
 {
     /// <summary>temp = 指纹领取的临时账号（30 天滚动）；permanent = 已转正。</summary>
     public string Kind { get; init; } = "permanent";
+    public string AvatarHash { get; init; } = "";
 }
 
-public sealed record AdminUser(string Id, string Name, string Status);
+public sealed record AdminUser(string Id, string Name, string Status)
+{
+    public string AvatarHash { get; init; } = "";
+}
 public sealed record AdminSession(string Identity, string Callsign)
 {
     [JsonPropertyName("user_id")] public string? UserId { get; init; }
     public string[] Channels { get; init; } = [];
     public bool Muted { get; init; }
 }
-public sealed record AdminSnapshot(AdminUser[] Users, AdminSession[] Online);
+public sealed record AdminSnapshot(AdminUser[] Users, AdminSession[] Online)
+{
+    public ServerFeatures? Features { get; init; }
+}

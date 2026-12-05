@@ -27,7 +27,10 @@ public readonly record struct VrHudInput(
     string HighlightActionCode,
     float HighlightProgress,
     bool DisableRightHand = false,
-    bool OpenMic = false);
+    bool OpenMic = false,
+    AvatarSlotManager? AvatarSlots = null,
+    SubtitleManager? Subtitles = null,
+    ServerFeatures? ServerFeatures = null);
 
 /// <summary>
 /// 纯数据层 HUD 快照构建器：只从核心无线电数据（AppState / PTT / 临时借用 / 音频波形 / 键位绑定 / 覆层配置）
@@ -122,11 +125,13 @@ public static class VrHudStateBuilder
 
         var activeWaves = input.VoiceActivity.Snapshot(overlayCfg.Hud.SquelchTailSec, nowMs);
         var speakerRows = new List<VrHudSpeakerRow>(activeWaves.Count);
+        var avatarInputs = new List<AvatarSpeakerInput>(activeWaves.Count);
         foreach (var w in activeWaves)
         {
             channelById.TryGetValue(w.ChannelId, out var chRow);
             bool chBcst = chRow?.Kind == "broadcast";
             string chName = chRow?.Name ?? (w.ChannelId.Length > 0 ? w.ChannelId : "频道");
+            Color chColor = ColorFor(w.ChannelId, chBcst);
             string callsign = w.IsSelf
                 ? ResolveSelfCallsign(app, input.FallbackCallsign)
                 : ResolveRemoteCallsign(app, w.Identity);
@@ -135,12 +140,40 @@ public static class VrHudStateBuilder
                 w.ChannelId,
                 chName,
                 callsign,
-                ColorFor(w.ChannelId, chBcst),
+                chColor,
                 w.IsSelf,
                 w.TailAlpha,
                 w.IsTail,
                 w.Bars));
+
+            var (uid, avatarHash) = w.IsSelf
+                ? ResolveSelfAvatar(app)
+                : ResolveRemoteAvatar(app, w.Identity);
+            string speakerKey = !string.IsNullOrEmpty(uid) ? uid : (w.IsSelf ? "__self__" : w.Identity);
+            avatarInputs.Add(new AvatarSpeakerInput(
+                SpeakerKey: speakerKey,
+                UserId: uid,
+                Callsign: callsign,
+                ChannelId: w.ChannelId,
+                ChannelName: chName,
+                ChannelColor: chColor,
+                AvatarHash: avatarHash,
+                IsSelf: w.IsSelf,
+                RmsLevel: w.Level,
+                IsActivelySpeaking: !w.IsTail));
         }
+
+        var feat = input.ServerFeatures ?? app.Features;
+        bool avatarsEffective = feat.AvatarEnabled && overlayCfg.Hud.AvatarsEnabled;
+        bool subtitlesEffective = feat.SttActive && overlayCfg.Hud.SubtitlesEnabled;
+        long stamp = nowMs ?? Environment.TickCount64;
+
+        IReadOnlyList<VrHudAvatarCard> avatars = avatarsEffective && input.AvatarSlots != null
+            ? input.AvatarSlots.UpdateAndSnapshot(avatarInputs, stamp)
+            : [];
+        IReadOnlyList<VrHudSubtitleLine> subtitles = subtitlesEffective && input.Subtitles != null
+            ? input.Subtitles.Snapshot(stamp)
+            : [];
 
         var hints = VrHudState.BuildHints(
             input.Bindings,
@@ -168,7 +201,11 @@ public static class VrHudStateBuilder
             HintHighlightProgress: input.HighlightProgress,
             HighlightActionCode: input.HighlightActionCode,
             TxConnecting: txConnecting,
-            OpenMic: input.OpenMic);
+            OpenMic: input.OpenMic,
+            Avatars: avatars,
+            Subtitles: subtitles,
+            AvatarsFeatureEnabled: avatarsEffective,
+            SubtitlesFeatureEnabled: subtitlesEffective);
     }
 
     private static string ResolveSelfCallsign(AppState app, string fallback)
@@ -206,5 +243,35 @@ public static class VrHudStateBuilder
         }
 
         return identity;
+    }
+
+    private static (string UserId, string AvatarHash) ResolveSelfAvatar(AppState app)
+    {
+        string uid = app.Session?.User?.Id ?? "";
+        string hash = app.Session?.User?.AvatarHash ?? "";
+        if (string.IsNullOrEmpty(hash) && !string.IsNullOrEmpty(uid))
+        {
+            for (int i = 0; i < app.Presence.Count; i++)
+            {
+                if (app.Presence[i].UserId == uid && !string.IsNullOrEmpty(app.Presence[i].AvatarHash))
+                {
+                    hash = app.Presence[i].AvatarHash;
+                    break;
+                }
+            }
+        }
+        return (uid, hash);
+    }
+
+    private static (string UserId, string AvatarHash) ResolveRemoteAvatar(AppState app, string identity)
+    {
+        if (string.IsNullOrEmpty(identity)) return ("", "");
+        for (int i = 0; i < app.Presence.Count; i++)
+        {
+            var user = app.Presence[i];
+            if (user.Identities != null && user.Identities.Contains(identity))
+                return (user.UserId, user.AvatarHash ?? "");
+        }
+        return ("", "");
     }
 }

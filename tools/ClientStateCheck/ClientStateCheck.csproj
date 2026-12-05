@@ -15,6 +15,9 @@
     <Compile Include="../../src/VTR/UI/AppState.cs" Link="AppState.cs" />
     <Compile Include="../../src/VTR/Config/VrOverlayConfig.cs" Link="VrOverlayConfig.cs" />
     <Compile Include="../../src/VTR/Services/VoiceActivityTracker.cs" Link="VoiceActivityTracker.cs" />
+    <Compile Include="../../src/VTR/Services/AvatarSlotManager.cs" Link="AvatarSlotManager.cs" />
+    <Compile Include="../../src/VTR/Services/SubtitleManager.cs" Link="SubtitleManager.cs" />
+    <Compile Include="../../src/VTR/Services/SttClient.cs" Link="SttClient.cs" />
     <Compile Include="../../src/VTR/Services/VrHudState.cs" Link="VrHudState.cs" />
     <Compile Include="../../src/VTR/Services/VrHudStateBuilder.cs" Link="VrHudStateBuilder.cs" />
   </ItemGroup>

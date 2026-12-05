@@ -279,6 +279,147 @@ Check(handler.Path == "/api/session/channels" && session.Channels[0].Muted && !s
     var hudRegularTx = hudOpenMic with { OpenMic = false };
     Check(hudOpenMic.OpenMic && hudOpenMic.Transmitting, "HUD state must carry OpenMic flag");
     Check(!hudOpenMic.VisualEquals(hudRegularTx), "VrHudState.VisualEquals must detect OpenMic transitions");
+
+    // ── 抢占式头像 3 槽位状态机（0.5s 滞留 + 淡出 + 180ms 向左补位）──
+    var slots = new AvatarSlotManager();
+    var cGreen = System.Drawing.Color.FromArgb(104, 224, 158);
+    var cAmber = System.Drawing.Color.FromArgb(242, 184, 75);
+    var cCyan = System.Drawing.Color.FromArgb(92, 198, 232);
+    AvatarSpeakerInput MkSp(string id, string name, float rms, bool active) =>
+        new(id, id, name, "cmd", "指挥频道", cAmber, "", false, rms, active);
+
+    // 无人说话时必须完全隐藏（空列表）
+    Check(slots.UpdateAndSnapshot([], 1000).Count == 0, "AvatarSlotManager must be empty when nobody speaks");
+
+    // 4 人同时发声：先发声的前 3 人占用 0/1/2，第 4 人不挤掉正在说话的人
+    var snap0 = slots.UpdateAndSnapshot([
+        MkSp("u1", "Alpha", 0.7f, true),
+        MkSp("u2", "Bravo", 0.5f, true),
+        MkSp("u3", "Charlie", 0.6f, true),
+        MkSp("u4", "Delta", 0.8f, true),
+    ], 1000);
+    Check(snap0.Count == 3 && snap0[0].SpeakerKey == "u1" && snap0[1].SpeakerKey == "u2" && snap0[2].SpeakerKey == "u3",
+        "AvatarSlotManager must cap at 3 preemptive slots in first-come order");
+
+    // u1 在 t=1200 停止说话；在 0.5s 滞留期内（t=1650, elapsed=450ms）必须仍以全不透明度保留在槽位 0
+    var snapHold = slots.UpdateAndSnapshot([
+        MkSp("u2", "Bravo", 0.5f, true),
+        MkSp("u3", "Charlie", 0.6f, true),
+        MkSp("u4", "Delta", 0.8f, true),
+    ], 1200);
+    snapHold = slots.UpdateAndSnapshot([
+        MkSp("u2", "Bravo", 0.5f, true),
+        MkSp("u3", "Charlie", 0.6f, true),
+        MkSp("u4", "Delta", 0.8f, true),
+    ], 1650);
+    var u1Hold = snapHold.FirstOrDefault(c => c.SpeakerKey == "u1");
+    Check(u1Hold != null && MathF.Abs(u1Hold.Alpha - 1f) < 0.01f && u1Hold.TargetSlot == 0,
+        "Stopped avatar must hold full opacity for 0.5s before fading");
+
+    // t=1800（滞留 500ms + 淡出 100ms）：u1 处于淡出过渡态（0 < Alpha < 1）
+    var snapFade = slots.UpdateAndSnapshot([
+        MkSp("u2", "Bravo", 0.5f, true),
+        MkSp("u3", "Charlie", 0.6f, true),
+        MkSp("u4", "Delta", 0.8f, true),
+    ], 1800);
+    var u1Fade = snapFade.FirstOrDefault(c => c.SpeakerKey == "u1");
+    Check(u1Fade != null && u1Fade.Alpha > 0.1f && u1Fade.Alpha < 0.9f,
+        "Stopped avatar must fade smoothly after 0.5s hold");
+
+    // t=1900（滞留 500ms + 淡出 200ms 完成）：u1 移除，u2/u3 目标槽位左移至 0/1，u4 抢占空出的槽位 2
+    var snapCompact = slots.UpdateAndSnapshot([
+        MkSp("u2", "Bravo", 0.5f, true),
+        MkSp("u3", "Charlie", 0.6f, true),
+        MkSp("u4", "Delta", 0.8f, true),
+    ], 1900);
+    Check(!snapCompact.Any(c => c.SpeakerKey == "u1") && snapCompact.Count == 3,
+        "Expired slot must be removed and waiting speaker u4 must claim slot 2");
+    Check(snapCompact[0].SpeakerKey == "u2" && snapCompact[0].TargetSlot == 0
+        && snapCompact[1].SpeakerKey == "u3" && snapCompact[1].TargetSlot == 1
+        && snapCompact[2].SpeakerKey == "u4" && snapCompact[2].TargetSlot == 2,
+        "Remaining avatars must compact left to slots 0..1 and new speaker fills slot 2");
+
+    // 滑动动画中点 t=1990（90ms / 180ms）：u2/u3 处于向左平滑补位途中
+    var snapMidSlide = slots.UpdateAndSnapshot([
+        MkSp("u2", "Bravo", 0.5f, true),
+        MkSp("u3", "Charlie", 0.6f, true),
+        MkSp("u4", "Delta", 0.8f, true),
+    ], 1990);
+    Check(snapMidSlide[0].VisualSlotPos > 0.02f && snapMidSlide[0].VisualSlotPos < 0.98f,
+        "Compacted avatar must smoothly slide left over 150-200ms");
+
+    // 滑动结束 t=2090（>= 180ms）：u2/u3 精准落位 0 与 1
+    var snapDoneSlide = slots.UpdateAndSnapshot([
+        MkSp("u2", "Bravo", 0.5f, true),
+        MkSp("u3", "Charlie", 0.6f, true),
+        MkSp("u4", "Delta", 0.8f, true),
+    ], 2090);
+    Check(MathF.Abs(snapDoneSlide[0].VisualSlotPos - 0f) < 0.001f && MathF.Abs(snapDoneSlide[1].VisualSlotPos - 1f) < 0.001f,
+        "Compacted avatars must settle exactly at slots 0 and 1 after slide duration");
+
+    // ── COD 4 行滚动字幕状态机（原地刷新 + 超 4 条向上滚出淡出 + 4.5s 自然淡出）──
+    var subs = new SubtitleManager();
+    subs.Ingest(new SubtitlePacket("u1", "cmd", "指挥频道", "#F2B84B", "s1", "Alpha", "收到", false), 1000);
+    subs.Ingest(new SubtitlePacket("u1", "cmd", "指挥频道", "#F2B84B", "s1", "Alpha", "收到，前往高地", true), 1300);
+    Check(subs.ActiveCount == 1 && subs.Snapshot(1350).Single().Text == "收到，前往高地",
+        "SubtitleManager must update matching utterance_id in place");
+
+    subs.Ingest(new SubtitlePacket("u2", "pub", "公共频道", "#68E09E", "s2", "Bravo", "二排就位", true), 1500);
+    subs.Ingest(new SubtitlePacket("u3", "log", "后勤频道", "#5CC6E8", "s3", "Charlie", "补给抵达", true), 1600);
+    subs.Ingest(new SubtitlePacket("u4", "all", "全体广播", "#F4B242", "s4", "Cmd", "全线推进", false), 1700);
+    Check(subs.ActiveCount == 4, "SubtitleManager must hold up to 4 active lines");
+
+    // 第 5 条到达：ActiveCount 仍为 4，最旧 u1 进入向上滚出淡出态，200ms 后彻底移除
+    subs.Ingest(new SubtitlePacket("u5", "cmd", "指挥频道", "#F2B84B", "s1", "Alpha", "掩护右侧", true), 1800);
+    Check(subs.ActiveCount == 4, "5th subtitle must evict oldest line so active lines never exceed 4");
+    var midEvict = subs.Snapshot(1880);
+    var u1Exiting = midEvict.FirstOrDefault(l => l.UtteranceId == "u1");
+    Check(u1Exiting != null && u1Exiting.VisualRowIndex < 0f && u1Exiting.Alpha < 1f,
+        "Evicted top subtitle must scroll upward and fade out smoothly");
+    var afterEvict = subs.Snapshot(2050);
+    Check(afterEvict.Count == 4 && !afterEvict.Any(l => l.UtteranceId == "u1") && afterEvict.Any(l => l.UtteranceId == "u5"),
+        "Evicted top subtitle must disappear after 200ms scroll animation");
+
+    // 定稿字幕停留 4.5s 后自然淡出移除
+    var stayTest = new SubtitleManager();
+    stayTest.Ingest(new SubtitlePacket("f1", "pub", "公共频道", "#68E09E", "s1", "Alpha", "测试定稿", true), 5000);
+    Check(stayTest.Snapshot(9000).Single().Alpha >= 0.99f, "Finalized subtitle must stay visible for 4-5 seconds");
+    var fadingSub = stayTest.Snapshot(9700).Single();
+    Check(fadingSub.Alpha > 0.05f && fadingSub.Alpha < 0.95f, "Finalized subtitle must fade smoothly after stay duration");
+    Check(stayTest.Snapshot(10050).Count == 0, "Finalized subtitle must be removed after fade completes");
+
+    // ── 两级开关联动：服务端关闭某功能时客户端强制停用 ──
+    var serverOffHud = VrHudStateBuilder.Build(new VrHudInput(
+        App: appState,
+        PttState: PttState.IDLE,
+        IsTransmitting: false,
+        EmergencyMuted: false,
+        IsTempBorrowed: false,
+        IsTempConnecting: false,
+        ActiveTempChannelId: null,
+        ConfiguredTempChannelId: null,
+        VoiceActivity: tracker,
+        Bindings: [],
+        MappingEnabled: true,
+        PttMode: 1,
+        FallbackCallsign: "Fallback",
+        OverlayConfig: new VTR.Config.VrOverlayConfig(), // 本地均开启
+        HighlightActionCode: "",
+        HighlightProgress: 0f,
+        AvatarSlots: slots,
+        Subtitles: subs,
+        ServerFeatures: new ServerFeatures { AvatarEnabled = false, SttEnabled = false, SttReady = false, SttActive = false }), 2100);
+    Check(!serverOffHud.AvatarsFeatureEnabled && serverOffHud.AvatarList.Count == 0,
+        "Server avatarEnabled=false must disable avatars even when client switch is ON");
+    Check(!serverOffHud.SubtitlesFeatureEnabled && serverOffHud.SubtitleList.Count == 0,
+        "Server sttActive=false must disable subtitles even when client switch is ON");
+
+    // ── STT 48kHz -> 16kHz 降采样验证 ──
+    var pcm48 = new short[960];
+    Array.Fill(pcm48, (short)12000);
+    byte[] pcm16 = SttClient.Downsample48kTo16kPcm16(pcm48);
+    Check(pcm16.Length == 640 && BitConverter.ToInt16(pcm16, 0) == 12000,
+        "48kHz 20ms (960 samples) must downsample to 16kHz 20ms (320 samples = 640 bytes)");
 }
 
 Console.WriteLine($"PASS {checks} client state / API assertions");

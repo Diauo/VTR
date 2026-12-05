@@ -58,6 +58,7 @@ public sealed class SessionController : IAsyncDisposable
             login = new(address.Trim().TrimEnd('/'), mode, callsign, token, username, password);
             client.BaseUrl = login.Address;
             state.Session = await JoinAsync(lifetime.Token);
+            if (state.Session.Features != null) state.Features = state.Session.Features;
             await RefreshAsync(true, lifetime.Token);
             await ReconcileRecipeAsync(true, lifetime.Token);
             state.Connected = true; state.Status = "已连接";
@@ -95,6 +96,7 @@ public sealed class SessionController : IAsyncDisposable
     {
         state.Channels = await client.ChannelsAsync(ct);
         var relations = await client.SessionChannelsAsync(ct);
+        if (relations.Features != null) state.Features = relations.Features;
         state.SelfMuted = relations.Muted || relations.Channels.Any(c => c.Muted);
         if (!HasPendingChannelOps)
         {
@@ -458,6 +460,7 @@ public sealed class SessionController : IAsyncDisposable
             await client.LeaveAsync(leaveTimeout.Token); login = null; recipeVersion = null;
             state.Session = null; state.Channels.Clear(); state.Members.Clear(); state.Roles.Clear();
             state.Administration = null;
+            state.Features = ServerFeatures.Default;
             state.Listening.Clear(); state.TxChannelId = null;
             state.PendingOperation = null; state.PendingChannelId = null; state.TxMediaReady = false;
             state.Connected = state.Reconnecting = false;

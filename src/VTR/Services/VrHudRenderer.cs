@@ -8,9 +8,11 @@ using VTR.Config;
 namespace VTR.Services;
 
 /// <summary>
-/// 头显战术 HUD（handle_comms）轻量离屏 GDI+ 渲染器。
-/// 风格：去大边框、全透明底色、局部深黑半透明衬底 + 细微战术取景框角标 + 战术绿/琥珀黄高亮，
-/// 输出紧凑 RGBA 字节缓冲供 OpenVR SetOverlayRaw 直接提交（复用的固定缓冲，避免每帧大数组 GC）。
+/// 头显双模式战术 HUD 轻量离屏 GDI+ 渲染器：
+/// - 主表面（handle_comms）：常驻模式仅在左上角渲染最多 3 个抢占式战术头像（无人说话全透明隐藏）；
+///   激活模式在左上角显示完整电台 HUD，同时 3 个头像平滑过渡停靠至电台 HUD 右侧顶部对齐（支持横向/竖向紧凑排列）。
+/// - 字幕表面（handle_subtitles）：中下方 COD 风格滚动字幕（最多 4 行，去大边框、黑色描边 + 极淡局部底条）。
+/// 输出紧凑 RGBA 缓冲供 OpenVR D3D11 GPU 乒乓上传或 SetOverlayRaw 提交。
 /// </summary>
 public sealed class VrHudRenderer : IDisposable
 {
@@ -20,6 +22,14 @@ public sealed class VrHudRenderer : IDisposable
     private int _width;
     private int _height;
     private long _shrinkEligibleSinceMs;
+
+    private Bitmap? _subBitmap;
+    private byte[] _subRgba = [];
+    private GCHandle _subPinned;
+    private int _subWidth;
+    private int _subHeight;
+
+    private AvatarCacheService? _fallbackAvatarCache;
 
     private const float PadX = 14f;
     private const float PadTop = 12f;
@@ -34,6 +44,25 @@ public sealed class VrHudRenderer : IDisposable
     private const int HeightBucketPx = 64;
     private const int MaxTextureHeight = 2048;
 
+    // 抢占式头像卡片尺寸参数（常驻态清晰易辨；激活态紧凑停靠，避免侵入中心准星区）
+    private const float AmbientAvatarW = 112f;
+    private const float AmbientAvatarH = 146f;
+    private const float AmbientAvatarGap = 10f;
+    private const float ActiveRadioW = 626f;
+    private const float ActiveDockGap = 10f;
+    private const float ActiveHorizAvatarW = 76f;
+    private const float ActiveHorizAvatarH = 104f;
+    private const float ActiveHorizAvatarGap = 6f;
+    private const float ActiveVertAvatarW = 80f;
+    private const float ActiveVertAvatarH = 106f;
+    private const float ActiveVertAvatarGap = 6f;
+
+    // 中下方 COD 滚动字幕表面参数
+    public const int SubtitleSurfaceWidth = 1080;
+    public const int SubtitleSurfaceHeight = 196;
+    private const float SubtitleRowStep = 38f;
+    private const float SubtitleTopMargin = 26f;
+
     private readonly Font _fontSmall;
     private readonly Font _fontChannelSub;
     private readonly Font _fontChannelMain;
@@ -41,9 +70,16 @@ public sealed class VrHudRenderer : IDisposable
     private readonly Font _fontSpeaker;
     private readonly Font _fontHintKey;
     private readonly Font _fontHintLabel;
+    private readonly Font _fontAvatarName;
+    private readonly Font _fontAvatarNameCompact;
+    private readonly Font _fontSubtitleTag;
+    private readonly Font _fontSubtitleName;
+    private readonly Font _fontSubtitleBody;
     private readonly StringFormat _fmtNear;
     private readonly StringFormat _fmtCenter;
     private readonly StringFormat _fmtTypographic;
+    private readonly StringFormat _fmtSubtitle;
+    private readonly StringFormat _fmtSubtitleBody;
     private readonly SolidBrush _scratchBrush = new(Color.White);
     private readonly Pen _scratchPen = new(Color.White, 1f);
 
@@ -59,6 +95,10 @@ public sealed class VrHudRenderer : IDisposable
     public int Height => _height;
     public IntPtr BufferPtr => _pinned.IsAllocated ? _pinned.AddrOfPinnedObject() : IntPtr.Zero;
 
+    public int SubtitleWidth => _subWidth;
+    public int SubtitleHeight => _subHeight;
+    public IntPtr SubtitleBufferPtr => _subPinned.IsAllocated ? _subPinned.AddrOfPinnedObject() : IntPtr.Zero;
+
     public VrHudRenderer()
     {
         _fontSmall = new Font("Microsoft YaHei UI", 13.5f, FontStyle.Regular, GraphicsUnit.Pixel);
@@ -68,6 +108,11 @@ public sealed class VrHudRenderer : IDisposable
         _fontSpeaker = new Font("Microsoft YaHei UI", 16f, FontStyle.Regular, GraphicsUnit.Pixel);
         _fontHintKey = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold, GraphicsUnit.Pixel);
         _fontHintLabel = new Font("Microsoft YaHei UI", 13.5f, FontStyle.Regular, GraphicsUnit.Pixel);
+        _fontAvatarName = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold, GraphicsUnit.Pixel);
+        _fontAvatarNameCompact = new Font("Microsoft YaHei UI", 11.5f, FontStyle.Bold, GraphicsUnit.Pixel);
+        _fontSubtitleTag = new Font("Microsoft YaHei UI", 17f, FontStyle.Bold, GraphicsUnit.Pixel);
+        _fontSubtitleName = new Font("Microsoft YaHei UI", 17.5f, FontStyle.Bold, GraphicsUnit.Pixel);
+        _fontSubtitleBody = new Font("Microsoft YaHei UI", 18f, FontStyle.Regular, GraphicsUnit.Pixel);
         _fmtNear = new StringFormat(StringFormatFlags.NoWrap)
         {
             Trimming = StringTrimming.EllipsisCharacter,
@@ -81,6 +126,14 @@ public sealed class VrHudRenderer : IDisposable
             LineAlignment = StringAlignment.Center,
         };
         _fmtTypographic = (StringFormat)StringFormat.GenericTypographic.Clone();
+        _fmtTypographic.FormatFlags |= StringFormatFlags.NoWrap;
+        _fmtSubtitle = (StringFormat)StringFormat.GenericTypographic.Clone();
+        _fmtSubtitle.FormatFlags |= StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces;
+        _fmtSubtitle.Alignment = StringAlignment.Near;
+        _fmtSubtitle.LineAlignment = StringAlignment.Center;
+        _fmtSubtitle.Trimming = StringTrimming.None;
+        _fmtSubtitleBody = (StringFormat)_fmtSubtitle.Clone();
+        _fmtSubtitleBody.Trimming = StringTrimming.EllipsisCharacter;
     }
 
     private SolidBrush Brush(Color c)
@@ -96,15 +149,29 @@ public sealed class VrHudRenderer : IDisposable
         return _scratchPen;
     }
 
-    /// <summary>计算容纳全部发声人所需的画布高度（不低于基础高度，向上按 64px 桶对齐，防止频繁重建纹理）。</summary>
-    public static int ComputeRequiredHeight(VrHudState state, VrOverlayConfig.HudOverlaySettings cfg)
+    private AvatarCacheService ResolveAvatarCache(AvatarCacheService? provided) =>
+        provided ?? (_fallbackAvatarCache ??= new AvatarCacheService());
+
+    /// <summary>计算容纳全部发声人或竖向停靠头像所需的画布高度（向上按 64px 桶对齐）。</summary>
+    public static int ComputeRequiredHeight(VrHudState state, VrOverlayConfig.HudOverlaySettings cfg, float modeBlend = 1f)
     {
         int baseH = cfg.TextureHeight;
+        if (modeBlend <= 0.01f)
+            return baseH;
+
         int count = state.Speakers.Count;
         float spkH = count == 0
             ? 32f
             : count * SpeakerRowH + (count - 1) * SpeakerRowGap + SpeakerBlockPadV;
-        int needed = (int)MathF.Ceiling(SpeakersStartY + spkH + PadBottom);
+        float neededF = SpeakersStartY + spkH + PadBottom;
+
+        if (state.AvatarsFeatureEnabled && cfg.ActiveAvatarLayout == "vertical" && state.AvatarList.Count > 0)
+        {
+            float vertH = PadTop + AvatarSlotManager.MaxSlots * ActiveVertAvatarH + (AvatarSlotManager.MaxSlots - 1) * ActiveVertAvatarGap + PadBottom;
+            neededF = MathF.Max(neededF, vertH);
+        }
+
+        int needed = (int)MathF.Ceiling(neededF);
         if (needed <= baseH) return baseH;
 
         int extra = needed - baseH;
@@ -112,14 +179,37 @@ public sealed class VrHudRenderer : IDisposable
         return Math.Min(bucketed, MaxTextureHeight);
     }
 
-    /// <summary>渲染 HUD 状态并更新内部 RGBA 缓冲（供 SetOverlayTexture/SetOverlayRaw 提交）。</summary>
-    public void Render(VrHudState state, VrOverlayConfig.HudOverlaySettings cfg)
+    /// <summary>计算主画布所需宽度：激活态横向停靠头像时自动扩展宽度，其余态保持基础宽度。</summary>
+    public static int ComputeRequiredWidth(VrHudState state, VrOverlayConfig.HudOverlaySettings cfg, float modeBlend = 1f)
     {
-        int targetH = ComputeRequiredHeight(state, cfg);
+        int baseW = cfg.TextureWidth;
+        if (!state.AvatarsFeatureEnabled || state.AvatarList.Count == 0 || modeBlend <= 0.01f)
+            return baseW;
+
+        if (cfg.ActiveAvatarLayout == "vertical")
+        {
+            int vertW = (int)MathF.Ceiling(PadX + ActiveRadioW + ActiveDockGap + ActiveVertAvatarW + PadX);
+            return Math.Max(baseW, vertW);
+        }
+
+        // 横向紧凑停靠：电台区(626) + 间距(10) + 3张紧凑卡(76*3 + 6*2 = 240) + 左右留白(28) = 904px
+        int horizW = (int)MathF.Ceiling(
+            PadX + ActiveRadioW + ActiveDockGap
+            + AvatarSlotManager.MaxSlots * ActiveHorizAvatarW
+            + (AvatarSlotManager.MaxSlots - 1) * ActiveHorizAvatarGap + PadX);
+        return Math.Max(baseW, horizW);
+    }
+
+    /// <summary>渲染左上角主 HUD（常驻头像 / 激活完整电台 + 右侧让位头像）。</summary>
+    public void Render(VrHudState state, VrOverlayConfig.HudOverlaySettings cfg, float modeBlend = 1f, AvatarCacheService? avatarCache = null)
+    {
+        float clampedBlend = Math.Clamp(modeBlend, 0f, 1f);
+        int targetW = ComputeRequiredWidth(state, cfg, clampedBlend);
+        int targetH = ComputeRequiredHeight(state, cfg, clampedBlend);
         int chosenH = targetH;
 
-        // 增高立即生效以显示新增发声人；回缩留 1.5s 迟滞避免临界人数波动反复重建 D3D11 纹理
-        if (_bitmap != null && _width == cfg.TextureWidth && targetH < _height)
+        // 增高立即生效；回缩留 1.5s 迟滞避免临界人数波动反复重建 D3D11 纹理
+        if (_bitmap != null && _width == targetW && targetH < _height)
         {
             long now = Environment.TickCount64;
             if (_shrinkEligibleSinceMs == 0) _shrinkEligibleSinceMs = now;
@@ -133,32 +223,126 @@ public sealed class VrHudRenderer : IDisposable
             _shrinkEligibleSinceMs = 0;
         }
 
-        EnsureSurface(cfg.TextureWidth, chosenH);
+        EnsureSurface(targetW, chosenH);
         using (var g = Graphics.FromImage(_bitmap!))
         {
-            DrawScene(g, state, cfg, _width, _height);
+            DrawPrimaryScene(g, state, cfg, _width, _height, clampedBlend, ResolveAvatarCache(avatarCache));
         }
-        ConvertBgraToRgba();
+        ConvertBgraToRgba(_bitmap!, _rgba, _width, _height);
     }
 
-    /// <summary>导出当前 HUD 画面为 PNG（供无头显离屏视觉验收）。</summary>
-    public void RenderToPng(VrHudState state, VrOverlayConfig.HudOverlaySettings cfg, string outputPath)
+    /// <summary>渲染中下方 COD 滚动字幕独立表面。</summary>
+    public void RenderSubtitles(VrHudState state, VrOverlayConfig.HudOverlaySettings cfg)
     {
-        int targetH = ComputeRequiredHeight(state, cfg);
-        EnsureSurface(cfg.TextureWidth, targetH);
+        EnsureSubtitleSurface(SubtitleSurfaceWidth, SubtitleSurfaceHeight);
+        using (var g = Graphics.FromImage(_subBitmap!))
+        {
+            DrawSubtitleScene(g, state, cfg, _subWidth, _subHeight);
+        }
+        ConvertBgraToRgba(_subBitmap!, _subRgba, _subWidth, _subHeight);
+    }
+
+    /// <summary>导出单张主 HUD 表面 PNG（兼容旧 --render-hud 调用）。</summary>
+    public void RenderToPng(VrHudState state, VrOverlayConfig.HudOverlaySettings cfg, string outputPath, float modeBlend = 1f, AvatarCacheService? avatarCache = null)
+    {
+        int targetW = ComputeRequiredWidth(state, cfg, modeBlend);
+        int targetH = ComputeRequiredHeight(state, cfg, modeBlend);
+        EnsureSurface(targetW, targetH);
         using (var g = Graphics.FromImage(_bitmap!))
         {
-            DrawScene(g, state, cfg, _width, _height);
+            DrawPrimaryScene(g, state, cfg, _width, _height, modeBlend, ResolveAvatarCache(avatarCache));
         }
+        SaveBitmapPng(_bitmap!, outputPath);
+    }
+
+    /// <summary>
+    /// 导出 1680×960 模拟 VR 目镜全景验收图：
+    /// 同屏合成左上角主 HUD（常驻或激活态 + 头像）与中下方 COD 滚动字幕，并附极淡中心准星十字参考，
+    /// 便于离线肉眼校验无重叠、无裁切、不侵入中心准星区。
+    /// </summary>
+    public void RenderVisorPreviewToPng(
+        VrHudState state,
+        VrOverlayConfig.HudOverlaySettings cfg,
+        bool activeMode,
+        string outputPath,
+        AvatarCacheService? avatarCache = null)
+    {
+        float modeBlend = activeMode ? 1f : 0f;
+        var cache = ResolveAvatarCache(avatarCache);
+        Render(state, cfg, modeBlend, cache);
+        RenderSubtitles(state, cfg);
+
+        const int previewW = 1680;
+        const int previewH = 960;
+        using var canvas = new Bitmap(previewW, previewH, PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(canvas))
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            g.Clear(Color.FromArgb(255, 13, 18, 21));
+
+            // 模拟夜战目镜微暗背景网格与中心准星参考（确认 HUD 与头像绝不侵入中心准星）
+            using (var gridPen = new Pen(Color.FromArgb(22, 120, 170, 155), 1f))
+            {
+                for (int gx = 0; gx < previewW; gx += 80) g.DrawLine(gridPen, gx, 0, gx, previewH);
+                for (int gy = 0; gy < previewH; gy += 80) g.DrawLine(gridPen, 0, gy, previewW, gy);
+            }
+
+            float cx = previewW * 0.5f;
+            float cy = previewH * 0.5f;
+            using (var crossPen = new Pen(Color.FromArgb(90, 236, 184, 75), 1.5f))
+            {
+                g.DrawEllipse(crossPen, cx - 54f, cy - 54f, 108f, 108f);
+                g.DrawLine(crossPen, cx - 18f, cy, cx - 6f, cy);
+                g.DrawLine(crossPen, cx + 6f, cy, cx + 18f, cy);
+                g.DrawLine(crossPen, cx, cy - 18f, cx, cy - 6f);
+                g.DrawLine(crossPen, cx, cy + 6f, cx, cy + 18f);
+            }
+            DrawTextCentered(g, "CENTER CROSSHAIR SAFE ZONE", _fontSmall, Color.FromArgb(95, 242, 184, 75),
+                new RectangleF(cx - 140f, cy + 58f, 280f, 20f));
+
+            // 缩放比例：将 768px 映射为左侧 ~640px 视口宽度（确保激活态横向停靠头像右边界仍位于中心准星左侧！）
+            float scale = activeMode && cfg.ActiveAvatarLayout == "horizontal" ? 0.80f : 0.86f;
+            float primaryW = _width * scale;
+            float primaryH = _height * scale;
+            if (_bitmap != null)
+            {
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.DrawImage(_bitmap, new RectangleF(32f, 28f, primaryW, primaryH));
+            }
+
+            // 中下方 COD 滚动字幕区
+            if (_subBitmap != null && state.SubtitlesFeatureEnabled && state.SubtitleList.Count > 0)
+            {
+                float subW = Math.Min(previewW - 80f, _subWidth * 1.02f);
+                float subH = _subHeight * 1.02f;
+                float subX = (previewW - subW) * 0.5f;
+                float subY = previewH - subH - 26f;
+                g.DrawImage(_subBitmap, new RectangleF(subX, subY, subW, subH));
+            }
+
+            // 右上角预览模式标识
+            string modeLabel = activeMode
+                ? $"VR VISOR PREVIEW // ACTIVE MODE ({cfg.ActiveAvatarLayout.ToUpperInvariant()})"
+                : "VR VISOR PREVIEW // AMBIENT MODE (COMBAT IDLE)";
+            DrawText(g, modeLabel, _fontBadge, Color.FromArgb(170, TacGreen),
+                new RectangleF(previewW - 460f, 18f, 430f, 24f));
+        }
+
+        SaveBitmapPng(canvas, outputPath);
+    }
+
+    private static void SaveBitmapPng(Bitmap bmp, string outputPath)
+    {
         string? dir = Path.GetDirectoryName(Path.GetFullPath(outputPath));
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-        _bitmap!.Save(outputPath, ImageFormat.Png);
+        bmp.Save(outputPath, ImageFormat.Png);
     }
 
     private void EnsureSurface(int width, int height)
     {
         if (_bitmap != null && _width == width && _height == height) return;
-        ReleaseSurface();
+        ReleasePrimarySurface();
         _width = width;
         _height = height;
         _bitmap = new Bitmap(width, height, PixelFormat.Format32bppArgb);
@@ -166,7 +350,25 @@ public sealed class VrHudRenderer : IDisposable
         _pinned = GCHandle.Alloc(_rgba, GCHandleType.Pinned);
     }
 
-    private void DrawScene(Graphics g, VrHudState s, VrOverlayConfig.HudOverlaySettings cfg, int w, int h)
+    private void EnsureSubtitleSurface(int width, int height)
+    {
+        if (_subBitmap != null && _subWidth == width && _subHeight == height) return;
+        ReleaseSubtitleSurface();
+        _subWidth = width;
+        _subHeight = height;
+        _subBitmap = new Bitmap(width, height, PixelFormat.Format32bppArgb);
+        _subRgba = new byte[width * height * 4];
+        _subPinned = GCHandle.Alloc(_subRgba, GCHandleType.Pinned);
+    }
+
+    private void DrawPrimaryScene(
+        Graphics g,
+        VrHudState s,
+        VrOverlayConfig.HudOverlaySettings cfg,
+        int w,
+        int h,
+        float modeBlend,
+        AvatarCacheService avatarCache)
     {
         g.CompositingMode = CompositingMode.SourceCopy;
         g.Clear(Color.Transparent);
@@ -174,41 +376,229 @@ public sealed class VrHudRenderer : IDisposable
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
 
-        int backdropAlpha = (int)Math.Clamp(MathF.Round(cfg.PanelBackdropAlpha * 255f), 0f, 245f);
-        float contentW = w - PadX * 2f;
+        float t = SmoothStep(modeBlend);
+        int baseBackdropAlpha = (int)Math.Clamp(MathF.Round(cfg.PanelBackdropAlpha * 255f), 0f, 245f);
+        bool hasAvatars = s.AvatarsFeatureEnabled && s.AvatarList.Count > 0;
+        float radioW = hasAvatars ? ActiveRadioW : (w - PadX * 2f);
 
         // ══════════════════════════════════════════════════════════════════
-        // 模块 1（顶部固定）：频道信息区（滚轮三行 + 已监听频道色标条）
+        // 激活态完整电台 HUD（仅在 modeBlend > 0.01 时淡入绘制）
         // ══════════════════════════════════════════════════════════════════
-        var chanRect = new RectangleF(PadX, PadTop, contentW, ChannelBlockH);
-        Color frameAccent = s.EmergencyMuted ? TacRed
-            : s.Transmitting ? TacRed
-            : s.TxConnecting || s.IsTemporaryBorrow ? TacAmber
-            : s.Connected ? TacGreen : TextMuted;
+        if (t > 0.01f)
+        {
+            int radioBackdropA = (int)MathF.Round(baseBackdropAlpha * t);
 
-        DrawTacticalBlock(g, chanRect, backdropAlpha, frameAccent, cornerSize: 12f);
-        DrawChannelModule(g, s, chanRect);
+            var chanRect = new RectangleF(PadX, PadTop, radioW, ChannelBlockH);
+            Color rawAccent = s.EmergencyMuted ? TacRed
+                : s.Transmitting ? TacRed
+                : s.TxConnecting || s.IsTemporaryBorrow ? TacAmber
+                : s.Connected ? TacGreen : TextMuted;
+            Color frameAccent = WithAlpha(rawAccent, t);
+
+            DrawTacticalBlock(g, chanRect, radioBackdropA, frameAccent, cornerSize: 12f);
+            DrawChannelModule(g, s, chanRect, t);
+
+            var hintRect = new RectangleF(PadX, chanRect.Bottom + BlockGap, radioW, HintBlockH);
+            DrawHintsModule(g, s, cfg, hintRect, radioBackdropA, t);
+
+            float spkY = hintRect.Bottom + BlockGap;
+            float spkAvailH = Math.Max(48f, h - PadBottom - spkY);
+            DrawSpeakersModule(g, s, new RectangleF(PadX, spkY, radioW, spkAvailH), radioBackdropA, t);
+        }
 
         // ══════════════════════════════════════════════════════════════════
-        // 模块 2（紧贴频道区下方）：游戏式动态操作提示条（不再悬空在最底部）
+        // 抢占式头像区（最多 3 个）：
+        // - 常驻态（t=0）：左上角从左往右排列，无人说话完全隐藏
+        // - 激活态（t=1）：平滑让位停靠在电台 HUD 右侧、顶部对齐（支持横向/竖向）
         // ══════════════════════════════════════════════════════════════════
-        var hintRect = new RectangleF(PadX, chanRect.Bottom + BlockGap, contentW, HintBlockH);
-        DrawHintsModule(g, s, cfg, hintRect, backdropAlpha);
+        if (hasAvatars)
+        {
+            bool verticalDock = cfg.ActiveAvatarLayout == "vertical";
+            float dockX = PadX + radioW + ActiveDockGap;
+            var cards = s.AvatarList;
 
-        // ══════════════════════════════════════════════════════════════════
-        // 模块 3（自由向下延伸，无人数硬上限）：实时发声列表
-        // ══════════════════════════════════════════════════════════════════
-        float spkY = hintRect.Bottom + BlockGap;
-        float spkAvailH = Math.Max(48f, h - PadBottom - spkY);
-        DrawSpeakersModule(g, s, new RectangleF(PadX, spkY, contentW, spkAvailH), backdropAlpha);
+            for (int i = 0; i < cards.Count; i++)
+            {
+                var card = cards[i];
+                if (card.Alpha <= 0.01f) continue;
+
+                float ambX = PadX + card.VisualSlotPos * (AmbientAvatarW + AmbientAvatarGap);
+                float ambY = PadTop;
+
+                float actW = verticalDock ? ActiveVertAvatarW : ActiveHorizAvatarW;
+                float actH = verticalDock ? ActiveVertAvatarH : ActiveHorizAvatarH;
+                float actX = verticalDock
+                    ? dockX
+                    : dockX + card.VisualSlotPos * (ActiveHorizAvatarW + ActiveHorizAvatarGap);
+                float actY = verticalDock
+                    ? PadTop + card.VisualSlotPos * (ActiveVertAvatarH + ActiveVertAvatarGap)
+                    : PadTop;
+
+                float cx = Lerp(ambX, actX, t);
+                float cy = Lerp(ambY, actY, t);
+                float cw = Lerp(AmbientAvatarW, actW, t);
+                float ch = Lerp(AmbientAvatarH, actH, t);
+
+                DrawAvatarCard(g, new RectangleF(cx, cy, cw, ch), card, baseBackdropAlpha, compact: t > 0.5f, avatarCache);
+            }
+        }
     }
 
-    private void DrawChannelModule(Graphics g, VrHudState s, RectangleF rect)
+    private void DrawAvatarCard(
+        Graphics g,
+        RectangleF rect,
+        VrHudAvatarCard card,
+        int baseBackdropAlpha,
+        bool compact,
+        AvatarCacheService avatarCache)
+    {
+        float alpha = Math.Clamp(card.Alpha, 0f, 1f);
+        int bgA = (int)Math.Clamp(MathF.Round(baseBackdropAlpha * alpha * 0.96f), 0f, 245f);
+        Color borderColor = WithAlpha(card.ChannelColor, alpha * (card.IsSpeaking ? 0.95f : 0.62f));
+
+        // 暗黑战术半透明衬底
+        g.FillRectangle(Brush(Color.FromArgb(bgA, 10, 15, 13)), rect);
+
+        // 频道标识色细边框 + 四角战术角标
+        g.DrawRectangle(Pen(WithAlpha(card.ChannelColor, alpha * 0.45f), 1f), rect.X, rect.Y, rect.Width, rect.Height);
+        float c = compact ? 6f : 8f;
+        var cornerPen = Pen(borderColor, compact ? 1.6f : 2f);
+        float x0 = rect.X, y0 = rect.Y, x1 = rect.Right, y1 = rect.Bottom;
+        g.DrawLine(cornerPen, x0, y0, x0 + c, y0); g.DrawLine(cornerPen, x0, y0, x0, y0 + c);
+        g.DrawLine(cornerPen, x1, y0, x1 - c, y0); g.DrawLine(cornerPen, x1, y0, x1, y0 + c);
+        g.DrawLine(cornerPen, x0, y1, x0 + c, y1); g.DrawLine(cornerPen, x0, y1, x0, y1 - c);
+        g.DrawLine(cornerPen, x1, y1, x1 - c, y1); g.DrawLine(cornerPen, x1, y1, x1, y1 - c);
+
+        // 方形战术头像区域（居中偏上）
+        float pad = compact ? 5f : 7f;
+        float rmsBarH = compact ? 3.5f : 4f;
+        float nameH = compact ? 18f : 22f;
+        float maxImgSide = MathF.Min(rect.Width - pad * 2f, rect.Height - pad * 2f - nameH - rmsBarH - 2f);
+        float imgSide = MathF.Max(24f, maxImgSide);
+        float imgX = rect.X + (rect.Width - imgSide) * 0.5f;
+        float imgY = rect.Y + pad;
+        var imgRect = new RectangleF(imgX, imgY, imgSide, imgSide);
+
+        avatarCache.DrawAvatar(g, imgRect, card.AvatarHash, card.Callsign, card.ChannelColor, alpha);
+
+        // 极淡水平扫描线质感（增强战术 HUD 目镜沉浸感）
+        var scanPen = Pen(Color.FromArgb((int)MathF.Round(38 * alpha), 0, 8, 6), 1f);
+        for (float sy = imgRect.Top + 2f; sy < imgRect.Bottom; sy += 3f)
+            g.DrawLine(scanPen, imgRect.Left, sy, imgRect.Right, sy);
+
+        // 头像内框微弱高光边
+        g.DrawRectangle(Pen(WithAlpha(card.ChannelColor, alpha * 0.72f), 1f),
+            imgRect.X, imgRect.Y, imgRect.Width, imgRect.Height);
+
+        // 左上角极小实时发声频道色标点
+        if (card.IsSpeaking)
+        {
+            float dot = compact ? 5f : 6f;
+            g.FillRectangle(Brush(WithAlpha(card.ChannelColor, alpha)), imgRect.X + 3f, imgRect.Y + 3f, dot, dot);
+        }
+
+        // 底部呼号
+        float nameY = imgRect.Bottom + 2f;
+        var nameRect = new RectangleF(rect.X + 3f, nameY, rect.Width - 6f, nameH);
+        Color nameCol = WithAlpha(card.IsSpeaking ? TextBright : TextDim, alpha);
+        DrawTextCentered(g, card.Callsign, compact ? _fontAvatarNameCompact : _fontAvatarName, nameCol, nameRect);
+
+        // 底部极细实时 RMS 音量条（分辨 3 人中此刻谁在发声）
+        var rmsTrack = new RectangleF(rect.X + 3f, rect.Bottom - rmsBarH - 2f, rect.Width - 6f, rmsBarH);
+        g.FillRectangle(Brush(Color.FromArgb((int)MathF.Round(75 * alpha), 255, 255, 255)), rmsTrack);
+        float rms = Math.Clamp(card.RmsLevel, 0f, 1f);
+        if (rms > 0.01f)
+        {
+            float fillW = MathF.Max(3f, rmsTrack.Width * rms);
+            int r = (int)(card.ChannelColor.R + (255 - card.ChannelColor.R) * rms * 0.35f);
+            int gr = (int)(card.ChannelColor.G + (255 - card.ChannelColor.G) * rms * 0.35f);
+            int b = (int)(card.ChannelColor.B + (255 - card.ChannelColor.B) * rms * 0.35f);
+            g.FillRectangle(Brush(Color.FromArgb((int)MathF.Round(240 * alpha), r, gr, b)),
+                rmsTrack.X, rmsTrack.Y, fillW, rmsTrack.Height);
+        }
+    }
+
+    private void DrawSubtitleScene(Graphics g, VrHudState s, VrOverlayConfig.HudOverlaySettings cfg, int w, int h)
+    {
+        g.CompositingMode = CompositingMode.SourceCopy;
+        g.Clear(Color.Transparent);
+        g.CompositingMode = CompositingMode.SourceOver;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+
+        if (!s.SubtitlesFeatureEnabled || s.SubtitleList.Count == 0) return;
+
+        var lines = s.SubtitleList;
+        for (int i = 0; i < lines.Count; i++)
+        {
+            var line = lines[i];
+            float y = SubtitleTopMargin + line.VisualRowIndex * SubtitleRowStep;
+            if (y < -SubtitleRowStep || y > h) continue;
+
+            // 上下边界软裁切淡出，让滚出/滚入无生硬切边
+            float edgeAlpha = 1f;
+            if (y < 14f) edgeAlpha = Math.Clamp((y + 12f) / 26f, 0f, 1f);
+            else if (y > h - 36f) edgeAlpha = Math.Clamp((h - y) / 36f, 0f, 1f);
+
+            float alpha = Math.Clamp(line.Alpha * edgeAlpha, 0f, 1f);
+            if (alpha <= 0.02f) continue;
+
+            string tagPart = "[" + Truncate(line.ChannelName, 8) + "] ";
+            string namePart = Truncate(line.SenderName, 14) + "：";
+            string bodyPart = line.Text;
+
+            float tagW = MathF.Ceiling(g.MeasureString(tagPart, _fontSubtitleTag, 1600, _fmtSubtitle).Width) + 2f;
+            float nameW = MathF.Ceiling(g.MeasureString(namePart, _fontSubtitleName, 1600, _fmtSubtitle).Width) + 2f;
+            float maxBodyW = MathF.Max(160f, w - 44f - tagW - nameW);
+            float rawBodyW = MathF.Ceiling(g.MeasureString(bodyPart, _fontSubtitleBody, 1600, _fmtSubtitle).Width) + 4f;
+            float bodyW = MathF.Min(rawBodyW, maxBodyW);
+
+            float totalTextW = tagW + nameW + bodyW;
+            float padH = 14f;
+            float pillW = MathF.Min(w - 16f, totalTextW + padH * 2f);
+            float pillH = 32f;
+            float pillX = (w - pillW) * 0.5f;
+            var pillRect = new RectangleF(pillX, y, pillW, pillH);
+
+            // 去大边框：仅绘制紧贴文字宽度的极淡半透明局部底条 + 左侧 3px 频道色细标
+            int pillBgA = (int)Math.Clamp(MathF.Round(118f * alpha), 0f, 160f);
+            g.FillRectangle(Brush(Color.FromArgb(pillBgA, 6, 10, 9)), pillRect);
+            g.FillRectangle(Brush(WithAlpha(line.ChannelColor, alpha * 0.92f)), pillRect.X, pillRect.Y + 4f, 3f, pillRect.Height - 8f);
+
+            float tx = pillRect.X + padH;
+            DrawOutlinedText(g, tagPart, _fontSubtitleTag, WithAlpha(line.ChannelColor, alpha), alpha,
+                new RectangleF(tx, pillRect.Y, tagW + 2f, pillRect.Height), _fmtSubtitle);
+            tx += tagW;
+
+            DrawOutlinedText(g, namePart, _fontSubtitleName, WithAlpha(TextBright, alpha), alpha,
+                new RectangleF(tx, pillRect.Y, nameW + 2f, pillRect.Height), _fmtSubtitle);
+            tx += nameW;
+
+            Color bodyColor = line.IsFinal
+                ? Color.FromArgb((int)MathF.Round(250 * alpha), 248, 252, 250)
+                : Color.FromArgb((int)MathF.Round(240 * alpha), 226, 244, 236);
+            DrawOutlinedText(g, bodyPart, _fontSubtitleBody, bodyColor, alpha,
+                new RectangleF(tx, pillRect.Y, MathF.Max(40f, pillRect.Right - padH - tx + 2f), pillRect.Height), _fmtSubtitleBody);
+        }
+    }
+
+    private void DrawOutlinedText(Graphics g, string text, Font font, Color fg, float alpha, RectangleF bounds, StringFormat fmt)
+    {
+        if (bounds.Width <= 2f || bounds.Height <= 2f) return;
+        Color outline = Color.FromArgb((int)Math.Clamp(MathF.Round(215f * alpha), 0f, 235f), 0, 0, 0);
+        var ob = Brush(outline);
+        g.DrawString(text, font, ob, new RectangleF(bounds.X - 1f, bounds.Y, bounds.Width, bounds.Height), fmt);
+        g.DrawString(text, font, ob, new RectangleF(bounds.X + 1f, bounds.Y, bounds.Width, bounds.Height), fmt);
+        g.DrawString(text, font, ob, new RectangleF(bounds.X, bounds.Y - 1f, bounds.Width, bounds.Height), fmt);
+        g.DrawString(text, font, ob, new RectangleF(bounds.X, bounds.Y + 1.2f, bounds.Width, bounds.Height), fmt);
+        g.DrawString(text, font, Brush(fg), bounds, fmt);
+    }
+
+    private void DrawChannelModule(Graphics g, VrHudState s, RectangleF rect, float alphaScale)
     {
         float x = rect.X + 18f;
         float w = rect.Width - 36f;
 
-        // 顶部微字状态眉标
         string statusTag = !s.Connected ? "VTR // OFFLINE"
             : s.EmergencyMuted ? "VTR // EMERGENCY MUTE"
             : s.TxConnecting ? (s.IsTemporaryBorrow ? "VTR // TEMP CONNECTING" : "VTR // CONNECTING")
@@ -218,85 +608,80 @@ public sealed class VrHudRenderer : IDisposable
             : s.Transmitting ? "VTR // TRANSMITTING"
             : s.OpenMic ? "VTR // OPEN MIC"
             : "VTR // COMMS STANDBY";
-        Color statusColor = !s.Connected ? TextMuted
+        Color statusColor = WithAlpha(!s.Connected ? TextMuted
             : s.EmergencyMuted || s.Transmitting ? TacRed
-            : s.OpenMic || s.TxConnecting || s.IsTemporaryBorrow ? TacAmber : Color.FromArgb(180, TacGreen);
+            : s.OpenMic || s.TxConnecting || s.IsTemporaryBorrow ? TacAmber : Color.FromArgb(180, TacGreen), alphaScale);
         DrawText(g, statusTag, _fontSmall, statusColor, new RectangleF(x, rect.Y + 7f, w * 0.78f, 18f));
 
-        // 滚轮第 1 行：上一频道（暗色小字）
         string prevText = string.IsNullOrEmpty(s.PrevChannelName) ? "▲  —" : "▲  " + s.PrevChannelName;
-        DrawText(g, prevText, _fontChannelSub, TextMuted, new RectangleF(x + 12f, rect.Y + 26f, w - 120f, 22f));
+        DrawText(g, prevText, _fontChannelSub, WithAlpha(TextMuted, alphaScale), new RectangleF(x + 12f, rect.Y + 26f, w - 120f, 22f));
 
-        // 滚轮第 2 行：当前发射频道（高亮大字 + 左侧频道色条 + 右侧 TX/连接中/TMP/MUTE 徽章）
         float mainY = rect.Y + 50f;
         float mainH = 40f;
-        Color barColor = s.Transmitting ? TacRed : s.TxConnecting ? TacAmber : s.CurrentChannelColor;
+        Color barColor = WithAlpha(s.Transmitting ? TacRed : s.TxConnecting ? TacAmber : s.CurrentChannelColor, alphaScale);
         g.FillRectangle(Brush(barColor), x, mainY + 4f, 4.5f, mainH - 8f);
 
         bool wideOpenMicBadge = s.OpenMic && !s.EmergencyMuted && !s.IsTemporaryBorrow;
         float badgeW = wideOpenMicBadge ? 124f : 82f;
         float badgeReserve = badgeW + 14f;
         string currentTitle = string.IsNullOrEmpty(s.CurrentChannelName) ? "无发射目标" : s.CurrentChannelName;
-        Color titleColor = !s.Connected ? TextDim
+        Color titleColor = WithAlpha(!s.Connected ? TextDim
             : s.Transmitting ? Color.FromArgb(255, 248, 248)
             : s.TxConnecting ? TacAmber
-            : TextBright;
+            : TextBright, alphaScale);
         DrawText(g, currentTitle, _fontChannelMain, titleColor, new RectangleF(x + 14f, mainY, w - badgeReserve - 16f, mainH));
 
-        // 右侧 TX / 自由麦 / 连接中 / TMP / MUTE 徽章
         float badgeX = rect.Right - 18f - badgeW;
         float badgeY = mainY + 6f;
         var badgeRect = new RectangleF(badgeX, badgeY, badgeW, 28f);
         if (s.EmergencyMuted)
         {
-            DrawBadge(g, badgeRect, "MUTE", TacRed, filled: true);
+            DrawBadge(g, badgeRect, "MUTE", WithAlpha(TacRed, alphaScale), filled: true, alphaScale);
         }
         else if (s.TxConnecting)
         {
-            DrawBadge(g, badgeRect, wideOpenMicBadge ? "自由麦·连" : "连接中", TacAmber, filled: true);
+            DrawBadge(g, badgeRect, wideOpenMicBadge ? "自由麦·连" : "连接中", WithAlpha(TacAmber, alphaScale), filled: true, alphaScale);
         }
         else if (s.Transmitting)
         {
             if (s.IsTemporaryBorrow)
-                DrawBadge(g, badgeRect, "TX·临", TacRed, filled: true);
+                DrawBadge(g, badgeRect, "TX·临", WithAlpha(TacRed, alphaScale), filled: true, alphaScale);
             else if (s.OpenMic)
             {
-                g.FillRectangle(Brush(TacRed), badgeRect);
-                g.DrawRectangle(Pen(TacAmber, 2f), badgeRect.X, badgeRect.Y, badgeRect.Width, badgeRect.Height);
-                DrawTextCentered(g, "TX · 自由麦", _fontBadge, Color.White, badgeRect);
+                g.FillRectangle(Brush(WithAlpha(TacRed, alphaScale)), badgeRect);
+                g.DrawRectangle(Pen(WithAlpha(TacAmber, alphaScale), 2f), badgeRect.X, badgeRect.Y, badgeRect.Width, badgeRect.Height);
+                DrawTextCentered(g, "TX · 自由麦", _fontBadge, WithAlpha(Color.White, alphaScale), badgeRect);
             }
             else
-                DrawBadge(g, badgeRect, "● TX", TacRed, filled: true);
+                DrawBadge(g, badgeRect, "● TX", WithAlpha(TacRed, alphaScale), filled: true, alphaScale);
         }
         else if (s.IsTemporaryBorrow)
         {
-            DrawBadge(g, badgeRect, "TMP", TacAmber, filled: false);
+            DrawBadge(g, badgeRect, "TMP", WithAlpha(TacAmber, alphaScale), filled: false, alphaScale);
         }
         else if (s.OpenMic)
         {
-            DrawBadge(g, badgeRect, "自由麦", TacAmber, filled: true);
+            DrawBadge(g, badgeRect, "自由麦", WithAlpha(TacAmber, alphaScale), filled: true, alphaScale);
         }
         else if (s.Connected && !string.IsNullOrEmpty(s.CurrentChannelId))
         {
-            DrawBadge(g, badgeRect, s.CurrentIsBroadcast ? "BCST" : "RX", s.CurrentIsBroadcast ? TacAmber : Color.FromArgb(160, TacGreen), filled: false);
+            DrawBadge(g, badgeRect, s.CurrentIsBroadcast ? "BCST" : "RX",
+                WithAlpha(s.CurrentIsBroadcast ? TacAmber : Color.FromArgb(160, TacGreen), alphaScale), filled: false, alphaScale);
         }
 
-        // 滚轮第 3 行：下一频道（暗色小字）
         string nextText = string.IsNullOrEmpty(s.NextChannelName) ? "▼  —" : "▼  " + s.NextChannelName;
-        DrawText(g, nextText, _fontChannelSub, TextMuted, new RectangleF(x + 12f, rect.Y + 92f, w - 120f, 22f));
+        DrawText(g, nextText, _fontChannelSub, WithAlpha(TextMuted, alphaScale), new RectangleF(x + 12f, rect.Y + 92f, w - 120f, 22f));
 
-        // 细分隔线
-        g.DrawLine(Pen(Color.FromArgb(55, 160, 195, 175), 1f), x, rect.Y + 118f, rect.Right - 18f, rect.Y + 118f);
+        g.DrawLine(Pen(Color.FromArgb((int)(55 * alphaScale), 160, 195, 175), 1f), x, rect.Y + 118f, rect.Right - 18f, rect.Y + 118f);
 
-        // 底部紧凑监听频道列表（带频道标识色）
-        DrawListeningStrip(g, s.ListeningChannels, new RectangleF(x, rect.Y + 123f, w, 24f));
+        DrawListeningStrip(g, s.ListeningChannels, new RectangleF(x, rect.Y + 123f, w, 24f), alphaScale);
     }
 
-    private void DrawListeningStrip(Graphics g, IReadOnlyList<VrHudChannelChip> channels, RectangleF area)
+    private void DrawListeningStrip(Graphics g, IReadOnlyList<VrHudChannelChip> channels, RectangleF area, float alphaScale)
     {
         if (channels.Count == 0)
         {
-            DrawText(g, "监听频道：无", _fontSmall, TextMuted, area);
+            DrawText(g, "监听频道：无", _fontSmall, WithAlpha(TextMuted, alphaScale), area);
             return;
         }
 
@@ -313,30 +698,28 @@ public sealed class VrHudRenderer : IDisposable
             float textW = MeasureWidth(g, label, _fontSmall);
             float chipW = textW + 22f;
 
-            // 预留 "+N" 省略指示位
             int remaining = channels.Count - i;
             float reserve = remaining > 1 ? 38f : 0f;
             if (cx + chipW + reserve > maxRight && shown > 0)
             {
-                DrawText(g, $"+{remaining}", _fontSmall, TextDim, new RectangleF(cx + 2f, area.Y, maxRight - cx, area.Height));
+                DrawText(g, $"+{remaining}", _fontSmall, WithAlpha(TextDim, alphaScale), new RectangleF(cx + 2f, area.Y, maxRight - cx, area.Height));
                 break;
             }
 
             var chipRect = new RectangleF(cx, area.Y + 1f, Math.Min(chipW, maxRight - cx), area.Height - 2f);
             Color fill = ch.IsTransmit
-                ? Color.FromArgb(55, ch.AccentColor.R, ch.AccentColor.G, ch.AccentColor.B)
-                : Color.FromArgb(26, 255, 255, 255);
+                ? Color.FromArgb((int)(55 * alphaScale), ch.AccentColor.R, ch.AccentColor.G, ch.AccentColor.B)
+                : Color.FromArgb((int)(26 * alphaScale), 255, 255, 255);
             g.FillRectangle(Brush(fill), chipRect);
 
             if (ch.IsTransmit)
             {
-                g.DrawRectangle(Pen(Color.FromArgb(190, ch.AccentColor), 1f), chipRect.X, chipRect.Y, chipRect.Width, chipRect.Height);
+                g.DrawRectangle(Pen(Color.FromArgb((int)(190 * alphaScale), ch.AccentColor), 1f), chipRect.X, chipRect.Y, chipRect.Width, chipRect.Height);
             }
 
-            // 频道标识色点
-            g.FillRectangle(Brush(ch.AccentColor), chipRect.X + 5f, chipRect.Y + 6f, 4f, chipRect.Height - 12f);
+            g.FillRectangle(Brush(WithAlpha(ch.AccentColor, alphaScale)), chipRect.X + 5f, chipRect.Y + 6f, 4f, chipRect.Height - 12f);
 
-            DrawText(g, label, _fontSmall, ch.IsTransmit ? TextBright : TextDim,
+            DrawText(g, label, _fontSmall, WithAlpha(ch.IsTransmit ? TextBright : TextDim, alphaScale),
                 new RectangleF(chipRect.X + 12f, chipRect.Y, chipRect.Width - 14f, chipRect.Height));
 
             cx += chipRect.Width + 7f;
@@ -344,14 +727,13 @@ public sealed class VrHudRenderer : IDisposable
         }
     }
 
-    private void DrawSpeakersModule(Graphics g, VrHudState s, RectangleF area, int backdropAlpha)
+    private void DrawSpeakersModule(Graphics g, VrHudState s, RectangleF area, int backdropAlpha, float alphaScale)
     {
         if (s.Speakers.Count == 0)
         {
-            // 无发言时仅画一条极薄的静默待机指示，保持大面积透明不遮挡视野。
             var idleRect = new RectangleF(area.X, area.Y, Math.Min(230f, area.Width * 0.42f), 32f);
-            DrawTacticalBlock(g, idleRect, (int)(backdropAlpha * 0.55f), Color.FromArgb(110, TacGreen), cornerSize: 7f);
-            DrawText(g, "RX  ·  静默待机", _fontSmall, TextMuted, new RectangleF(idleRect.X + 14f, idleRect.Y, idleRect.Width - 20f, idleRect.Height));
+            DrawTacticalBlock(g, idleRect, (int)(backdropAlpha * 0.55f), WithAlpha(Color.FromArgb(110, TacGreen), alphaScale), cornerSize: 7f);
+            DrawText(g, "RX  ·  静默待机", _fontSmall, WithAlpha(TextMuted, alphaScale), new RectangleF(idleRect.X + 14f, idleRect.Y, idleRect.Width - 20f, idleRect.Height));
             return;
         }
 
@@ -360,7 +742,7 @@ public sealed class VrHudRenderer : IDisposable
         float blockH = count * SpeakerRowH + (count - 1) * SpeakerRowGap + SpeakerBlockPadV;
         var blockRect = new RectangleF(area.X, area.Y, area.Width, Math.Min(blockH, area.Height));
 
-        DrawTacticalBlock(g, blockRect, backdropAlpha, Color.FromArgb(180, TacGreen), cornerSize: 10f);
+        DrawTacticalBlock(g, blockRect, backdropAlpha, WithAlpha(Color.FromArgb(180, TacGreen), alphaScale), cornerSize: 10f);
 
         float y = blockRect.Y + 7f;
         float x = blockRect.X + 14f;
@@ -369,26 +751,21 @@ public sealed class VrHudRenderer : IDisposable
         for (int i = 0; i < count; i++)
         {
             var sp = s.Speakers[i];
-            float alphaFactor = Math.Clamp(sp.TailAlpha, 0f, 1f);
+            float alphaFactor = Math.Clamp(sp.TailAlpha * alphaScale, 0f, 1f);
             int a255 = (int)MathF.Round(alphaFactor * 255f);
             if (a255 <= 2) continue;
 
             var rowRect = new RectangleF(x, y, w, SpeakerRowH);
             Color accent = Color.FromArgb(a255, sp.ChannelColor.R, sp.ChannelColor.G, sp.ChannelColor.B);
 
-            // 轻微单行衬条
             g.FillRectangle(Brush(Color.FromArgb((int)(34 * alphaFactor), sp.ChannelColor.R, sp.ChannelColor.G, sp.ChannelColor.B)), rowRect);
-
-            // 左侧频道标识色竖条
             g.FillRectangle(Brush(accent), rowRect.X, rowRect.Y + 4f, 3.5f, rowRect.Height - 8f);
 
-            // [频道] 标牌
             string chTag = "[" + Truncate(sp.ChannelName, 6) + "]";
-            float tagW = Math.Clamp(MeasureWidth(g, chTag, _fontSmall) + 10f, 64f, 130f);
+            float tagW = Math.Clamp(MeasureWidth(g, chTag, _fontSmall) + 10f, 64f, 126f);
             DrawText(g, chTag, _fontSmall, accent, new RectangleF(rowRect.X + 10f, rowRect.Y, tagW, rowRect.Height));
 
-            // 呼号
-            float waveW = 116f;
+            float waveW = 110f;
             float nameX = rowRect.X + 10f + tagW + 4f;
             float nameW = Math.Max(60f, rowRect.Right - waveW - 12f - nameX);
             Color nameColor = sp.IsTail
@@ -399,7 +776,6 @@ public sealed class VrHudRenderer : IDisposable
                 : sp.Callsign;
             DrawText(g, displayName, _fontSpeaker, nameColor, new RectangleF(nameX, rowRect.Y, nameW, rowRect.Height));
 
-            // 右侧 8 根动态 RMS 音频波形竖条
             var waveRect = new RectangleF(rowRect.Right - waveW - 4f, rowRect.Y + 5f, waveW, rowRect.Height - 10f);
             DrawWaveformBars(g, waveRect, sp.WaveformBars, accent, alphaFactor, sp.IsTail);
 
@@ -414,7 +790,6 @@ public sealed class VrHudRenderer : IDisposable
         float barW = Math.Max(4f, (area.Width - gap * (n - 1)) / n);
         float centerY = area.Y + area.Height * 0.5f;
 
-        // 中心静噪基线
         g.DrawLine(Pen(Color.FromArgb((int)(70 * alphaFactor), accent.R, accent.G, accent.B), 1f), area.X, centerY, area.Right, centerY);
 
         for (int i = 0; i < n; i++)
@@ -424,7 +799,6 @@ public sealed class VrHudRenderer : IDisposable
             float bx = area.X + i * (barW + gap);
             float by = centerY - bh * 0.5f;
 
-            // 高电平段略偏亮白，增强动态节奏感
             int r = (int)(accent.R + (255 - accent.R) * v * 0.30f);
             int gr = (int)(accent.G + (255 - accent.G) * v * 0.30f);
             int b = (int)(accent.B + (255 - accent.B) * v * 0.30f);
@@ -434,15 +808,15 @@ public sealed class VrHudRenderer : IDisposable
         }
     }
 
-    private void DrawHintsModule(Graphics g, VrHudState s, VrOverlayConfig.HudOverlaySettings cfg, RectangleF rect, int backdropAlpha)
+    private void DrawHintsModule(Graphics g, VrHudState s, VrOverlayConfig.HudOverlaySettings cfg, RectangleF rect, int backdropAlpha, float alphaScale)
     {
         float idleAlpha = cfg.HintIdleAlpha;
         float boost = Math.Clamp(s.HintHighlightProgress, 0f, 1f);
-        float effectiveAlpha = idleAlpha + (1f - idleAlpha) * boost;
+        float effectiveAlpha = (idleAlpha + (1f - idleAlpha) * boost) * alphaScale;
 
         int bgA = (int)MathF.Round(backdropAlpha * (0.62f + 0.38f * boost));
         Color cornerColor = boost > 0.05f
-            ? Color.FromArgb((int)(120 + 135 * boost), TacAmber.R, TacAmber.G, TacAmber.B)
+            ? Color.FromArgb((int)((120 + 135 * boost) * alphaScale), TacAmber.R, TacAmber.G, TacAmber.B)
             : Color.FromArgb((int)(90 * effectiveAlpha), TacGreen.R, TacGreen.G, TacGreen.B);
 
         DrawTacticalBlock(g, rect, bgA, cornerColor, cornerSize: 7f);
@@ -450,28 +824,28 @@ public sealed class VrHudRenderer : IDisposable
         float cx = rect.X + 12f;
         float maxRight = rect.Right - 12f;
         int baseTextA = (int)MathF.Round(effectiveAlpha * 255f);
-        float itemGap = s.Hints.Count >= 5 ? 8f : 12f;
+        float itemGap = s.Hints.Count >= 5 ? 6f : 10f;
 
         foreach (var item in s.Hints)
         {
             bool active = item.Highlighted && boost > 0.05f;
-            int itemA = active ? 255 : baseTextA;
+            int itemA = active ? (int)MathF.Round(255f * alphaScale) : baseTextA;
             string keyChip = item.KeysText;
-            float keyW = MeasureWidth(g, keyChip, _fontHintKey) + 14f;
-            float labelW = MeasureWidth(g, item.ActionLabel, _fontHintLabel) + 12f;
+            float keyW = MeasureWidth(g, keyChip, _fontHintKey) + 12f;
+            float labelW = MeasureWidth(g, item.ActionLabel, _fontHintLabel) + 10f;
             float totalW = keyW + labelW + itemGap;
 
-            if (cx + keyW + 24f > maxRight) break;
+            if (cx + keyW + 20f > maxRight) break;
 
             var keyRect = new RectangleF(cx, rect.Y + 8f, keyW, rect.Height - 16f);
             Color keyBg = active
-                ? Color.FromArgb(220, TacAmber.R, TacAmber.G, TacAmber.B)
+                ? Color.FromArgb((int)(220 * alphaScale), TacAmber.R, TacAmber.G, TacAmber.B)
                 : Color.FromArgb((int)(55 * effectiveAlpha), 140, 210, 175);
             Color keyBorder = active
-                ? TacAmber
+                ? WithAlpha(TacAmber, alphaScale)
                 : Color.FromArgb((int)(145 * effectiveAlpha), TacGreen.R, TacGreen.G, TacGreen.B);
             Color keyFg = active
-                ? Color.FromArgb(255, 16, 20, 18)
+                ? Color.FromArgb((int)(255 * alphaScale), 16, 20, 18)
                 : Color.FromArgb(itemA, TacGreen.R, TacGreen.G, TacGreen.B);
 
             g.FillRectangle(Brush(keyBg), keyRect);
@@ -480,25 +854,22 @@ public sealed class VrHudRenderer : IDisposable
             DrawTextCentered(g, keyChip, _fontHintKey, keyFg, keyRect);
 
             Color lblColor = active
-                ? Color.FromArgb(255, 250, 232, 188)
+                ? Color.FromArgb((int)(255 * alphaScale), 250, 232, 188)
                 : Color.FromArgb(itemA, TextBright.R, TextBright.G, TextBright.B);
             DrawText(g, item.ActionLabel, _fontHintLabel, lblColor,
-                new RectangleF(keyRect.Right + 5f, rect.Y, Math.Min(labelW, maxRight - keyRect.Right - 5f), rect.Height));
+                new RectangleF(keyRect.Right + 4f, rect.Y, Math.Min(labelW, maxRight - keyRect.Right - 4f), rect.Height));
 
             cx += totalW;
         }
     }
 
-    /// <summary>去大边框：仅绘制局部深黑半透明衬底 + 四角战术取景框角标。</summary>
     private void DrawTacticalBlock(Graphics g, RectangleF rect, int backdropAlpha, Color cornerAccent, float cornerSize)
     {
         g.FillRectangle(Brush(Color.FromArgb(Math.Clamp(backdropAlpha, 0, 255), 10, 15, 13)), rect);
 
-        // 极细内部顶边微光，提升夜间层次感
         g.DrawLine(Pen(Color.FromArgb(Math.Min(65, (int)cornerAccent.A), cornerAccent.R, cornerAccent.G, cornerAccent.B), 1f),
             rect.X + cornerSize, rect.Y, rect.Right - cornerSize, rect.Y);
 
-        // 四角 L 形取景框角标
         var pen = Pen(cornerAccent, 2f);
         float x0 = rect.X, y0 = rect.Y, x1 = rect.Right, y1 = rect.Bottom, c = cornerSize;
         g.DrawLine(pen, x0, y0, x0 + c, y0); g.DrawLine(pen, x0, y0, x0, y0 + c);
@@ -507,16 +878,16 @@ public sealed class VrHudRenderer : IDisposable
         g.DrawLine(pen, x1, y1, x1 - c, y1); g.DrawLine(pen, x1, y1, x1, y1 - c);
     }
 
-    private void DrawBadge(Graphics g, RectangleF rect, string text, Color color, bool filled)
+    private void DrawBadge(Graphics g, RectangleF rect, string text, Color color, bool filled, float alphaScale)
     {
         if (filled)
         {
             g.FillRectangle(Brush(color), rect);
-            DrawTextCentered(g, text, _fontBadge, Color.FromArgb(255, 18, 18, 18), rect);
+            DrawTextCentered(g, text, _fontBadge, Color.FromArgb((int)(255 * alphaScale), 18, 18, 18), rect);
         }
         else
         {
-            g.FillRectangle(Brush(Color.FromArgb(40, color.R, color.G, color.B)), rect);
+            g.FillRectangle(Brush(Color.FromArgb((int)(40 * alphaScale), color.R, color.G, color.B)), rect);
             g.DrawRectangle(Pen(color, 1.5f), rect.X, rect.Y, rect.Width, rect.Height);
             DrawTextCentered(g, text, _fontBadge, color, rect);
         }
@@ -533,36 +904,41 @@ public sealed class VrHudRenderer : IDisposable
         g.DrawString(text, font, Brush(color), bounds, _fmtCenter);
     }
 
-    private float MeasureWidth(Graphics g, string text, Font font)
-    {
-        return g.MeasureString(text, font, 1000, _fmtTypographic).Width;
-    }
+    private float MeasureWidth(Graphics g, string text, Font font) =>
+        g.MeasureString(text, font, 1600, _fmtTypographic).Width;
 
     private static string Truncate(string s, int maxChars) =>
         s.Length <= maxChars ? s : s[..Math.Max(1, maxChars - 1)] + "…";
 
-    private unsafe void ConvertBgraToRgba()
+    private static float SmoothStep(float x)
     {
-        if (_bitmap is null) return;
-        var rect = new Rectangle(0, 0, _width, _height);
-        var data = _bitmap.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        float t = Math.Clamp(x, 0f, 1f);
+        return t * t * (3f - 2f * t);
+    }
+
+    private static float Lerp(float a, float b, float t) => a + (b - a) * t;
+
+    private static Color WithAlpha(Color c, float scale) =>
+        Color.FromArgb((int)Math.Clamp(MathF.Round(c.A * Math.Clamp(scale, 0f, 1f)), 0f, 255f), c.R, c.G, c.B);
+
+    private static unsafe void ConvertBgraToRgba(Bitmap bitmap, byte[] rgba, int width, int height)
+    {
+        var rect = new Rectangle(0, 0, width, height);
+        var data = bitmap.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
         try
         {
-            int w = _width;
-            int h = _height;
             int srcStride = data.Stride;
-            int dstStride = w * 4;
+            int dstStride = width * 4;
             byte* srcBase = (byte*)data.Scan0;
 
-            fixed (byte* dstBase = _rgba)
+            fixed (byte* dstBase = rgba)
             {
-                for (int y = 0; y < h; y++)
+                for (int y = 0; y < height; y++)
                 {
                     byte* s = srcBase + y * srcStride;
                     byte* d = dstBase + y * dstStride;
-                    for (int x = 0; x < w; x++)
+                    for (int x = 0; x < width; x++)
                     {
-                        // GDI+ Format32bppArgb 小端字节序为 B, G, R, A -> OpenVR SetOverlayRaw 需 R, G, B, A
                         d[0] = s[2];
                         d[1] = s[1];
                         d[2] = s[0];
@@ -575,11 +951,11 @@ public sealed class VrHudRenderer : IDisposable
         }
         finally
         {
-            _bitmap.UnlockBits(data);
+            bitmap.UnlockBits(data);
         }
     }
 
-    private void ReleaseSurface()
+    private void ReleasePrimarySurface()
     {
         if (_pinned.IsAllocated) _pinned.Free();
         _bitmap?.Dispose();
@@ -588,9 +964,21 @@ public sealed class VrHudRenderer : IDisposable
         _width = _height = 0;
     }
 
+    private void ReleaseSubtitleSurface()
+    {
+        if (_subPinned.IsAllocated) _subPinned.Free();
+        _subBitmap?.Dispose();
+        _subBitmap = null;
+        _subRgba = [];
+        _subWidth = _subHeight = 0;
+    }
+
     public void Dispose()
     {
-        ReleaseSurface();
+        ReleasePrimarySurface();
+        ReleaseSubtitleSurface();
+        _fallbackAvatarCache?.Dispose();
+        _fallbackAvatarCache = null;
         _fontSmall.Dispose();
         _fontChannelSub.Dispose();
         _fontChannelMain.Dispose();
@@ -598,9 +986,16 @@ public sealed class VrHudRenderer : IDisposable
         _fontSpeaker.Dispose();
         _fontHintKey.Dispose();
         _fontHintLabel.Dispose();
+        _fontAvatarName.Dispose();
+        _fontAvatarNameCompact.Dispose();
+        _fontSubtitleTag.Dispose();
+        _fontSubtitleName.Dispose();
+        _fontSubtitleBody.Dispose();
         _fmtNear.Dispose();
         _fmtCenter.Dispose();
         _fmtTypographic.Dispose();
+        _fmtSubtitle.Dispose();
+        _fmtSubtitleBody.Dispose();
         _scratchBrush.Dispose();
         _scratchPen.Dispose();
     }

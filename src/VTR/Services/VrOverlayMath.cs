@@ -431,6 +431,17 @@ public static class VrOverlayMath
         return (targetPos, baseRot);
     }
 
+    /// <summary>沿覆层自身局部 +X 轴平移中心点（在激活态横向停靠头像时保持安全偏移，避免侵入中心准星）。</summary>
+    public static HmdMatrix34_t OffsetAlongLocalX(in HmdMatrix34_t mat, float deltaX)
+    {
+        if (MathF.Abs(deltaX) < 1e-6f) return mat;
+        var result = mat;
+        result.m3 += mat.m0 * deltaX;
+        result.m7 += mat.m4 * deltaX;
+        result.m11 += mat.m8 * deltaX;
+        return result;
+    }
+
     /// <summary>沿覆层自身局部 +Y 轴平移中心点（在 HUD 纹理向下动态扩展时锁定顶边 3D 位置，避免上部被往上顶）。</summary>
     public static HmdMatrix34_t OffsetAlongLocalY(in HmdMatrix34_t mat, float deltaY)
     {
@@ -440,6 +451,29 @@ public static class VrOverlayMath
         result.m7 += mat.m5 * deltaY;
         result.m11 += mat.m9 * deltaY;
         return result;
+    }
+
+    /// <summary>
+    /// 基于与主 HUD 完全相同的头显基准位姿，计算视野中下方安全区 COD 滚动字幕的目标世界位姿。
+    /// </summary>
+    public static (Vector3 Pos, Quaternion Rot) ComputeSubtitleTarget(in HmdMatrix34_t hmdPose, VrOverlayConfig.HudOverlaySettings cfg)
+    {
+        Vector3 hmdPos = GetPosition(hmdPose);
+        Vector3 hmdRight = GetRight(hmdPose);
+        Vector3 hmdUp = GetUp(hmdPose);
+        Vector3 hmdForward = GetForward(hmdPose);
+
+        Vector3 targetPos = hmdPos
+            + hmdUp * cfg.SubtitleOffsetYM
+            + hmdForward * cfg.DistanceM;
+
+        Vector3 toHmd = hmdPos - targetPos;
+        Vector3 zAxis = toHmd.LengthSquared() > 1e-6f ? Vector3.Normalize(toHmd) : -hmdForward;
+        Vector3 xCross = Vector3.Cross(hmdUp, zAxis);
+        Vector3 xAxis = xCross.LengthSquared() > 1e-6f ? Vector3.Normalize(xCross) : hmdRight;
+        Vector3 yAxis = Vector3.Normalize(Vector3.Cross(zAxis, xAxis));
+
+        return (targetPos, QuaternionFromBasis(xAxis, yAxis, zAxis));
     }
 
     /// <summary>帧率无关指数平滑系数：1 - exp(-lambda * dt)。</summary>
@@ -458,48 +492,71 @@ public static class VrOverlayMath
 public sealed class HudPoseSmoother
 {
     private bool _initialized;
-    private Vector3 _anchorPos;
-    private Quaternion _anchorRot = Quaternion.Identity;
-    private Vector3 _smoothedPos;
-    private Quaternion _smoothedRot = Quaternion.Identity;
+    private Vector3 _anchorHmdPos;
+    private Quaternion _anchorHmdRot = Quaternion.Identity;
+    private Vector3 _smoothedHmdPos;
+    private Quaternion _smoothedHmdRot = Quaternion.Identity;
 
     public void Reset() => _initialized = false;
 
-    public HmdMatrix34_t Update(in HmdMatrix34_t hmdPose, VrOverlayConfig.HudOverlaySettings cfg, float dtSeconds, bool snapNow)
+    private HmdMatrix34_t UpdateSmoothedHmd(in HmdMatrix34_t hmdPose, VrOverlayConfig.HudOverlaySettings cfg, float dtSeconds, bool snapNow)
     {
-        var (targetPos, targetRot) = VrOverlayMath.ComputeHudTarget(hmdPose, cfg);
+        Vector3 targetPos = VrOverlayMath.GetPosition(hmdPose);
+        Quaternion targetRot = VrOverlayMath.QuaternionFromBasis(
+            VrOverlayMath.GetRight(hmdPose),
+            VrOverlayMath.GetUp(hmdPose),
+            VrOverlayMath.GetBack(hmdPose));
 
         if (!_initialized || snapNow)
         {
-            _anchorPos = _smoothedPos = targetPos;
-            _anchorRot = _smoothedRot = targetRot;
+            _anchorHmdPos = _smoothedHmdPos = targetPos;
+            _anchorHmdRot = _smoothedHmdRot = targetRot;
             _initialized = true;
-            return VrOverlayMath.FromPose(_smoothedPos, _smoothedRot);
+            return VrOverlayMath.FromPose(_smoothedHmdPos, _smoothedHmdRot);
         }
 
-        // 角度与位移死区：头部轻微颤动不推动锚点，超出死区后平滑追随。
-        float angleDiff = VrOverlayMath.AngleDegrees(_anchorRot, targetRot);
-        float posDiff = Vector3.Distance(_anchorPos, targetPos);
+        // 角度与位移死区：头部轻微颤动不推动目镜基准锚点，超出死区后平滑追随。
+        float angleDiff = VrOverlayMath.AngleDegrees(_anchorHmdRot, targetRot);
+        float posDiff = Vector3.Distance(_anchorHmdPos, targetPos);
 
         if (angleDiff > cfg.AngleDeadzoneDeg)
         {
-            // 按超出死区的比例推进锚点，避免临界跳变。
             float excess = (angleDiff - cfg.AngleDeadzoneDeg) / angleDiff;
-            _anchorRot = Quaternion.Slerp(_anchorRot, targetRot, excess);
+            _anchorHmdRot = Quaternion.Slerp(_anchorHmdRot, targetRot, excess);
         }
 
         if (posDiff > cfg.PosDeadzoneM)
         {
             float excess = (posDiff - cfg.PosDeadzoneM) / posDiff;
-            _anchorPos = Vector3.Lerp(_anchorPos, targetPos, excess);
+            _anchorHmdPos = Vector3.Lerp(_anchorHmdPos, targetPos, excess);
         }
 
         float tPos = VrOverlayMath.ExpLerpFactor(cfg.PosDamping, dtSeconds);
         float tRot = VrOverlayMath.ExpLerpFactor(cfg.RotDamping, dtSeconds);
 
-        _smoothedPos = Vector3.Lerp(_smoothedPos, _anchorPos, tPos);
-        _smoothedRot = Quaternion.Slerp(_smoothedRot, _anchorRot, tRot);
+        _smoothedHmdPos = Vector3.Lerp(_smoothedHmdPos, _anchorHmdPos, tPos);
+        _smoothedHmdRot = Quaternion.Slerp(_smoothedHmdRot, _anchorHmdRot, tRot);
 
-        return VrOverlayMath.FromPose(_smoothedPos, _smoothedRot);
+        return VrOverlayMath.FromPose(_smoothedHmdPos, _smoothedHmdRot);
+    }
+
+    public HmdMatrix34_t Update(in HmdMatrix34_t hmdPose, VrOverlayConfig.HudOverlaySettings cfg, float dtSeconds, bool snapNow)
+    {
+        var smoothedHmd = UpdateSmoothedHmd(hmdPose, cfg, dtSeconds, snapNow);
+        var (pos, rot) = VrOverlayMath.ComputeHudTarget(smoothedHmd, cfg);
+        return VrOverlayMath.FromPose(pos, rot);
+    }
+
+    /// <summary>同步产出共用同一套缓动防抖基准的「左上角主 HUD」与「中下方滚动字幕」世界矩阵。</summary>
+    public (HmdMatrix34_t Comms, HmdMatrix34_t Subtitles) UpdateVisor(
+        in HmdMatrix34_t hmdPose,
+        VrOverlayConfig.HudOverlaySettings cfg,
+        float dtSeconds,
+        bool snapNow)
+    {
+        var smoothedHmd = UpdateSmoothedHmd(hmdPose, cfg, dtSeconds, snapNow);
+        var (hudPos, hudRot) = VrOverlayMath.ComputeHudTarget(smoothedHmd, cfg);
+        var (subPos, subRot) = VrOverlayMath.ComputeSubtitleTarget(smoothedHmd, cfg);
+        return (VrOverlayMath.FromPose(hudPos, hudRot), VrOverlayMath.FromPose(subPos, subRot));
     }
 }

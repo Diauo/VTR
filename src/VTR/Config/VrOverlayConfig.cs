@@ -143,6 +143,30 @@ public sealed class VrOverlayConfig
         /// <summary>Y 轴纹理上下翻转修正（SetOverlayRaw 默认无需翻转，异常运行时可切 true）。</summary>
         [JsonPropertyName("flip_vertical")]
         public bool FlipVertical { get; set; } = false;
+
+        /// <summary>HUD 常驻模式总开关：关闭后退化为纯极简无线电（仅抬手 ≤20cm 时呼出完整电台 HUD）。</summary>
+        [JsonPropertyName("ambient_mode_enabled")]
+        public bool AmbientModeEnabled { get; set; } = true;
+
+        /// <summary>VR 抢占式头像框显示开关（需服务端头像总开关同时开启）。</summary>
+        [JsonPropertyName("avatars_enabled")]
+        public bool AvatarsEnabled { get; set; } = true;
+
+        /// <summary>VR 中下方 COD 滚动字幕显示开关（需服务端字幕总开关同时开启且模型就绪）。</summary>
+        [JsonPropertyName("subtitles_enabled")]
+        public bool SubtitlesEnabled { get; set; } = true;
+
+        /// <summary>激活态下停靠在电台 HUD 右侧的头像排列方式：horizontal（横向） / vertical（竖向）。</summary>
+        [JsonPropertyName("active_avatar_layout")]
+        public string ActiveAvatarLayout { get; set; } = "horizontal";
+
+        /// <summary>中下方滚动字幕相对头显中心的垂直偏移（米，负=下）。</summary>
+        [JsonPropertyName("subtitle_offset_y_m")]
+        public float SubtitleOffsetYM { get; set; } = -0.17f;
+
+        /// <summary>中下方滚动字幕覆层物理宽度（米）。</summary>
+        [JsonPropertyName("subtitle_width_m")]
+        public float SubtitleWidthM { get; set; } = 0.56f;
     }
 
     public sealed class WristOverlaySettings
@@ -287,6 +311,9 @@ public sealed class VrOverlayConfig
         Hud.HintHighlightSec = Math.Clamp(Hud.HintHighlightSec, 0.2f, 5.0f);
         Hud.TextureWidth = Math.Clamp(Hud.TextureWidth, 512, 1280);
         Hud.TextureHeight = Math.Clamp(Hud.TextureHeight, 320, 768);
+        Hud.ActiveAvatarLayout = Hud.ActiveAvatarLayout == "vertical" ? "vertical" : "horizontal";
+        Hud.SubtitleOffsetYM = Math.Clamp(Hud.SubtitleOffsetYM, -0.40f, 0.15f);
+        Hud.SubtitleWidthM = Math.Clamp(Hud.SubtitleWidthM, 0.30f, 1.00f);
 
         Wrist ??= new();
         Wrist.Hand = Wrist.Hand is "left" or "right" ? Wrist.Hand : "auto";

@@ -20,8 +20,9 @@ public static class VtrSettingsPage
 
         float topRowH = twoCol ? 286f : (160f + 12f + 286f);
         float audioCardH = 250f;
+        float enhanceCardH = 196f;
         float keyCardH = 108f;
-        float totalH = pad + topRowH + 14f + audioCardH + 14f + keyCardH + pad;
+        float totalH = pad + topRowH + 14f + audioCardH + 14f + enhanceCardH + 14f + keyCardH + pad;
 
         float maxScroll = Math.Max(0f, totalH - ws.Height);
         s.ScrollMax["settings"] = maxScroll;
@@ -111,6 +112,52 @@ public static class VtrSettingsPage
         }
 
         y += audioCardH + 14f;
+
+        // ── 卡片 3.5：战术头像上传与 VR 增强显示本地开关 ──────────────────────
+        var enhCard = new RectangleF(x, y, contentW, enhanceCardH);
+        if (d.IsVisible(enhCard))
+        {
+            d.Card(enhCard);
+            float cx = enhCard.X + 16f, cw = enhCard.Width - 32f, cy = enhCard.Y + 14f;
+            d.Text(Loc.T("settings.enhance.title"), new RectangleF(cx, cy, cw, 22f), 14f, VtrTheme.TextMain, bold: true);
+            cy += 32f;
+
+            bool srvAvatarOn = s.Live == null || s.Features.AvatarEnabled;
+            bool srvSttOn = s.Live == null || s.Features.SttActive;
+            bool canUploadAvatar = srvAvatarOn && (s.Live == null || (s.Live.Connected && s.Live.Session?.User != null));
+
+            // 上行：玩家自定义头像管理（128×128 自动缩放上传）
+            var avBar = new RectangleF(cx, cy, cw, 48f);
+            d.BoxRounded(avBar, VtrTheme.RadiusSm, VtrTheme.BgInput, VtrTheme.Border, 1f);
+            string avStatus = !srvAvatarOn ? Loc.T("settings.enhance.avatar_srv_off")
+                : !string.IsNullOrEmpty(s.SelfAvatarHash) ? Loc.T("settings.enhance.avatar_custom")
+                : Loc.T("settings.enhance.avatar_default");
+            d.Text(avStatus, new RectangleF(avBar.X + 12f, avBar.Y, Math.Max(120f, avBar.Width - 220f), avBar.Height),
+                12.5f, srvAvatarOn ? VtrTheme.TextMain : VtrTheme.TextDim);
+
+            d.TactileButton(new RectangleF(avBar.Right - 96f, avBar.Y + 6f, 88f, 36f),
+                Loc.T("settings.enhance.clear_avatar"), "clear-avatar", "", VtrButtonStyle.Default,
+                enabled: canUploadAvatar && (!string.IsNullOrEmpty(s.SelfAvatarHash) || s.Live == null), fontSize: 12f);
+            d.TactileButton(new RectangleF(avBar.Right - 196f, avBar.Y + 6f, 92f, 36f),
+                Loc.T("settings.enhance.upload_avatar"), "upload-avatar", "", VtrButtonStyle.Primary,
+                enabled: canUploadAvatar, fontSize: 12f);
+            cy += 58f;
+
+            // 下行：三个客户端本地独立开关（HUD 常驻模式 / VR 常驻头像 / VR 滚动字幕）
+            float swW = (cw - 20f) / 3f;
+            d.ToggleTile(new RectangleF(cx, cy, swW, 48f), Loc.T("vr.overlay.sw_ambient"),
+                s.Switches.GetValueOrDefault("ovl-hud-ambient", true), "toggle", "ovl-hud-ambient", fontSize: 12f);
+            d.ToggleTile(new RectangleF(cx + swW + 10f, cy, swW, 48f),
+                srvAvatarOn ? Loc.T("settings.enhance.avatars") : Loc.T("vr.overlay.sw_avatars_srv_off"),
+                srvAvatarOn && s.Switches.GetValueOrDefault("ovl-hud-avatars", true),
+                "toggle", "ovl-hud-avatars", enabled: srvAvatarOn, fontSize: 12f);
+            d.ToggleTile(new RectangleF(cx + (swW + 10f) * 2f, cy, swW, 48f),
+                srvSttOn ? Loc.T("settings.enhance.subtitles") : Loc.T("vr.overlay.sw_subtitles_srv_off"),
+                srvSttOn && s.Switches.GetValueOrDefault("ovl-hud-subtitles", true),
+                "toggle", "ovl-hud-subtitles", enabled: srvSttOn, fontSize: 12f);
+        }
+
+        y += enhanceCardH + 14f;
 
         // ── 卡片 4：快捷键 ───────────────────────────────────────────────────
         var keyCard = new RectangleF(x, y, contentW, keyCardH);

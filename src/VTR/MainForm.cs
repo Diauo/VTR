@@ -19,6 +19,10 @@ internal sealed partial class MainForm : Form
     readonly AudioService audio = new();
     readonly ConcurrentDictionary<string, (float Peak, DateTime Until)> speakers = new();
     readonly VoiceActivityTracker voiceActivity = new();
+    readonly AvatarCacheService avatarCache = new();
+    readonly AvatarSlotManager avatarSlots = new();
+    readonly SubtitleManager subtitleManager = new();
+    readonly SttClient sttClient = new();
     readonly PttController ptt = new();
     readonly VrInputService vr = new();
     readonly Dictionary<string, BgmService> bgms = new();
@@ -89,6 +93,23 @@ internal sealed partial class MainForm : Form
             releaseDebounceMs: 120);
         borrow.StateChanged += () => OnUi(() => { UpdatePtt(); SyncState(); });
         adminActions = new AdminActions(state, app, control, ShowToast);
+        vr.Overlay.SetAvatarCache(avatarCache);
+        avatarCache.AvatarLoaded += _ => OnUi(() => { lastPushedHudState = null; PushHudState(force: true); });
+        sttClient.SubtitleReceived += pkt =>
+        {
+            subtitleManager.Ingest(pkt);
+            OnUi(() => PushHudState(force: false));
+        };
+        sttClient.FeaturesUpdated += feat => OnUi(() =>
+        {
+            app.Features = feat;
+            sttClient.SetServerSttActive(feat.SttActive);
+            SyncState(forceHud: true);
+        });
+        voice.DataReceived += (_, topic, data) =>
+        {
+            if (topic == "vtr.stt.subtitle") sttClient.HandleIncomingJson(data, data.Length);
+        };
         SyncOverlayPreferences();
         control.Changed += () => OnUi(() => { SyncAudioChannelKinds(); UpdatePtt(); SyncState(forceHud: true); });
         control.Toast += ShowToast;
@@ -101,6 +122,17 @@ internal sealed partial class MainForm : Form
             if (ptt.IsOn != lastPttTransmitting)
             {
                 lastPttTransmitting = ptt.IsOn;
+                if (ptt.IsOn)
+                {
+                    string txCh = borrow.Borrowed && !string.IsNullOrEmpty(borrow.ActiveTempChannel)
+                        ? borrow.ActiveTempChannel!
+                        : (app.TxChannelId ?? "");
+                    if (txCh.Length > 0) sttClient.NotifySpeechStart(txCh, state.OpenMic && !borrow.Borrowed);
+                }
+                else
+                {
+                    sttClient.NotifySpeechEnd();
+                }
                 vr.Overlay.EnqueueHaptic(ptt.IsOn ? VrHapticEvent.PttPress : VrHapticEvent.PttRelease);
                 TriggerHudHintHighlight(borrow.Borrowed ? "temporary" : "ptt");
                 PushHudState(force: true);
@@ -136,7 +168,14 @@ internal sealed partial class MainForm : Form
             voiceActivity.PushRemoteRms(key, rms);
             if (peak > .005f) remoteActivity[key] = now;
         };
-        audio.FrameReady += pcm => { if (ptt.IsOn) voice.PushMicFrame(pcm); };
+        audio.FrameReady += pcm =>
+        {
+            if (ptt.IsOn)
+            {
+                voice.PushMicFrame(pcm);
+                sttClient.PushMicPcm48k(pcm);
+            }
+        };
         audio.MicLevel += level =>
         {
             Volatile.Write(ref micPeak, level);
@@ -479,6 +518,9 @@ internal sealed partial class MainForm : Form
             $"talk {(currentRecipe.Talk != null && connected.Contains(currentRecipe.Talk.ChannelId) ? 1 : 0)} / listen {(currentRecipe.Listen ?? []).DistinctBy(r => r.ChannelId).Count(r => connected.Contains(r.ChannelId))} / bindings {currentRecipe.Bindings.DistinctBy(r => r.ChannelId).Count(r => connected.Contains(r.ChannelId))}";
         state.MediaReconnecting = app.Connected && connected.Count < voice.RoomCount;
         LiveShell.Sync(state, app, m => speakers.TryGetValue(m.ChannelId + "|" + m.Identity, out var sample) && sample.Until > DateTime.UtcNow ? sample.Peak : 0);
+        sttClient.SetServerSttActive(app.Connected && app.Features.SttActive);
+        if (app.Connected && app.Features.AvatarEnabled)
+            PrefetchPresenceAvatars();
         ApplyUserVolumesToAudio();
         SyncBgmView();
         PushHudState(force: forceHud);
@@ -646,6 +688,8 @@ internal sealed partial class MainForm : Form
                         localBgmCacheLimit = null;
                         state.Sliders["cache"] = app.Session!.CacheLimitMb;
                         await RefreshBgmsAsync();
+                        sttClient.SetServerSttActive(app.Features.SttActive);
+                        sttClient.Start(client.BaseUrl, app.Session.Sid);
                         audio.StartPlayback(); audio.StartCapture();
                         preferences.SaveSettings();
                     }
@@ -748,6 +792,9 @@ internal sealed partial class MainForm : Form
                     state.OpenMic = false;
                     ptt.ForceOff("已退出"); keyboardHeld = sideMouseHeld = buttonHeld = false; ptt.ReleaseSource(PttSource.ALL);
                     borrow.Reset();
+                    sttClient.Stop();
+                    avatarSlots.Clear();
+                    subtitleManager.Clear();
                     await voice.LeaveAllAsync(); audio.StopCapture(); audio.StopPlayback(); StopBgms(); currentRecipe = null;
                     await this.control.LogoutAsync(); state.Modals.Clear(); state.Open("login"); state.ErrorText = ""; speakers.Clear(); voiceActivity.Clear(); remoteActivity.Clear(); PushHudState(force: true); break;
                 case "reconnect": this.control.Disconnect(); break;
@@ -871,6 +918,19 @@ internal sealed partial class MainForm : Form
                 case "open-mic":
                     ToggleOpenMic();
                     break;
+                case "upload-avatar":
+                    await UploadCustomAvatarAsync();
+                    break;
+                case "clear-avatar":
+                    if (app.Connected)
+                    {
+                        await client.DeleteAvatarAsync();
+                        if (app.Session?.User is { } u)
+                            app.Session = app.Session with { User = u with { AvatarHash = "" } };
+                        await this.control.RefreshNowAsync();
+                        ShowToast("已恢复默认战术占位头像");
+                    }
+                    break;
                 case "emergency":
                     state.Emergency = !state.Emergency;
                     if (state.Emergency)
@@ -961,6 +1021,8 @@ internal sealed partial class MainForm : Form
         // 这是防「退出后 SteamVR 命名空间卡 CLOSING、下次全报 121」的关键一步。
         try { await Task.Run(() => vr.Dispose()); } catch (Exception ex) { Log.Error("VR 收尾失败：" + ex); }
         // 各资源清理彼此独立，任一失败都不得跳过服务端 /leave 或 LiveKit 断连。
+        try { await sttClient.DisposeAsync(); } catch (Exception ex) { Log.Error("STT 通道关闭失败：" + ex); }
+        try { avatarCache.Dispose(); } catch (Exception ex) { Log.Error("头像缓存关闭失败：" + ex); }
         try { audio.Dispose(); } catch (Exception ex) { Log.Error("音频关闭失败：" + ex); }
         try { StopBgms(); } catch (Exception ex) { Log.Error("BGM 关闭失败：" + ex); }
         try { await control.DisposeAsync(); } catch (Exception ex) { Log.Error("控制会话关闭失败：" + ex); }

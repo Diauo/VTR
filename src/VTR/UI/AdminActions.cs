@@ -14,6 +14,7 @@ public sealed class AdminActions(ShellState state, AppState app, SessionControll
         { state.Activate(hit); return true; }
         bool command = hit.Action is "remove-role-member" or "remove-role-member-id" or "save-role" or "confirm-delete-role" or "save-channel" or "grant-role"
             or "grant-user" or "mute-user" or "unmute-user" or "kick-user" or "delete-channel" or "confirm-delete-channel"
+            or "admin-feat-avatar" or "admin-feat-stt" or "admin-stt-ch-step" or "admin-stt-gl-step"
             || hit.Action == "click" && hit.Value == "delete-channel";
         if (!command) return false;
         if (!hit.Enabled || !state.Admin || !app.Connected || app.Busy) return true;
@@ -114,6 +115,41 @@ public sealed class AdminActions(ShellState state, AppState app, SessionControll
                 if (await session.AdminAsync(client => client.DeleteChannelAsync(state.PendingDeleteChannel)))
                 { state.PendingDeleteChannel = ""; state.CloseModal(); LiveShell.Sync(state, app); toast("频道已删除"); }
                 break;
+            case "admin-feat-avatar":
+            {
+                bool next = !app.Features.AvatarEnabled;
+                if (await session.AdminAsync(async client => { app.Features = await client.SaveAdminFeaturesAsync(avatarEnabled: next); }))
+                { LiveShell.Sync(state, app); toast(next ? "已开启全服头像系统" : "已关闭全服头像系统"); }
+                break;
+            }
+            case "admin-feat-stt":
+            {
+                bool next = !app.Features.SttEnabled;
+                if (await session.AdminAsync(async client => { app.Features = await client.SaveAdminFeaturesAsync(sttEnabled: next); }))
+                {
+                    LiveShell.Sync(state, app);
+                    toast(!next ? "已关闭全服语音字幕" : app.Features.SttReady ? "已开启全服语音字幕" : "已开启字幕开关（等待服务端加载模型）");
+                }
+                break;
+            }
+            case "admin-stt-ch-step":
+            {
+                int delta = int.TryParse(hit.Value, out int d) ? d : 0;
+                int next = Math.Clamp(app.Features.SttMaxChannel + delta, 1, 16);
+                if (next == app.Features.SttMaxChannel) break;
+                if (await session.AdminAsync(async client => { app.Features = await client.SaveAdminFeaturesAsync(sttMaxChannel: next); }))
+                { LiveShell.Sync(state, app); toast($"单频道字幕并发上限：{next} 路"); }
+                break;
+            }
+            case "admin-stt-gl-step":
+            {
+                int delta = int.TryParse(hit.Value, out int d) ? d : 0;
+                int next = Math.Clamp(app.Features.SttMaxGlobal + delta, 1, 32);
+                if (next == app.Features.SttMaxGlobal) break;
+                if (await session.AdminAsync(async client => { app.Features = await client.SaveAdminFeaturesAsync(sttMaxGlobal: next); }))
+                { LiveShell.Sync(state, app); toast($"全服字幕并发上限：{next} 路"); }
+                break;
+            }
             default: state.Activate(hit); break;
         }
         return true;

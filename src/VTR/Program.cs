@@ -58,21 +58,54 @@ internal static class Program
             try
             {
                 var cfg = new VTR.Config.VrOverlayConfig.HudOverlaySettings();
-                if (args.Length >= 3)
+                int demoSpeakers = 3;
+                string mode = "active"; // active | ambient
+                bool visorComposite = false;
+
+                for (int i = 2; i < args.Length; i++)
                 {
-                    var wh = args[2].ToLowerInvariant().Split('x');
-                    if (wh.Length == 2 && int.TryParse(wh[0], out int w) && int.TryParse(wh[1], out int h))
+                    string a = args[i];
+                    if (a == "--mode" && i + 1 < args.Length)
                     {
-                        cfg.TextureWidth = Math.Clamp(w, 512, 1280);
-                        cfg.TextureHeight = Math.Clamp(h, 320, 768);
+                        mode = args[++i].ToLowerInvariant();
+                    }
+                    else if (a == "--layout" && i + 1 < args.Length)
+                    {
+                        string lay = args[++i].ToLowerInvariant();
+                        cfg.ActiveAvatarLayout = lay == "vertical" ? "vertical" : "horizontal";
+                    }
+                    else if (a == "--visor")
+                    {
+                        visorComposite = true;
+                    }
+                    else if (a.Contains('x', StringComparison.OrdinalIgnoreCase))
+                    {
+                        var wh = a.ToLowerInvariant().Split('x');
+                        if (wh.Length == 2 && int.TryParse(wh[0], out int w) && int.TryParse(wh[1], out int h))
+                        {
+                            cfg.TextureWidth = Math.Clamp(w, 512, 1280);
+                            cfg.TextureHeight = Math.Clamp(h, 320, 768);
+                        }
+                    }
+                    else if (int.TryParse(a, out int sc))
+                    {
+                        demoSpeakers = Math.Clamp(sc, 0, 30);
                     }
                 }
-                int demoSpeakers = 3;
-                if (args.Length >= 4 && int.TryParse(args[3], out int sc))
-                    demoSpeakers = Math.Clamp(sc, 0, 30);
+
+                bool activeMode = mode != "ambient";
                 using var renderer = new VrHudRenderer();
-                renderer.RenderToPng(VrHudState.DemoFixture(demoSpeakers), cfg, args[1]);
-                Console.WriteLine($"RENDER_HUD_OK {args[1]} {renderer.Width}x{renderer.Height} speakers={demoSpeakers}");
+                var demo = VrHudState.DemoFixture(demoSpeakers);
+                if (visorComposite)
+                {
+                    renderer.RenderVisorPreviewToPng(demo, cfg, activeMode, args[1]);
+                    Console.WriteLine($"RENDER_HUD_VISOR_OK {args[1]} mode={mode} layout={cfg.ActiveAvatarLayout} speakers={demoSpeakers}");
+                }
+                else
+                {
+                    renderer.RenderToPng(demo, cfg, args[1], activeMode ? 1f : 0f);
+                    Console.WriteLine($"RENDER_HUD_OK {args[1]} {renderer.Width}x{renderer.Height} mode={mode} layout={cfg.ActiveAvatarLayout} speakers={demoSpeakers}");
+                }
             }
             catch (Exception ex) { Console.Error.WriteLine("RENDER_HUD_FAIL " + ex.Message); Environment.ExitCode = 1; }
             return;

@@ -42,9 +42,14 @@ import uuid
 from contextlib import contextmanager
 from functools import lru_cache
 
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
+
+try:
+    from server import stt_service as stt_mod
+except ImportError:
+    import stt_service as stt_mod
 
 # ---------------------------------------------------------------- 配置
 LIVEKIT_URL = os.environ.get("VTR_LK_HTTP", "http://127.0.0.1:7880")      # 内部 HTTP
@@ -286,6 +291,8 @@ def migrate(c: sqlite3.Connection, bootstrap_roles: bool = True) -> None:
     user_cols = {r["name"] for r in c.execute("PRAGMA table_info(users)")}
     if "kind" not in user_cols:
         c.execute("ALTER TABLE users ADD COLUMN kind TEXT NOT NULL DEFAULT 'permanent'")
+    if "avatar_hash" not in user_cols:
+        c.execute("ALTER TABLE users ADD COLUMN avatar_hash TEXT NOT NULL DEFAULT ''")
     # users.is_admin 是 RBAC 之前的历史遗留，角色成员关系才是唯一的权限来源。
     # 只有真正的「RBAC 之前」老库（roles 表为空）才用遗留标记播种一次；
     # 一旦角色体系已经启用，角色成员关系就是唯一事实——此时遗留字段是过期数据，
@@ -334,6 +341,13 @@ def migrate(c: sqlite3.Connection, bootstrap_roles: bool = True) -> None:
                   (rid, setting["v"] if setting else "管理员", time.time()))
     for key in ("allow_anon", "allow_token", "allow_account"):
         c.execute("INSERT OR IGNORE INTO settings VALUES(?, '1')", (key,))
+    for key, default_val in (
+        ("feature_avatar_enabled", os.environ.get("VTR_AVATAR_ENABLED", "1")),
+        ("feature_stt_enabled", os.environ.get("VTR_STT_ENABLED", "1")),
+        ("feature_stt_max_channel", os.environ.get("VTR_STT_MAX_CHANNEL", "4")),
+        ("feature_stt_max_global", os.environ.get("VTR_STT_MAX_GLOBAL", "8")),
+    ):
+        c.execute("INSERT OR IGNORE INTO settings VALUES(?, ?)", (key, str(default_val)))
     c.execute("INSERT OR IGNORE INTO settings VALUES('admin_transition_started', ?)", (str(time.time()),))
     cols = {r["name"] for r in c.execute("PRAGMA table_info(sessions)").fetchall()}
     if "tx_channel_id" not in cols:
@@ -1011,7 +1025,7 @@ def session_state(c: sqlite3.Connection, s: sqlite3.Row) -> dict:
                     "talkAllowed": bool(p["transmit"]) and not muted,
                     "canEnter": p["listen"], "canTransmit": p["transmit"]})
     return {"version": version, "sid": s["sid"], "txChannelId": tx_id, "muted": muted,
-            "exclusive": exclusive, "channels": out}
+            "exclusive": exclusive, "channels": out, "features": features_data(c)}
 
 
 # ---------------------------------------------------------------- models
@@ -1117,6 +1131,53 @@ def healthz():
     return {"ok": True, "channels": n, "ttl": TOKEN_TTL}
 
 
+def _setting_bool(settings: dict[str, str], key: str, default: bool = True) -> bool:
+    raw = settings.get(key)
+    if raw is None:
+        return default
+    return str(raw).strip().lower() not in ("0", "false", "no", "off", "")
+
+
+def _setting_int(settings: dict[str, str], key: str, default: int, lo: int, hi: int) -> int:
+    try:
+        return max(lo, min(hi, int(settings.get(key, str(default)))))
+    except (TypeError, ValueError):
+        return default
+
+
+def features_data(c: sqlite3.Connection) -> dict:
+    """服务端增强功能两级管控的权威状态快照（持久化配置 + STT 运行态）。"""
+    settings = dict(c.execute("SELECT k,v FROM settings").fetchall())
+    avatar_enabled = _setting_bool(settings, "feature_avatar_enabled", True)
+    stt_enabled = _setting_bool(settings, "feature_stt_enabled", True)
+    stt_max_ch = _setting_int(settings, "feature_stt_max_channel", 4, 1, 16)
+    stt_max_global = _setting_int(settings, "feature_stt_max_global", 8, 1, 32)
+    svc = get_stt_service()
+    stt_ready = svc.ready
+    stt_active = bool(stt_enabled and stt_ready)
+    stt_status = "active" if stt_active else ("disabled_by_admin" if stt_ready and not stt_enabled else svc.status)
+    return {
+        "avatarEnabled": avatar_enabled,
+        "sttEnabled": stt_enabled,
+        "sttReady": stt_ready,
+        "sttActive": stt_active,
+        "sttStatus": stt_status,
+        "sttDetail": svc.detail,
+        "sttMaxChannel": stt_max_ch,
+        "sttMaxGlobal": stt_max_global,
+    }
+
+
+def sync_stt_settings_from_db(c: sqlite3.Connection) -> dict:
+    feat = features_data(c)
+    get_stt_service().configure(
+        enabled=feat["sttEnabled"],
+        max_per_channel=feat["sttMaxChannel"],
+        max_global=feat["sttMaxGlobal"],
+    )
+    return feat
+
+
 def server_info_data(c):
     settings = dict(c.execute("SELECT k,v FROM settings").fetchall())
     return {"ok": True, "name": settings.get("serverName", "VTR"),
@@ -1211,14 +1272,17 @@ def join(body: JoinIn, request: Request):
         c.execute("UPDATE sessions SET auth_mode=?, credential_secret=? WHERE sid=?", (body.mode, credential, sid))
         chans = visible_channels(c, user_id)
         row = c.execute("SELECT * FROM sessions WHERE sid=?", (sid,)).fetchone()
+        user_row = c.execute("SELECT kind, avatar_hash FROM users WHERE id=?", (user_id,)).fetchone() if user_id else None
         result = {"sid": sid, "identity": identity, "callsign": callsign,
                 "user": None if not user_id else {"id": user_id, "name": name,
                                                   "isAdmin": is_admin_user(c, user_id),
-                                                  "kind": c.execute("SELECT kind FROM users WHERE id=?", (user_id,)).fetchone()["kind"],
+                                                  "kind": user_row["kind"],
+                                                  "avatarHash": user_row["avatar_hash"] or "",
                                                   "roles": roles_for(c, user_id)},
                 "token": issued_token,
                 "tokenExpiresAt": token_expires,
                 "authModes": info["authModes"], "serverName": info["name"],
+                "features": features_data(c),
                 "deviceBound": bool(norm_mac(body.device) and norm_hwid(body.hwid)),
                 "banScope": "user" if user_id else "device" if device_fp else "session",
                 "deviceBindingWarning": None if bool(norm_mac(body.device) and norm_hwid(body.hwid))
@@ -1360,8 +1424,9 @@ def presence(sid: str):
             sc_map.setdefault(r["sid"], []).append(r["channel_id"])
 
         out: dict[str, dict] = {}
-        for u in c.execute("SELECT id,name,kind,status FROM users").fetchall():
+        for u in c.execute("SELECT id,name,kind,status,avatar_hash FROM users").fetchall():
             out[u["id"]] = {"userId": u["id"], "name": u["name"], "kind": u["kind"],
+                            "avatarHash": u["avatar_hash"] or "",
                             "online": False, "sessions": 0, "channels": [], "txChannelId": None,
                             "identities": [], "state": "offline", "roles": user_roles_map.get(u["id"], [])}
         rows = c.execute("SELECT * FROM sessions WHERE last_seen > ? ORDER BY last_seen DESC",
@@ -2319,8 +2384,9 @@ def admin_state(request: Request):
         muted_subjects = {r["subject"] for r in c.execute("SELECT subject FROM person_mutes").fetchall()}
 
         users = []
-        for r in c.execute("SELECT id,name,status,kind FROM users").fetchall():
+        for r in c.execute("SELECT id,name,status,kind,avatar_hash FROM users").fetchall():
             d = dict(r)
+            d["avatarHash"] = d.pop("avatar_hash", "") or ""
             d["devices"] = dev_map.get(r["id"], [])
             d["lastSeen"] = last_seen_map.get(r["id"])
             d["roles"] = user_roles_map.get(r["id"], [])
@@ -2339,8 +2405,324 @@ def admin_state(request: Request):
             "SELECT subject,at,by FROM person_mutes ORDER BY at DESC").fetchall()]
         roles = [dict(id=r["id"], name=r["name"], is_admin=r["is_admin"])
                  for r in c.execute("SELECT id,name,is_admin FROM roles ORDER BY name").fetchall()]
+        feat = features_data(c)
     return {"users": users, "channels": chans, "online": online, "bans": bans, "mutes": mutes,
-            "roles": roles}
+            "roles": roles, "features": feat}
+
+
+# ---------------------------------------------------------------- 增强功能：头像系统 + 实时字幕（STT）
+AVATAR_DIR = os.environ.get("VTR_AVATAR_DIR", "")
+AVATAR_MAX_BYTES = 512 * 1024
+_AVATAR_HASH_RE = re.compile(r"^[0-9a-f]{16,64}$")
+
+_stt_lock = threading.Lock()
+_stt_service: stt_mod.SttService | None = None
+_ws_lock = threading.Lock()
+_ws_clients: dict[str, WebSocket] = {}
+_ws_loop: asyncio.AbstractEventLoop | None = None
+
+
+def _avatar_dir() -> str:
+    d = AVATAR_DIR or os.path.join(os.path.dirname(DB_PATH) or ".", "avatars")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _detect_image_media_type(data: bytes) -> str | None:
+    if len(data) < 12:
+        return None
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    return None
+
+
+def get_stt_service() -> stt_mod.SttService:
+    global _stt_service
+    with _stt_lock:
+        if _stt_service is None:
+            _stt_service = stt_mod.SttService(on_subtitle=_on_stt_subtitle)
+        return _stt_service
+
+
+def set_stt_service_for_test(svc: stt_mod.SttService | None) -> None:
+    """测试辅助：允许单元测试注入 Mock Backend 的 SttService。"""
+    global _stt_service
+    with _stt_lock:
+        _stt_service = svc
+        if _stt_service is not None:
+            _stt_service.set_subtitle_callback(_on_stt_subtitle)
+
+
+def _listeners_for_channel(channel_id: str) -> list[str]:
+    try:
+        with read_db() as c:
+            sids = [r["sid"] for r in c.execute("SELECT sid FROM sessions WHERE last_seen > ?", (now() - SESSION_TTL,)).fetchall()]
+            return [sid for sid in sids if channel_id in media_rooms(c, sid)]
+    except Exception:
+        return []
+
+
+async def _ws_send_to_sids(sids: list[str], payload_text: str) -> None:
+    targets: list[tuple[str, WebSocket]] = []
+    with _ws_lock:
+        for sid in sids:
+            ws = _ws_clients.get(sid)
+            if ws is not None:
+                targets.append((sid, ws))
+    dead: list[str] = []
+    for sid, ws in targets:
+        try:
+            await ws.send_text(payload_text)
+        except Exception:
+            dead.append(sid)
+    if dead:
+        with _ws_lock:
+            for sid in dead:
+                _ws_clients.pop(sid, None)
+
+
+def _broadcast_ws_payload(sids: list[str] | None, payload: dict) -> None:
+    loop = _ws_loop
+    if loop is None or loop.is_closed():
+        return
+    with _ws_lock:
+        target_sids = list(_ws_clients.keys()) if sids is None else [s for s in sids if s in _ws_clients]
+    if not target_sids:
+        return
+    text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    try:
+        asyncio.run_coroutine_threadsafe(_ws_send_to_sids(target_sids, text), loop)
+    except RuntimeError:
+        pass
+
+
+def _on_stt_subtitle(ev: stt_mod.SubtitleEvent) -> None:
+    payload = ev.to_payload()
+    sids = _listeners_for_channel(ev.channel_id)
+    _broadcast_ws_payload(sids, payload)
+    # 同步尝试通过 LiveKit DataChannel 转发（仅当配置了 LiveKit 密钥时，失败不阻塞 WS）。
+    if API_KEY and API_SECRET:
+        try:
+            lk_call("SendData", {
+                "room": ev.channel_id,
+                "topic": "vtr.stt.subtitle",
+                "kind": 1,
+                "data": base64.b64encode(json.dumps(payload, ensure_ascii=False).encode("utf-8")).decode(),
+            }, timeout=1.5)
+        except Exception:
+            pass
+
+
+class AdminFeaturesIn(BaseModel):
+    avatar_enabled: bool | None = None
+    stt_enabled: bool | None = None
+    stt_max_channel: int | None = None
+    stt_max_global: int | None = None
+
+
+@app.get("/api/admin/features")
+def admin_get_features(request: Request):
+    require_admin(request)
+    with read_db() as c:
+        feat = features_data(c)
+    return {"ok": True, "features": feat, "sttStats": get_stt_service().snapshot_stats()}
+
+
+@app.post("/api/admin/features")
+def admin_set_features(body: AdminFeaturesIn, request: Request):
+    require_admin(request)
+    with tx() as c:
+        if body.avatar_enabled is not None:
+            c.execute("INSERT OR REPLACE INTO settings(k,v) VALUES('feature_avatar_enabled', ?)",
+                      ("1" if body.avatar_enabled else "0",))
+        if body.stt_enabled is not None:
+            c.execute("INSERT OR REPLACE INTO settings(k,v) VALUES('feature_stt_enabled', ?)",
+                      ("1" if body.stt_enabled else "0",))
+        if body.stt_max_channel is not None:
+            c.execute("INSERT OR REPLACE INTO settings(k,v) VALUES('feature_stt_max_channel', ?)",
+                      (str(max(1, min(16, int(body.stt_max_channel)))),))
+        if body.stt_max_global is not None:
+            c.execute("INSERT OR REPLACE INTO settings(k,v) VALUES('feature_stt_max_global', ?)",
+                      (str(max(1, min(32, int(body.stt_max_global)))),))
+        feat = sync_stt_settings_from_db(c)
+    _broadcast_ws_payload(None, {"type": "features", "features": feat})
+    return {"ok": True, "features": feat, "sttStats": get_stt_service().snapshot_stats()}
+
+
+@app.post("/api/avatar")
+async def avatar_upload(request: Request, sid: str):
+    """玩家上传自定义头像（客户端已缩放到 128×128 PNG/WebP），服务端按内容 Hash 去重存储。"""
+    body = await request.body()
+    if not body:
+        raise HTTPException(400, "头像内容为空")
+    if len(body) > AVATAR_MAX_BYTES:
+        raise HTTPException(413, "头像文件超过 512 KB 上限")
+    media_type = _detect_image_media_type(body)
+    if media_type is None:
+        raise HTTPException(400, "仅支持 PNG / WebP / JPEG 图像格式")
+    with tx() as c:
+        if not features_data(c)["avatarEnabled"]:
+            raise HTTPException(403, "服务端已关闭头像功能")
+        s = get_session(c, sid)
+        uid = s["user_id"]
+        if not uid:
+            raise HTTPException(403, "当前会话没有用户身份，无法上传头像")
+        h = hashlib.sha256(body).hexdigest()[:24]
+        path = os.path.join(_avatar_dir(), h)
+        if not os.path.exists(path):
+            tmp = path + ".tmp"
+            with open(tmp, "wb") as f:
+                f.write(body)
+            os.replace(tmp, path)
+        c.execute("UPDATE users SET avatar_hash=? WHERE id=?", (h, uid))
+        return {"ok": True, "userId": uid, "avatarHash": h, "size": len(body), "mediaType": media_type}
+
+
+@app.delete("/api/avatar")
+def avatar_delete(sid: str):
+    with tx() as c:
+        s = get_session(c, sid)
+        uid = s["user_id"]
+        if not uid:
+            raise HTTPException(403, "当前会话没有用户身份")
+        c.execute("UPDATE users SET avatar_hash='' WHERE id=?", (uid,))
+        return {"ok": True, "userId": uid, "avatarHash": ""}
+
+
+@app.get("/api/avatars/{avatar_hash}")
+def avatar_download(avatar_hash: str, sid: str | None = None):
+    if not _AVATAR_HASH_RE.match(avatar_hash):
+        raise HTTPException(400, "无效头像标识")
+    if sid:
+        with read_db() as c:
+            get_session(c, sid)
+    path = os.path.join(_avatar_dir(), avatar_hash)
+    if not os.path.isfile(path):
+        raise HTTPException(404, "头像不存在")
+    with open(path, "rb") as f:
+        head = f.read(16)
+    media_type = _detect_image_media_type(head) or "application/octet-stream"
+    return FileResponse(
+        path,
+        media_type=media_type,
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+    )
+
+
+@app.websocket("/ws/stt")
+async def stt_websocket(websocket: WebSocket, sid: str):
+    """客户端双向实时字幕 WebSocket：
+    - 上行：控制 JSON（speech_start / speech_end / ping）+ 16kHz mono PCM16 二进制音频帧
+    - 下行：流式增量字幕 JSON + 服务端功能开关同步 JSON
+    """
+    global _ws_loop
+    try:
+        with read_db() as c:
+            session = get_session(c, sid)
+            feat = features_data(c)
+            sender_id = session["identity"]
+            sender_name = session["callsign"]
+    except HTTPException:
+        await websocket.close(code=4401)
+        return
+
+    await websocket.accept()
+    _ws_loop = asyncio.get_running_loop()
+    with _ws_lock:
+        _ws_clients[sid] = websocket
+
+    svc = get_stt_service()
+    active_channel_id = ""
+    active_channel_name = ""
+    active_channel_kind = "voice"
+    active_channel_color = "#68E09E"
+    active_open_mic = False
+
+    try:
+        await websocket.send_text(json.dumps({"type": "features", "features": feat}, ensure_ascii=False))
+        while True:
+            msg = await websocket.receive()
+            if msg.get("type") == "websocket.disconnect":
+                break
+            text_frame = msg.get("text")
+            if text_frame is not None:
+                try:
+                    data = json.loads(text_frame)
+                except ValueError:
+                    continue
+                mtype = data.get("type")
+                if mtype == "ping":
+                    await websocket.send_text('{"type":"pong"}')
+                elif mtype == "speech_start":
+                    cid = str(data.get("channel_id") or "")
+                    open_mic = bool(data.get("open_mic", False))
+                    if not cid:
+                        continue
+                    with read_db() as c:
+                        try:
+                            s = get_session(c, sid)
+                        except HTTPException:
+                            break
+                        ch = c.execute("SELECT * FROM channels WHERE id=?", (cid,)).fetchone()
+                        if not ch or not can_transmit(c, s, ch) or is_muted(c, s):
+                            continue
+                        sender_id = s["identity"]
+                        sender_name = s["callsign"]
+                        active_channel_id = ch["id"]
+                        active_channel_name = ch["name"]
+                        active_channel_kind = ch["kind"]
+                        active_channel_color = stt_mod.resolve_channel_color(ch["id"], ch["kind"])
+                        active_open_mic = open_mic
+                    if not open_mic:
+                        await asyncio.to_thread(
+                            svc.begin_speech,
+                            sid,
+                            active_channel_id,
+                            active_channel_name,
+                            active_channel_kind,
+                            sender_id,
+                            sender_name,
+                            open_mic=False,
+                            channel_color=active_channel_color,
+                        )
+                elif mtype == "speech_end":
+                    cid = str(data.get("channel_id") or active_channel_id or "")
+                    if cid:
+                        await asyncio.to_thread(svc.end_speech, sid, cid)
+                    if not cid or cid == active_channel_id:
+                        active_channel_id = ""
+                        active_open_mic = False
+            elif msg.get("bytes"):
+                pcm = msg["bytes"]
+                if active_channel_id and svc.active:
+                    await asyncio.to_thread(
+                        svc.feed_audio,
+                        sid,
+                        active_channel_id,
+                        pcm,
+                        channel_name=active_channel_name,
+                        channel_kind=active_channel_kind,
+                        sender_id=sender_id,
+                        sender_name=sender_name,
+                        open_mic=active_open_mic,
+                        channel_color=active_channel_color,
+                    )
+    except WebSocketDisconnect:
+        pass
+    except Exception as exc:
+        logging.debug("WS /ws/stt closed for %s: %s", sid, exc)
+    finally:
+        with _ws_lock:
+            if _ws_clients.get(sid) is websocket:
+                _ws_clients.pop(sid, None)
+        try:
+            await asyncio.to_thread(svc.end_speech, sid, None)
+        except Exception:
+            pass
 
 
 @app.get("/admin", response_class=HTMLResponse)
@@ -2362,6 +2744,15 @@ input,select{background:#1a1a1a;border:1px solid #3a3a3a;color:#eee;border-radiu
 <h1>VTR 管理后台</h1>
 <div id="login"><input id="username" placeholder="账号"><input id="pw" type="password" placeholder="密码"><button onclick="login()">登录</button></div>
 <div id="panel" style="display:none">
+  <h2>增强功能开关</h2>
+  <div class="row">
+    <label><input type="checkbox" id="f_avatar"> 头像系统</label>
+    <label><input type="checkbox" id="f_stt"> 实时语音字幕（STT）</label>
+    <label>单频道上限 <input id="f_stt_ch" type="number" min="1" max="16" value="4" style="width:64px"></label>
+    <label>全服上限 <input id="f_stt_gl" type="number" min="1" max="32" value="8" style="width:64px"></label>
+    <button onclick="saveFeatures()">保存功能配置</button>
+    <span id="f_stt_status" class="muted"></span>
+  </div>
   <h2>新建频道</h2>
   <div class="row">
     <input id="cname" placeholder="频道名">
@@ -2394,6 +2785,11 @@ async function bind(voiceId){
  const sel=[...document.querySelectorAll('.bind-'+voiceId+':checked')].map(x=>x.value);
  const r=await fetch('/api/admin/channels/'+voiceId,{method:'PATCH',headers:H(),body:JSON.stringify({bindings:sel})});
  if(!r.ok) alert(await r.text()); load()}
+async function saveFeatures(){
+ const body={avatar_enabled:f_avatar.checked,stt_enabled:f_stt.checked,
+   stt_max_channel:parseInt(f_stt_ch.value||'4'),stt_max_global:parseInt(f_stt_gl.value||'8')};
+ const r=await fetch('/api/admin/features',{method:'POST',headers:H(),body:JSON.stringify(body)});
+ if(!r.ok){alert(await r.text());return} load()}
 const esc=v=>String(v??'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 let snapUsers=[], snapRoles=[];
 function renderUsers(){
@@ -2414,6 +2810,13 @@ async function load(){const r=await fetch('/api/admin/state',{headers:H()});
  if(!r.ok){document.getElementById('login').style.display='block';return}
  document.getElementById('login').style.display='none';document.getElementById('panel').style.display='block';
  const s=await r.json(); const bcs=s.channels.filter(c=>c.kind==='broadcast');
+ if(s.features){
+   f_avatar.checked=!!s.features.avatarEnabled;
+   f_stt.checked=!!s.features.sttEnabled;
+   f_stt_ch.value=s.features.sttMaxChannel??4;
+   f_stt_gl.value=s.features.sttMaxGlobal??8;
+   f_stt_status.textContent=s.features.sttReady?(s.features.sttActive?'[STT 运行中]':'[STT 已关闭]'):'[STT 未就绪: '+(s.features.sttStatus||'缺模型')+']';
+ }
  let h='<table><tr><th>名称</th><th>类型</th><th>访问</th><th>绑定</th><th></th></tr>';
  for(const c of s.channels){
    const bound=JSON.parse(c.bindings||'[]');
@@ -2504,16 +2907,30 @@ async def reaper_loop() -> None:
         await asyncio.sleep(30)
 
 
+async def stt_maintenance_loop() -> None:
+    while True:
+        try:
+            await asyncio.to_thread(get_stt_service().tick_maintenance)
+        except Exception as exc:
+            logging.debug("stt maintenance failed: %s", exc)
+        await asyncio.sleep(0.25)
+
+
 @app.on_event("startup")
 async def _start_reaper() -> None:
+    global _ws_loop
+    _ws_loop = asyncio.get_running_loop()
     # 默认开启后台清理，测试环境可设 VTR_REAPER=0 关闭。
     if os.environ.get("VTR_REAPER", "1") != "0":
         asyncio.create_task(reaper_loop())
+        asyncio.create_task(stt_maintenance_loop())
 
 
 @app.on_event("startup")
 def _startup():
     init_db()
+    with read_db() as c:
+        sync_stt_settings_from_db(c)
 
 def _serve():
     import uvicorn

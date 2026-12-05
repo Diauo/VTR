@@ -15,18 +15,73 @@ public static class VtrAdminPage
     {
         float pad = 16f;
         float gap = 12f;
+        float featH = 62f;
+        var featRect = new RectangleF(ws.X + pad, ws.Y + pad, Math.Max(300f, ws.Width - pad * 2f), featH);
+        DrawServerFeaturesBar(d, s, featRect);
+
+        float topY = featRect.Bottom + gap;
         float leftW = 220f;
         float rightW = 248f;
         float midW = Math.Max(260f, ws.Width - pad * 2f - leftW - rightW - gap * 2f);
-        float colH = Math.Max(240f, ws.Height - pad * 2f);
+        float colH = Math.Max(240f, ws.Bottom - pad - topY);
 
-        var leftRect = new RectangleF(ws.X + pad, ws.Y + pad, leftW, colH);
-        var midRect = new RectangleF(leftRect.Right + gap, ws.Y + pad, midW, colH);
-        var rightRect = new RectangleF(midRect.Right + gap, ws.Y + pad, rightW, colH);
+        var leftRect = new RectangleF(ws.X + pad, topY, leftW, colH);
+        var midRect = new RectangleF(leftRect.Right + gap, topY, midW, colH);
+        var rightRect = new RectangleF(midRect.Right + gap, topY, rightW, colH);
 
         DrawRoleList(d, s, leftRect);
         DrawRoleEditor(d, s, midRect);
         DrawRoleMembers(d, s, rightRect);
+    }
+
+    private static void DrawServerFeaturesBar(VtrDraw d, ShellState s, RectangleF rect)
+    {
+        d.Card(rect);
+        var feat = s.Features;
+        float x = rect.X + 12f;
+        float cy = rect.Y + (rect.Height - 36f) * 0.5f;
+
+        // 标题与模型状态标签
+        string title = Loc.T("roles.feat.title");
+        float titleW = Math.Min(150f, d.MeasureText(title, 13f, bold: true) + 6f);
+        d.Text(title, new RectangleF(x, rect.Y + 8f, titleW, 20f), 13f, VtrTheme.TextMain, bold: true);
+        string sttBadge = feat.SttReady ? Loc.T("roles.feat.stt_ready") : Loc.T("roles.feat.stt_missing");
+        d.BadgeTag(x, rect.Y + 32f, sttBadge,
+            feat.SttReady ? VtrTheme.RxSoft : VtrTheme.DangerSoft,
+            feat.SttReady ? VtrTheme.RxGreen : VtrTheme.DangerText, height: 18f);
+        x += Math.Max(titleW, 136f) + 10f;
+
+        // 头像系统总开关 + 字幕系统总开关
+        float swW = Math.Clamp((rect.Right - x - 290f) * 0.5f, 128f, 180f);
+        d.ToggleTile(new RectangleF(x, cy, swW, 36f), Loc.T("roles.feat.avatar"),
+            feat.AvatarEnabled, "admin-feat-avatar", "", fontSize: 12f);
+        x += swW + 8f;
+
+        d.ToggleTile(new RectangleF(x, cy, swW, 36f), Loc.T("roles.feat.stt"),
+            feat.SttEnabled, "admin-feat-stt", "", fontSize: 12f);
+        x += swW + 12f;
+
+        // 单频道并发上限 & 全服并发上限微调步进器
+        float rightAvail = rect.Right - 12f - x;
+        if (rightAvail >= 220f)
+        {
+            float stepGroupW = Math.Min(138f, (rightAvail - 8f) * 0.5f);
+            DrawCapStepper(d, new RectangleF(x, cy, stepGroupW, 36f), Loc.T("roles.feat.ch_cap"), feat.SttMaxChannel, "admin-stt-ch-step");
+            DrawCapStepper(d, new RectangleF(x + stepGroupW + 8f, cy, stepGroupW, 36f), Loc.T("roles.feat.gl_cap"), feat.SttMaxGlobal, "admin-stt-gl-step");
+        }
+    }
+
+    private static void DrawCapStepper(VtrDraw d, RectangleF r, string label, int value, string action)
+    {
+        d.BoxRounded(r, VtrTheme.RadiusSm, VtrTheme.BgBase, VtrTheme.Border, 1f);
+        d.Text(label, new RectangleF(r.X + 6f, r.Y, Math.Max(28f, r.Width - 78f), r.Height), 11.5f, VtrTheme.TextSub, bold: true);
+        float btnW = 24f;
+        float bx = r.Right - 4f - btnW;
+        d.TactileButton(new RectangleF(bx, r.Y + 4f, btnW, r.Height - 8f), "+", action, "+1", VtrButtonStyle.Default, fontSize: 12f);
+        bx -= 26f;
+        d.Text(value.ToString(), new RectangleF(bx, r.Y, 26f, r.Height), 12.5f, VtrTheme.Accent, bold: true, mono: true, align: StringAlignment.Center);
+        bx -= btnW;
+        d.TactileButton(new RectangleF(bx, r.Y + 4f, btnW, r.Height - 8f), "-", action, "-1", VtrButtonStyle.Default, fontSize: 12f);
     }
 
     private static void DrawRoleList(VtrDraw d, ShellState s, RectangleF rect)

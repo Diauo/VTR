@@ -73,6 +73,8 @@ public sealed class VrOverlayController : IDisposable
 {
     private const string CommsOverlayKey = "vtr.rz99.comms.hud";
     private const string CommsOverlayName = "VTR Tactical Comms HUD";
+    private const string SubtitleOverlayKey = "vtr.rz99.comms.subtitles";
+    private const string SubtitleOverlayName = "VTR Tactical COD Subtitles";
     private const string WristOverlayKey = "vtr.rz99.wrist.ui";
     private const string WristOverlayName = "VTR Wrist Desktop UI";
     private const string LaserBeamOverlayKey = "vtr.rz99.laser.beam";
@@ -92,12 +94,14 @@ public sealed class VrOverlayController : IDisposable
     private readonly VrHudRenderer _hudRenderer = new();
     private readonly VrD3D11Device _d3dDevice = new();
     private readonly VrD3D11OverlaySurface _hudD3D;
+    private readonly VrD3D11OverlaySurface _subtitleD3D;
     private readonly VrD3D11OverlaySurface _wristD3D;
     private readonly HudPoseSmoother _hudSmoother = new();
     private readonly VrHapticFeedback _haptics = new();
 
     private CVROverlay? _overlay;
     private ulong _commsHandle;
+    private ulong _subtitleHandle;
     private ulong _wristHandle;
     private ulong _laserBeamHandle;
     private ulong _laserDotHandle;
@@ -109,15 +113,27 @@ public sealed class VrOverlayController : IDisposable
     private bool _useD3DTexture;
     private long _lastUploadErrorLogMs;
 
-    // handle_comms 状态
+    // handle_comms 双模式状态（0=常驻头像态, 1=激活完整电台态）
     private bool _hudVisible;
     private bool _hudTextureUploaded;
     private float _hudAlpha;
     private float _lastSentHudAlpha = -1f;
+    private float _hudModeBlend;
+    private float _lastRenderedModeBlend = -1f;
+    private float _lastSentHudWidthM = -1f;
     private bool _inCommsMode;
     private string _activeTriggerHand = "left";
     private long _lastHudRenderTickMs;
     private long _lastRenderedStateVersion = -1;
+
+    // handle_subtitles 中下方 COD 滚动字幕状态
+    private bool _subtitleVisible;
+    private bool _subtitleTextureUploaded;
+    private float _subtitleAlpha;
+    private float _lastSentSubtitleAlpha = -1f;
+    private long _lastSubtitleRenderTickMs;
+    private long _lastSubtitleStateVersion = -1;
+    private AvatarCacheService? _avatarCache;
 
     // handle_wrist 状态
     private bool _wristVisible;
@@ -182,8 +198,17 @@ public sealed class VrOverlayController : IDisposable
     public bool IsCommsActive => _inCommsMode;
     public bool IsWristVisible => _wristVisible && _wristAlpha > 0.05f;
 
-    /// <summary>当 HUD 处于可见、淡入中或常驻校准模式时为 true，供 UI 线程按需刷新波形与提示。</summary>
-    public bool WantsHudUpdates => _overlayReady && (_hudCurrentlyActive || _configWatcher.Current.Hud.AlwaysShow);
+    /// <summary>当 HUD 处于可见、淡入中、常驻校准或启用常驻模式时为 true，供 UI 线程按需刷新头像/字幕/波形。</summary>
+    public bool WantsHudUpdates
+    {
+        get
+        {
+            if (!_overlayReady) return false;
+            var cfg = _configWatcher.Current;
+            return cfg.Enabled && cfg.Hud.Enabled
+                && (_hudCurrentlyActive || _subtitleVisible || cfg.Hud.AlwaysShow || cfg.Hud.AmbientModeEnabled);
+        }
+    }
 
     /// <summary>当手背面板可见、正在翻手淡入、常驻校准或尚未首帧预热时为 true。</summary>
     public bool WantsWristUpdates
@@ -205,8 +230,11 @@ public sealed class VrOverlayController : IDisposable
     {
         _configWatcher = configWatcher ?? new VrOverlayConfigWatcher();
         _hudD3D = new VrD3D11OverlaySurface(_d3dDevice);
+        _subtitleD3D = new VrD3D11OverlaySurface(_d3dDevice);
         _wristD3D = new VrD3D11OverlaySurface(_d3dDevice);
     }
+
+    public void SetAvatarCache(AvatarCacheService? cache) => Volatile.Write(ref _avatarCache, cache);
 
     public void UpdateHudState(VrHudState state)
     {
@@ -279,6 +307,9 @@ public sealed class VrOverlayController : IDisposable
                 return;
             }
 
+            // 中下方 COD 滚动字幕独立覆层（与主 HUD 共用同一缓动防抖基准与弧面曲率）
+            CreateOverlayHandle(overlay, SubtitleOverlayKey, SubtitleOverlayName, sortOrder: 111, out _subtitleHandle);
+
             // 手背覆层独立句柄；若失败不阻断头显 HUD 工作
             CreateOverlayHandle(overlay, WristOverlayKey, WristOverlayName, sortOrder: 120, out _wristHandle);
             // 100Hz 3D 辅助激光束与独立落点光斑（静态纹理仅初始化上传一次，零每帧重绘开销）
@@ -305,12 +336,22 @@ public sealed class VrOverlayController : IDisposable
         _hudSmoother.Reset();
         _hudAlpha = 0f;
         _lastSentHudAlpha = -1f;
+        _hudModeBlend = 0f;
+        _lastRenderedModeBlend = -1f;
+        _lastSentHudWidthM = -1f;
         _hudVisible = false;
         _hudTextureUploaded = false;
         _inCommsMode = false;
         _hudCurrentlyActive = false;
         _lastHudRenderTickMs = 0;
         _lastRenderedStateVersion = -1;
+
+        _subtitleAlpha = 0f;
+        _lastSentSubtitleAlpha = -1f;
+        _subtitleVisible = false;
+        _subtitleTextureUploaded = false;
+        _lastSubtitleRenderTickMs = 0;
+        _lastSubtitleStateVersion = -1;
 
         _wristAlpha = 0f;
         _lastSentWristAlpha = -1f;
@@ -431,14 +472,27 @@ public sealed class VrOverlayController : IDisposable
 
     private void ApplyCommsConfig(CVROverlay overlay, VrOverlayConfig.HudOverlaySettings hudCfg)
     {
-        if (_commsHandle == 0) return;
-        overlay.SetOverlayWidthInMeters(_commsHandle, hudCfg.WidthM);
-        overlay.SetOverlayTexelAspect(_commsHandle, 1.0f);
-        overlay.SetOverlayCurvature(_commsHandle, hudCfg.Curvature);
-        var bounds = hudCfg.FlipVertical
-            ? new VRTextureBounds_t { uMin = 0f, vMin = 1f, uMax = 1f, vMax = 0f }
-            : new VRTextureBounds_t { uMin = 0f, vMin = 0f, uMax = 1f, vMax = 1f };
-        overlay.SetOverlayTextureBounds(_commsHandle, ref bounds);
+        if (_commsHandle != 0)
+        {
+            overlay.SetOverlayWidthInMeters(_commsHandle, hudCfg.WidthM);
+            _lastSentHudWidthM = hudCfg.WidthM;
+            overlay.SetOverlayTexelAspect(_commsHandle, 1.0f);
+            overlay.SetOverlayCurvature(_commsHandle, hudCfg.Curvature);
+            var bounds = hudCfg.FlipVertical
+                ? new VRTextureBounds_t { uMin = 0f, vMin = 1f, uMax = 1f, vMax = 0f }
+                : new VRTextureBounds_t { uMin = 0f, vMin = 0f, uMax = 1f, vMax = 1f };
+            overlay.SetOverlayTextureBounds(_commsHandle, ref bounds);
+        }
+        if (_subtitleHandle != 0)
+        {
+            overlay.SetOverlayWidthInMeters(_subtitleHandle, hudCfg.SubtitleWidthM);
+            overlay.SetOverlayTexelAspect(_subtitleHandle, 1.0f);
+            overlay.SetOverlayCurvature(_subtitleHandle, hudCfg.Curvature);
+            var bounds = hudCfg.FlipVertical
+                ? new VRTextureBounds_t { uMin = 0f, vMin = 1f, uMax = 1f, vMax = 0f }
+                : new VRTextureBounds_t { uMin = 0f, vMin = 0f, uMax = 1f, vMax = 1f };
+            overlay.SetOverlayTextureBounds(_subtitleHandle, ref bounds);
+        }
     }
 
     private void ApplyWristConfig(CVROverlay overlay, VrOverlayConfig.WristOverlaySettings wristCfg)
@@ -487,6 +541,7 @@ public sealed class VrOverlayController : IDisposable
                 ApplyWristConfig(_overlay, cfg.Wrist);
                 _appliedConfigVersion = _configWatcher.Version;
                 _lastRenderedStateVersion = -1;
+                _lastSubtitleStateVersion = -1;
                 if (configReloaded) Log.Info("已热重载 VR 覆层配置: " + _configWatcher.FilePath);
             }
 
@@ -923,8 +978,22 @@ public sealed class VrOverlayController : IDisposable
     {
         if (_commsHandle == 0) return;
 
-        bool wantVisible = cfg.Enabled && cfg.Hud.Enabled && hmdOk && ((_inCommsMode && !suppressByWrist) || cfg.Hud.AlwaysShow);
-        float targetAlpha = wantVisible ? cfg.Hud.Alpha : 0f;
+        var state = Volatile.Read(ref _latestHudState);
+        bool hudMasterOn = cfg.Enabled && cfg.Hud.Enabled && hmdOk && !suppressByWrist;
+        bool activeTarget = hudMasterOn && (_inCommsMode || cfg.Hud.AlwaysShow);
+        bool ambientAllowed = hudMasterOn && cfg.Hud.AmbientModeEnabled;
+
+        // 双模式平滑过渡系数：0 = 常驻头像态，1 = 激活完整电台态（~180ms 过渡）
+        float blendTarget = activeTarget ? 1f : 0f;
+        const float modeBlendSpeed = 5.5f;
+        if (_hudModeBlend < blendTarget)
+            _hudModeBlend = MathF.Min(blendTarget, _hudModeBlend + modeBlendSpeed * dt);
+        else if (_hudModeBlend > blendTarget)
+            _hudModeBlend = MathF.Max(blendTarget, _hudModeBlend - modeBlendSpeed * dt);
+
+        bool hasAmbientAvatars = ambientAllowed && state.AvatarsFeatureEnabled && state.AvatarList.Count > 0;
+        bool wantPrimaryVisible = activeTarget || hasAmbientAvatars || (ambientAllowed && _hudModeBlend > 0.02f);
+        float targetAlpha = wantPrimaryVisible ? cfg.Hud.Alpha : 0f;
 
         float speed = targetAlpha > _hudAlpha ? cfg.Hud.FadeInSpeed : cfg.Hud.FadeOutSpeed;
         if (_hudAlpha < targetAlpha)
@@ -932,10 +1001,39 @@ public sealed class VrOverlayController : IDisposable
         else if (_hudAlpha > targetAlpha)
             _hudAlpha = MathF.Max(targetAlpha, _hudAlpha - speed * dt);
 
-        bool shouldBeShown = _hudAlpha > 0.005f;
-        _hudCurrentlyActive = wantVisible || shouldBeShown;
+        bool shouldShowPrimary = _hudAlpha > 0.005f;
+        _hudCurrentlyActive = wantPrimaryVisible || shouldShowPrimary;
 
-        if (!shouldBeShown)
+        // 中下方 COD 滚动字幕可见性：常驻或激活态均生效；关闭常驻模式时仅激活态生效
+        bool wantSubtitles = hudMasterOn
+            && (cfg.Hud.AmbientModeEnabled || activeTarget)
+            && cfg.Hud.SubtitlesEnabled
+            && state.SubtitlesFeatureEnabled
+            && state.SubtitleList.Count > 0;
+        float subTargetAlpha = wantSubtitles ? cfg.Hud.Alpha : 0f;
+        float subSpeed = subTargetAlpha > _subtitleAlpha ? cfg.Hud.FadeInSpeed : cfg.Hud.FadeOutSpeed;
+        if (_subtitleAlpha < subTargetAlpha)
+            _subtitleAlpha = MathF.Min(subTargetAlpha, _subtitleAlpha + subSpeed * dt);
+        else if (_subtitleAlpha > subTargetAlpha)
+            _subtitleAlpha = MathF.Max(subTargetAlpha, _subtitleAlpha - subSpeed * dt);
+        bool shouldShowSubtitles = _subtitleHandle != 0 && _subtitleAlpha > 0.005f;
+
+        if (!shouldShowPrimary && !shouldShowSubtitles)
+        {
+            HideCommsAndSubtitles(overlay);
+            _hudSmoother.Reset();
+            return;
+        }
+
+        bool anyJustAppeared = (shouldShowPrimary && !_hudVisible) || (shouldShowSubtitles && !_subtitleVisible);
+        var (commsMat, subMat) = _hudSmoother.UpdateVisor(poses[0].mDeviceToAbsoluteTracking, cfg.Hud, dt, snapNow: anyJustAppeared && !_hudVisible && !_subtitleVisible);
+
+        long nowMs = Environment.TickCount64;
+        long refreshIntervalMs = Math.Max(33, 1000 / Math.Max(1, cfg.Hud.RefreshFps));
+        long stateVersion = Interlocked.Read(ref _hudStateVersion);
+
+        // 1) 更新左上角主 HUD（常驻头像 / 激活完整电台 + 右侧停靠头像）
+        if (!shouldShowPrimary)
         {
             if (_hudVisible)
             {
@@ -943,63 +1041,141 @@ public sealed class VrOverlayController : IDisposable
                 overlay.HideOverlay(_commsHandle);
                 _hudVisible = false;
                 _lastSentHudAlpha = 0f;
-                _hudSmoother.Reset();
             }
-            return;
         }
-
-        bool justAppeared = !_hudVisible;
-
-        long nowMs = Environment.TickCount64;
-        long refreshIntervalMs = Math.Max(33, 1000 / Math.Max(1, cfg.Hud.RefreshFps));
-        long stateVersion = Interlocked.Read(ref _hudStateVersion);
-        bool dirty = !_hudTextureUploaded || stateVersion != _lastRenderedStateVersion;
-        bool dueForRefresh = dirty && (justAppeared || _lastHudRenderTickMs == 0 || nowMs - _lastHudRenderTickMs >= refreshIntervalMs);
-
-        if (dueForRefresh)
+        else
         {
-            var state = Volatile.Read(ref _latestHudState);
-            _hudRenderer.Render(state, cfg.Hud);
-            if (_hudRenderer.BufferPtr != IntPtr.Zero)
+            bool justAppeared = !_hudVisible;
+            bool blendChanged = MathF.Abs(_hudModeBlend - _lastRenderedModeBlend) > 0.015f;
+            bool dirty = !_hudTextureUploaded || stateVersion != _lastRenderedStateVersion || blendChanged;
+            bool dueForRefresh = dirty && (justAppeared || _lastHudRenderTickMs == 0 || nowMs - _lastHudRenderTickMs >= refreshIntervalMs);
+
+            if (dueForRefresh)
             {
-                var texErr = SubmitTexture(overlay, _commsHandle, _hudD3D, _hudRenderer.BufferPtr, _hudRenderer.Width, _hudRenderer.Height);
-                _lastHudRenderTickMs = nowMs;
-                if (texErr == EVROverlayError.None)
+                _hudRenderer.Render(state, cfg.Hud, _hudModeBlend, Volatile.Read(ref _avatarCache));
+                if (_hudRenderer.BufferPtr != IntPtr.Zero)
                 {
-                    _hudTextureUploaded = true;
-                    _lastRenderedStateVersion = stateVersion;
-                }
-                else
-                {
-                    LogUploadErrorRateLimited("HUD", texErr, nowMs);
+                    // 当激活态横向停靠头像扩展纹理宽度时，按像素密度等比调整物理宽度并微幅左移以避开中心准星
+                    float dynamicWidthM = cfg.Hud.WidthM * (_hudRenderer.Width / (float)Math.Max(1, cfg.Hud.TextureWidth));
+                    if (MathF.Abs(dynamicWidthM - _lastSentHudWidthM) > 0.001f)
+                    {
+                        overlay.SetOverlayWidthInMeters(_commsHandle, dynamicWidthM);
+                        _lastSentHudWidthM = dynamicWidthM;
+                    }
+
+                    var texErr = SubmitTexture(overlay, _commsHandle, _hudD3D, _hudRenderer.BufferPtr, _hudRenderer.Width, _hudRenderer.Height);
+                    _lastHudRenderTickMs = nowMs;
+                    if (texErr == EVROverlayError.None)
+                    {
+                        _hudTextureUploaded = true;
+                        _lastRenderedStateVersion = stateVersion;
+                        _lastRenderedModeBlend = _hudModeBlend;
+                    }
+                    else
+                    {
+                        LogUploadErrorRateLimited("HUD", texErr, nowMs);
+                    }
                 }
             }
-        }
 
-        if (hmdOk)
-        {
-            var mat = _hudSmoother.Update(poses[0].mDeviceToAbsoluteTracking, cfg.Hud, dt, snapNow: justAppeared);
-
-            // 顶边锚定补偿：OpenVR 覆层以几何中心为原点，当说话人数增多使纹理高度超过基础高度时，
-            // 将中心沿局部 -Y 下移增量高度的一半，保证顶部频道区与操作提示纹丝不动、发声列表纯向下延伸。
+            // 锚定补偿：高度向下延伸锁定顶边；宽度扩展时小幅左移避免右侧停靠头像侵入中心准星区
+            var placedComms = commsMat;
             if (_hudRenderer.Width > 0 && _hudRenderer.Height > cfg.Hud.TextureHeight)
             {
-                float extraHeightM = cfg.Hud.WidthM * ((_hudRenderer.Height - cfg.Hud.TextureHeight) / (float)_hudRenderer.Width);
-                mat = VrOverlayMath.OffsetAlongLocalY(mat, -extraHeightM * 0.5f);
+                float currentWidthM = _lastSentHudWidthM > 0f ? _lastSentHudWidthM : cfg.Hud.WidthM;
+                float extraHeightM = currentWidthM * ((_hudRenderer.Height - cfg.Hud.TextureHeight) / (float)_hudRenderer.Width);
+                placedComms = VrOverlayMath.OffsetAlongLocalY(placedComms, -extraHeightM * 0.5f);
+            }
+            if (_lastSentHudWidthM > cfg.Hud.WidthM + 0.002f)
+            {
+                float extraWidthM = _lastSentHudWidthM - cfg.Hud.WidthM;
+                placedComms = VrOverlayMath.OffsetAlongLocalX(placedComms, -extraWidthM * 0.25f);
             }
 
-            overlay.SetOverlayTransformAbsolute(_commsHandle, ETrackingUniverseOrigin.TrackingUniverseStanding, ref mat);
+            overlay.SetOverlayTransformAbsolute(_commsHandle, ETrackingUniverseOrigin.TrackingUniverseStanding, ref placedComms);
+
+            if (justAppeared || MathF.Abs(_hudAlpha - _lastSentHudAlpha) > 0.002f)
+            {
+                overlay.SetOverlayAlpha(_commsHandle, _hudAlpha);
+                _lastSentHudAlpha = _hudAlpha;
+            }
+            if (justAppeared)
+            {
+                overlay.ShowOverlay(_commsHandle);
+                _hudVisible = true;
+            }
         }
 
-        if (justAppeared || MathF.Abs(_hudAlpha - _lastSentHudAlpha) > 0.002f)
+        // 2) 更新中下方 COD 滚动字幕覆层（共用同一缓动防抖基准与弧面曲率）
+        if (_subtitleHandle != 0)
         {
-            overlay.SetOverlayAlpha(_commsHandle, _hudAlpha);
-            _lastSentHudAlpha = _hudAlpha;
+            if (!shouldShowSubtitles)
+            {
+                if (_subtitleVisible)
+                {
+                    overlay.SetOverlayAlpha(_subtitleHandle, 0f);
+                    overlay.HideOverlay(_subtitleHandle);
+                    _subtitleVisible = false;
+                    _lastSentSubtitleAlpha = 0f;
+                }
+            }
+            else
+            {
+                bool subJustAppeared = !_subtitleVisible;
+                bool subDirty = !_subtitleTextureUploaded || stateVersion != _lastSubtitleStateVersion;
+                bool subDue = subDirty && (subJustAppeared || _lastSubtitleRenderTickMs == 0 || nowMs - _lastSubtitleRenderTickMs >= refreshIntervalMs);
+
+                if (subDue)
+                {
+                    _hudRenderer.RenderSubtitles(state, cfg.Hud);
+                    if (_hudRenderer.SubtitleBufferPtr != IntPtr.Zero)
+                    {
+                        var texErr = SubmitTexture(overlay, _subtitleHandle, _subtitleD3D, _hudRenderer.SubtitleBufferPtr,
+                            _hudRenderer.SubtitleWidth, _hudRenderer.SubtitleHeight);
+                        _lastSubtitleRenderTickMs = nowMs;
+                        if (texErr == EVROverlayError.None)
+                        {
+                            _subtitleTextureUploaded = true;
+                            _lastSubtitleStateVersion = stateVersion;
+                        }
+                        else
+                        {
+                            LogUploadErrorRateLimited("字幕", texErr, nowMs);
+                        }
+                    }
+                }
+
+                overlay.SetOverlayTransformAbsolute(_subtitleHandle, ETrackingUniverseOrigin.TrackingUniverseStanding, ref subMat);
+
+                if (subJustAppeared || MathF.Abs(_subtitleAlpha - _lastSentSubtitleAlpha) > 0.002f)
+                {
+                    overlay.SetOverlayAlpha(_subtitleHandle, _subtitleAlpha);
+                    _lastSentSubtitleAlpha = _subtitleAlpha;
+                }
+                if (subJustAppeared)
+                {
+                    overlay.ShowOverlay(_subtitleHandle);
+                    _subtitleVisible = true;
+                }
+            }
         }
-        if (justAppeared)
+    }
+
+    private void HideCommsAndSubtitles(CVROverlay overlay)
+    {
+        if (_hudVisible && _commsHandle != 0)
         {
-            overlay.ShowOverlay(_commsHandle);
-            _hudVisible = true;
+            overlay.SetOverlayAlpha(_commsHandle, 0f);
+            overlay.HideOverlay(_commsHandle);
+            _hudVisible = false;
+            _lastSentHudAlpha = 0f;
+        }
+        if (_subtitleVisible && _subtitleHandle != 0)
+        {
+            overlay.SetOverlayAlpha(_subtitleHandle, 0f);
+            overlay.HideOverlay(_subtitleHandle);
+            _subtitleVisible = false;
+            _lastSentSubtitleAlpha = 0f;
         }
     }
 
@@ -1204,6 +1380,12 @@ public sealed class VrOverlayController : IDisposable
                     _overlay.ClearOverlayTexture(_commsHandle);
                     _overlay.DestroyOverlay(_commsHandle);
                 }
+                if (_subtitleHandle != 0)
+                {
+                    _overlay.HideOverlay(_subtitleHandle);
+                    _overlay.ClearOverlayTexture(_subtitleHandle);
+                    _overlay.DestroyOverlay(_subtitleHandle);
+                }
                 if (_wristHandle != 0)
                 {
                     _overlay.HideOverlay(_wristHandle);
@@ -1226,6 +1408,7 @@ public sealed class VrOverlayController : IDisposable
         finally
         {
             _commsHandle = 0;
+            _subtitleHandle = 0;
             _wristHandle = 0;
             _laserBeamHandle = 0;
             _laserDotHandle = 0;
@@ -1234,6 +1417,7 @@ public sealed class VrOverlayController : IDisposable
             _overlay = null;
             _useD3DTexture = false;
             _hudD3D.ReleaseTextures();
+            _subtitleD3D.ReleaseTextures();
             _wristD3D.ReleaseTextures();
             _d3dDevice.Dispose();
         }
@@ -1249,6 +1433,7 @@ public sealed class VrOverlayController : IDisposable
             _wristUpload = [];
         }
         _hudD3D.Dispose();
+        _subtitleD3D.Dispose();
         _wristD3D.Dispose();
         _d3dDevice.Dispose();
         _hudRenderer.Dispose();

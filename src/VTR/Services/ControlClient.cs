@@ -56,6 +56,7 @@ public sealed record JoinResult(
     public SessionUser? User { get; init; }
     public string? DeviceToken { get; init; }        // 临时身份令牌（30 天滚动），转正后变永久
     public double? TokenExpiresAt { get; init; }
+    public ServerFeatures? Features { get; init; }
 }
 
 /// <summary>VTR 控制服务客户端。所有鉴权/频道/媒体凭证都由服务端决定，本地不做权限判断。</summary>
@@ -118,7 +119,7 @@ public sealed class ControlClient : IDisposable
 
     private sealed record JoinDto(string Sid, string Identity, string Callsign,
         List<ChannelDto> Channels, ServerDto Server, SessionUser? User,
-        string? Token, double? TokenExpiresAt);
+        string? Token, double? TokenExpiresAt, ServerFeatures? Features = null);
     public sealed record AuthModes(bool Anon, bool Token, bool Account);
     public sealed record ServerInfo(bool Ok, string Name, AuthModes AuthModes, int AudioCacheLimitMB, string Version);
     public async Task<ServerInfo> ServerInfoAsync(CancellationToken ct = default)
@@ -163,6 +164,57 @@ public sealed class ControlClient : IDisposable
     public Task<RoleInfo[]> RolesAsync(CancellationToken ct = default) => GetAsync<RoleInfo[]>("/api/roles", ct);
     public Task<AdminSnapshot> AdminSnapshotAsync(CancellationToken ct = default)
         => GetAsync<AdminSnapshot>("/api/admin/state", ct);
+
+    private sealed record AdminFeaturesResp(bool Ok, ServerFeatures Features);
+    public async Task<ServerFeatures> SaveAdminFeaturesAsync(
+        bool? avatarEnabled = null,
+        bool? sttEnabled = null,
+        int? sttMaxChannel = null,
+        int? sttMaxGlobal = null,
+        CancellationToken ct = default)
+    {
+        var body = new Dictionary<string, object?>();
+        if (avatarEnabled.HasValue) body["avatar_enabled"] = avatarEnabled.Value;
+        if (sttEnabled.HasValue) body["stt_enabled"] = sttEnabled.Value;
+        if (sttMaxChannel.HasValue) body["stt_max_channel"] = Math.Clamp(sttMaxChannel.Value, 1, 16);
+        if (sttMaxGlobal.HasValue) body["stt_max_global"] = Math.Clamp(sttMaxGlobal.Value, 1, 32);
+        var resp = await PostAsync<AdminFeaturesResp>("/api/admin/features", body, ct);
+        return resp.Features ?? ServerFeatures.Default;
+    }
+
+    private sealed record AvatarUploadResp(bool Ok, string UserId, string AvatarHash);
+    public async Task<string> UploadAvatarAsync(byte[] imageBytes, CancellationToken ct = default)
+    {
+        if (Sid is null) throw new ApiException("尚未加入服务器");
+        using var req = new HttpRequestMessage(HttpMethod.Post, BaseUrl + "/api/avatar?sid=" + Uri.EscapeDataString(Sid))
+        {
+            Content = new ByteArrayContent(imageBytes),
+        };
+        req.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/png");
+        AttachAdminHeader(req);
+        using var res = await _http.SendAsync(req, ct);
+        var text = await res.Content.ReadAsStringAsync(ct);
+        if (!res.IsSuccessStatusCode)
+            throw new ApiException(ExtractError(text) ?? $"HTTP {(int)res.StatusCode}", (int)res.StatusCode);
+        var resp = JsonSerializer.Deserialize<AvatarUploadResp>(text, J) ?? throw new ApiException("空响应");
+        return resp.AvatarHash ?? "";
+    }
+
+    public async Task DeleteAvatarAsync(CancellationToken ct = default)
+    {
+        if (Sid is null) throw new ApiException("尚未加入服务器");
+        await SendAdminAsync(HttpMethod.Delete, "/api/avatar?sid=" + Uri.EscapeDataString(Sid), ct: ct);
+    }
+
+    public async Task<byte[]?> DownloadAvatarAsync(string hash, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(hash)) return null;
+        string q = Sid is { Length: > 0 } ? "?sid=" + Uri.EscapeDataString(Sid) : "";
+        using var req = new HttpRequestMessage(HttpMethod.Get, BaseUrl + "/api/avatars/" + Uri.EscapeDataString(hash) + q);
+        using var res = await _http.SendAsync(req, ct);
+        if (!res.IsSuccessStatusCode) return null;
+        return await res.Content.ReadAsByteArrayAsync(ct);
+    }
 
     public async Task<bool> SaveRoleAsync(string? id, object body, CancellationToken ct = default)
     {
@@ -236,7 +288,7 @@ public sealed class ControlClient : IDisposable
         ServerWs = d.Server.Ws;
         CacheLimitMb = d.Server.AudioCacheLimitMb;
         return new JoinResult(d.Sid, d.Identity, d.Callsign, Channels, ServerWs, CacheLimitMb)
-        { User = d.User, DeviceToken = d.Token, TokenExpiresAt = d.TokenExpiresAt };
+        { User = d.User, DeviceToken = d.Token, TokenExpiresAt = d.TokenExpiresAt, Features = d.Features };
     }
 
     public Task<Recipe> SelectChannelAsync(string channelId, CancellationToken ct = default)
@@ -261,7 +313,7 @@ public sealed class ControlClient : IDisposable
             d.Bindings.Select(b => new BindingTarget(b.ChannelId, b.Name, b.Priority, b.Token, false)).ToList(),
             d.Listen?.Select(b => new BindingTarget(b.ChannelId, b.Name, b.Priority, b.Token, b.PrewarmPublish)).ToList(), d.Channels, d.TxChannelId);
     public sealed record SessionChannel(string Id, string Name, string Kind, string Role, bool Muted, bool TalkAllowed);
-    public sealed record SessionState(string? TxChannelId, List<SessionChannel> Channels, bool Muted = false, long Version = 0);
+    public sealed record SessionState(string? TxChannelId, List<SessionChannel> Channels, bool Muted = false, long Version = 0, ServerFeatures? Features = null);
     public async Task<SessionState> SessionChannelsAsync(CancellationToken ct = default)
     {
         using var req = new HttpRequestMessage(HttpMethod.Get, $"{BaseUrl}/api/session/channels?sid={Uri.EscapeDataString(Sid ?? "")}");
@@ -306,14 +358,14 @@ public sealed class ControlClient : IDisposable
 
     /// <summary>软件层在线名单：一个账号一行，不读 LiveKit 参与者。</summary>
     public sealed record PresenceUser(string UserId, string Name, string Kind, bool Online, int Sessions,
-        List<string> Channels, string? TxChannelId, List<string> Identities, string State, RoleInfo[] Roles);
+        List<string> Channels, string? TxChannelId, List<string> Identities, string State, RoleInfo[] Roles, string AvatarHash = "");
 
     public async Task<List<PresenceUser>> PresenceAsync(CancellationToken ct = default)
     {
         if (Sid is null) return new();
         var body = await GetAsync<PresenceDto>("/api/presence?sid=" + Uri.EscapeDataString(Sid), ct);
         return body.Users.Select(u => new PresenceUser(u.UserId, u.Name, u.Kind, u.Online, u.Sessions,
-            u.Channels ?? new(), u.TxChannelId, u.Identities ?? new(), u.State, u.Roles ?? [])).ToList();
+            u.Channels ?? new(), u.TxChannelId, u.Identities ?? new(), u.State, u.Roles ?? [], u.AvatarHash ?? "")).ToList();
     }
 
     public async Task<List<Member>> MembersAsync(CancellationToken ct = default)
@@ -341,7 +393,7 @@ public sealed class ControlClient : IDisposable
 
     private sealed record PresenceDto(List<PresenceDtoUser> Users);
     private sealed record PresenceDtoUser(string UserId, string Name, string Kind, bool Online, int Sessions,
-        List<string>? Channels, string? TxChannelId, List<string>? Identities, string State, RoleInfo[]? Roles);
+        List<string>? Channels, string? TxChannelId, List<string>? Identities, string State, RoleInfo[]? Roles, string? AvatarHash = null);
 
     public async Task ReorderChannelsAsync(string kind, string[] ids, CancellationToken ct = default)
     {
