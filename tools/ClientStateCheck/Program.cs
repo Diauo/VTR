@@ -256,6 +256,29 @@ Check(handler.Path == "/api/session/channels" && session.Channels[0].Muted && !s
         "0-button PTT binding must render as 'L·靠近' in HUD hints");
     Check(!hudNoRight.Hints.Any(h => h.KeysText.StartsWith("R·")),
         "DisableRightHand must omit right-hand bindings from HUD hints");
+
+    // 自由麦 HUD 状态构建与 VisualEquals 变更检测
+    var hudOpenMic = VrHudStateBuilder.Build(new VrHudInput(
+        App: appState,
+        PttState: PttState.TRANSMITTING,
+        IsTransmitting: true,
+        EmergencyMuted: false,
+        IsTempBorrowed: false,
+        IsTempConnecting: false,
+        ActiveTempChannelId: null,
+        ConfiguredTempChannelId: "log",
+        VoiceActivity: tracker,
+        Bindings: [new InputBinding { Func = "ptt", Hand = "left", Trigger = true }],
+        MappingEnabled: true,
+        PttMode: 1,
+        FallbackCallsign: "Fallback",
+        OverlayConfig: new VTR.Config.VrOverlayConfig(),
+        HighlightActionCode: "",
+        HighlightProgress: 0f,
+        OpenMic: true));
+    var hudRegularTx = hudOpenMic with { OpenMic = false };
+    Check(hudOpenMic.OpenMic && hudOpenMic.Transmitting, "HUD state must carry OpenMic flag");
+    Check(!hudOpenMic.VisualEquals(hudRegularTx), "VrHudState.VisualEquals must detect OpenMic transitions");
 }
 
 Console.WriteLine($"PASS {checks} client state / API assertions");

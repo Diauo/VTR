@@ -30,7 +30,7 @@ internal sealed partial class MainForm : Form
     VrSnapshot vrSample = new(false, float.NaN, float.NaN, false, false, false, false, 0, 0, "等待 SteamVR");
     DateTime vrSampleAt;
     Recipe? currentRecipe;
-    bool keyboardHeld, sideMouseHeld, buttonHeld, emergencyKeyHeld;
+    bool keyboardHeld, sideMouseHeld, buttonHeld, emergencyKeyHeld, openMicKeyHeld;
     // 借用期间的配方切换是预期内的发射目标转移，不强制释键。
     bool tempBorrowing;
     readonly ChannelBorrowPump borrow;
@@ -253,7 +253,7 @@ internal sealed partial class MainForm : Form
         };
         Deactivate += (_, _) =>
         {
-            keyboardHeld = sideMouseHeld = emergencyKeyHeld = false; ReleasePointer();
+            keyboardHeld = sideMouseHeld = emergencyKeyHeld = openMicKeyHeld = false; ReleasePointer();
             ptt.ReleaseSource(PttSource.KEYBOARD); ptt.ReleaseSource(PttSource.MOUSE);
             UpdatePtt(); Invalidate();
         };
@@ -362,12 +362,23 @@ internal sealed partial class MainForm : Form
             ptt.TriggerMode = (PttTrigger)Math.Clamp(config.PttMode, 0, 3);
         }
         // 临时频道按住默认自动触发 PTT：仅在目标临时频道媒体轨道就绪后接通，连接期间绝不误推到旧频道。
+        if (state.OpenMic && (!wantsTalk || denied || app.SelfMuted || app.Reconnecting || state.Emergency || ptt.State == PttState.SAFE_OFF))
+        {
+            state.OpenMic = false;
+            ptt.SetSource(PttSource.OPEN_MIC, false);
+        }
+        ptt.SetSource(PttSource.OPEN_MIC, state.OpenMic && txReady && !state.Emergency && !borrow.Borrowed && !borrow.IsTempConnecting);
         ptt.SetSource(PttSource.TEMP, borrow.IsTempReady);
         ptt.SetSource(PttSource.KEYBOARD, keyboardHeld && txReady);
         ptt.SetSource(PttSource.MOUSE, (buttonHeld || sideMouseHeld) && txReady);
 
         ptt.ObserveSafety(effectiveRaw, ptt.ManualPtt);
         ptt.Update(effectiveRaw);
+        if (state.OpenMic && ptt.State == PttState.SAFE_OFF)
+        {
+            state.OpenMic = false;
+            ptt.SetSource(PttSource.OPEN_MIC, false);
+        }
         state.Talking = ptt.IsOn; state.PttSafeOff = ptt.State == PttState.SAFE_OFF;
         if (borrow.IsTempConnecting)
             state.PttStatus = "临时连接中 · " + state.ChannelName(borrow.ActiveTempChannel ?? "");
@@ -545,9 +556,12 @@ internal sealed partial class MainForm : Form
         string? prevTx = currentRecipe?.Talk?.ChannelId;
         string? nextTx = recipe.Talk?.ChannelId;
         bool txChanged = prevTx != nextTx || (currentRecipe?.Talk?.TalkAllowed != recipe.Talk?.TalkAllowed);
-        // 仅在非临时借用且实际发射目标变更时保护性断开普通 PTT，收听增减或配方刷新不打断说话。
+        // 仅在非临时借用且实际发射目标变更时保护性断开普通 PTT 与自由麦，收听增减或配方刷新不打断说话。
         if (txChanged && !tempBorrowing && !borrow.Borrowed)
+        {
+            if (state.OpenMic) { state.OpenMic = false; ptt.SetSource(PttSource.OPEN_MIC, false); }
             ptt.ReleaseForRouteChange("频道变更，请释放 PTT");
+        }
         audio.SetBroadcastChannels(app.Channels.Where(c => c.Kind == "broadcast").Select(c => c.Id));
         audio.SetVoiceChannels(app.Channels.Where(c => c.Kind != "broadcast").Select(c => c.Id));
         currentRecipe = recipe;
@@ -558,11 +572,59 @@ internal sealed partial class MainForm : Form
     async Task SelectAsync(string id)
     {
         borrow.Reset();
+        if (state.OpenMic) { state.OpenMic = false; ptt.SetSource(PttSource.OPEN_MIC, false); }
         ptt.SetSource(PttSource.TEMP, false);
         ptt.ReleaseForRouteChange("切换频道，请释放 PTT");
         await control.ChangeChannelAsync("select", id);
         UpdatePtt();
         SyncState();
+    }
+    void ToggleOpenMic()
+    {
+        if (state.OpenMic)
+        {
+            state.OpenMic = false;
+            ptt.SetSource(PttSource.OPEN_MIC, false);
+            UpdatePtt();
+            PushHudState(force: true);
+            ShowToast(Loc.T("toast.open_mic_off"));
+            return;
+        }
+        var talk = currentRecipe?.Talk;
+        if (!app.Connected || talk == null || string.IsNullOrEmpty(app.TxChannelId))
+        {
+            state.OpenMic = false;
+            ptt.SetSource(PttSource.OPEN_MIC, false);
+            ShowToast(Loc.T("toast.open_mic_no_target"));
+            return;
+        }
+        bool denied = !talk.TalkAllowed || app.Channels.FirstOrDefault(c => c.Id == talk.ChannelId)?.CanTransmit != true;
+        if (app.SelfMuted || denied)
+        {
+            state.OpenMic = false;
+            ptt.SetSource(PttSource.OPEN_MIC, false);
+            ShowToast(app.SelfMuted ? "服务器已禁言，无法开启自由麦" : "当前频道无发射权限");
+            return;
+        }
+        bool wasEmergency = state.Emergency || ptt.EmergencyMuted;
+        if (wasEmergency)
+        {
+            state.Emergency = false;
+            ptt.ClearEmergency();
+        }
+        // 先解除静音并同步安全态：若无其他安全锁或物理键阻挡则立刻回到 IDLE，绝不产生「界面开启但实际静音」的矛盾状态。
+        ptt.SetSource(PttSource.OPEN_MIC, false);
+        UpdatePtt();
+        if (ptt.State == PttState.SAFE_OFF)
+        {
+            state.OpenMic = false;
+            ShowToast("无法开启自由麦：" + ptt.Reason);
+            return;
+        }
+        state.OpenMic = true;
+        UpdatePtt();
+        PushHudState(force: true);
+        ShowToast(Loc.T(wasEmergency ? "toast.open_mic_unmuted_on" : "toast.open_mic_on"));
     }
     async void Activate(Hit hit, bool shift = false, bool controlKey = false)
     {
@@ -631,7 +693,11 @@ internal sealed partial class MainForm : Form
                 case "leave-channel":
                 {
                     string cid = hit.Value.Length > 0 ? hit.Value : state.Selected;
-                    if (app.TxChannelId == cid) ptt.ReleaseForRouteChange("离开频道，请释放 PTT");
+                    if (app.TxChannelId == cid)
+                    {
+                        if (state.OpenMic) { state.OpenMic = false; ptt.SetSource(PttSource.OPEN_MIC, false); }
+                        ptt.ReleaseForRouteChange("离开频道，请释放 PTT");
+                    }
                     await this.control.ChangeChannelAsync("leave", cid);
                     break;
                 }
@@ -649,7 +715,11 @@ internal sealed partial class MainForm : Form
                 case "join-tx": await SelectAsync(state.Selected); break;
                 case "join-listen": state.CloseMenu(); await this.control.ChangeChannelAsync("join", state.Selected); break;
                 case "leave":
-                    if (app.TxChannelId == state.Selected) ptt.ReleaseForRouteChange("离开频道，请释放 PTT");
+                    if (app.TxChannelId == state.Selected)
+                    {
+                        if (state.OpenMic) { state.OpenMic = false; ptt.SetSource(PttSource.OPEN_MIC, false); }
+                        ptt.ReleaseForRouteChange("离开频道，请释放 PTT");
+                    }
                     state.CloseMenu(); await this.control.ChangeChannelAsync("leave", state.Selected); break;
                 case "channel-up":
                 case "channel-down":
@@ -675,6 +745,7 @@ internal sealed partial class MainForm : Form
                     }
                     break;
                 case "logout":
+                    state.OpenMic = false;
                     ptt.ForceOff("已退出"); keyboardHeld = sideMouseHeld = buttonHeld = false; ptt.ReleaseSource(PttSource.ALL);
                     borrow.Reset();
                     await voice.LeaveAllAsync(); audio.StopCapture(); audio.StopPlayback(); StopBgms(); currentRecipe = null;
@@ -797,10 +868,21 @@ internal sealed partial class MainForm : Form
                     }
                     else ShowToast("未获得管理员权限，VR 按键仍不可用");
                     break;
+                case "open-mic":
+                    ToggleOpenMic();
+                    break;
                 case "emergency":
                     state.Emergency = !state.Emergency;
-                    if (state.Emergency) ptt.ForceOff("manual"); else ptt.ClearEmergency();
-                    UpdatePtt(); break;
+                    if (state.Emergency)
+                    {
+                        state.OpenMic = false;
+                        ptt.SetSource(PttSource.OPEN_MIC, false);
+                        ptt.ForceOff("manual");
+                    }
+                    else ptt.ClearEmergency();
+                    UpdatePtt();
+                    PushHudState(force: true);
+                    break;
                 case "close" when state.Modal is "callsign" or "account": state.ErrorText = ""; state.Activate(hit); break;
                 case "page": case "modal": case "close": case "radio": case "dropdown": case "choose": case "toggle": case "hand":
                 case "member": case "roster": case "admin-channel": case "temporary-scroll":
@@ -1150,7 +1232,16 @@ internal sealed partial class MainForm : Form
         base.OnKeyDown(e);
         if (e.KeyCode == Keys.F12)
         {
-            if (!emergencyKeyHeld) { emergencyKeyHeld = true; Activate(new Hit { Action = "emergency", Label = "紧急静音" }); }
+            if (!emergencyKeyHeld) { emergencyKeyHeld = true; Activate(new Hit { Action = "emergency", Label = Loc.T("dock.emergency") }); }
+            e.SuppressKeyPress = true; return;
+        }
+        if (e.KeyCode == Keys.F11)
+        {
+            if (!openMicKeyHeld && (state.OpenMic || CanUseManualPtt()))
+            {
+                openMicKeyHeld = true;
+                Activate(new Hit { Action = "open-mic", Label = Loc.T("dock.open_mic") });
+            }
             e.SuppressKeyPress = true; return;
         }
         if (editor is not null || app.Reconnecting || state.Modal.Length > 0 || state.MenuKey.Length > 0) return;
@@ -1161,7 +1252,7 @@ internal sealed partial class MainForm : Form
     }
     Keys PttKey => Enum.TryParse<Keys>(config.PttKey, true, out var key) ? key : Keys.Space;
     bool CanUseManualPtt() => editor == null && state.Modal.Length == 0 && state.MenuKey.Length == 0;
-    protected override void OnKeyUp(KeyEventArgs e) { base.OnKeyUp(e); if (e.KeyCode == Keys.F12) emergencyKeyHeld = false; if (e.KeyCode == PttKey) { keyboardHeld = false; UpdatePtt(); Invalidate(); } }
+    protected override void OnKeyUp(KeyEventArgs e) { base.OnKeyUp(e); if (e.KeyCode == Keys.F12) emergencyKeyHeld = false; if (e.KeyCode == Keys.F11) openMicKeyHeld = false; if (e.KeyCode == PttKey) { keyboardHeld = false; UpdatePtt(); Invalidate(); } }
     protected override void Dispose(bool disposing)
     {
         if (disposing)

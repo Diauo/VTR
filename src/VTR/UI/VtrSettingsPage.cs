@@ -124,11 +124,12 @@ public static class VtrSettingsPage
             (string Label, string Key, Color KeyColor)[] hotkeys =
             [
                 (Loc.T("settings.hotkeys.ptt"), "Space", VtrTheme.TxAmber),
+                (Loc.T("settings.hotkeys.open_mic"), "F11", VtrTheme.TxBright),
                 (Loc.T("settings.hotkeys.mute"), "F12", VtrTheme.DangerRed),
                 (Loc.T("settings.hotkeys.prev"), "[", VtrTheme.Accent),
                 (Loc.T("settings.hotkeys.next"), "]", VtrTheme.Accent),
             ];
-            float kw = (cw - 30f) / 4f;
+            float kw = (cw - 10f * (hotkeys.Length - 1)) / hotkeys.Length;
             for (int i = 0; i < hotkeys.Length; i++)
             {
                 var r = new RectangleF(cx + i * (kw + 10f), cy, kw, 40f);

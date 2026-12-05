@@ -821,6 +821,61 @@ foreach (var id in new[] { "broadcast", "voice", "missing" })
         "Mic output gain 200% must scale linearly and saturate safely without wraparound");
 }
 
+// ── 自由麦（Open Mic）开关、与 PTT 共存、与紧急静音互斥、安全态恢复 ────────
+{
+    var omPtt = new PttController { DebounceMs = 0, ManualOnly = true };
+    var omIdle = empty;
+
+    // 1. 开启自由麦持续发射，无需按住键盘/鼠标/VR PTT
+    omPtt.SetSource(PttSource.OPEN_MIC, true);
+    omPtt.Update(omIdle);
+    Check(omPtt.IsOn && omPtt.IsOpenMicActive && omPtt.Reason == "自由麦常开",
+        "Open mic must transmit continuously without holding any PTT key");
+
+    // 2. 与键盘/鼠标/VR PTT 共存：按下并松开 Space / VR PTT 不得打断自由麦发射
+    omPtt.SetSource(PttSource.KEYBOARD, true);
+    omPtt.SetSource(PttSource.VR, true);
+    omPtt.Update(omIdle);
+    omPtt.ReleaseSource(PttSource.KEYBOARD);
+    omPtt.ReleaseSource(PttSource.MOUSE);
+    omPtt.SetSource(PttSource.VR, false);
+    omPtt.Update(omIdle);
+    Check(omPtt.IsOn && omPtt.IsOpenMicActive,
+        "Releasing keyboard/mouse/VR PTT must keep Open Mic transmitting");
+
+    // 3. 按下紧急静音必须立即关闭自由麦并进入 SAFE_OFF，且不残留 OPEN_MIC 源
+    omPtt.ForceOff("manual");
+    Check(!omPtt.IsOn && omPtt.State == PttState.SAFE_OFF && omPtt.EmergencyMuted && !omPtt.IsOpenMicActive,
+        "Emergency mute must immediately stop transmission and clear OPEN_MIC source");
+
+    // 4. 紧急静音状态下解除静音后无卡键应可立即回到 IDLE 并重新开启自由麦
+    omPtt.ClearEmergency();
+    omPtt.ObserveSafety(far, omPtt.ManualPtt);
+    Check(omPtt.State == PttState.IDLE && !omPtt.EmergencyMuted,
+        "Clearing emergency mute after ForceOff cleared OPEN_MIC must cleanly rearm to IDLE");
+    omPtt.SetSource(PttSource.OPEN_MIC, true);
+    omPtt.Update(omIdle);
+    Check(omPtt.IsOn && omPtt.IsOpenMicActive,
+        "Re-enabling Open Mic after auto-clearing emergency mute must transmit immediately");
+
+    // 5. 存在安全锁（如无发射权限/服务器禁言）时，即便解除紧急静音也不可产生矛盾发射态
+    omPtt.SetSafetyBlock("permission", "服务器已禁言");
+    Check(!omPtt.IsOn && omPtt.State == PttState.SAFE_OFF && !omPtt.IsOpenMicActive,
+        "Safety block must force off and clear OPEN_MIC");
+    omPtt.SetSafetyBlock("permission", null);
+    omPtt.ObserveSafety(far, omPtt.ManualPtt);
+    Check(omPtt.State == PttState.IDLE, "Clearing safety block must return cleanly to IDLE");
+
+    // 6. 关闭自由麦后立即停止发射
+    omPtt.SetSource(PttSource.OPEN_MIC, true);
+    omPtt.Update(omIdle);
+    Check(omPtt.IsOn, "Open mic should re-enter TRANSMITTING");
+    omPtt.SetSource(PttSource.OPEN_MIC, false);
+    omPtt.Update(omIdle);
+    Check(!omPtt.IsOn && !omPtt.IsOpenMicActive && omPtt.State == PttState.IDLE,
+        "Turning off Open Mic must stop transmitting immediately");
+}
+
 await SelectionChecks.Run(Check);
 MonitorChecks.Run(Check);
 Console.WriteLine($"PASS {checks} audio / PTT / retry checks (fake transport, no device claims)");

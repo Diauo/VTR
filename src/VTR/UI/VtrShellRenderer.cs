@@ -496,21 +496,22 @@ public static class VtrShellRenderer
         }
         else if (s.BroadcastBusy)
         {
-            badgeTxt = s.Talking ? Loc.T("dock.badge.tx") : Loc.T("dock.badge.bcast");
-            badgeBg = VtrTheme.BcastPurple; badgeFg = Color.White;
+            badgeTxt = s.OpenMic ? Loc.T("dock.badge.open_mic") : s.Talking ? Loc.T("dock.badge.tx") : Loc.T("dock.badge.bcast");
+            badgeBg = s.OpenMic ? VtrTheme.DangerRed : VtrTheme.BcastPurple; badgeFg = Color.White;
             string bName = s.Live?.Channels.FirstOrDefault(c => c.Kind == "broadcast" && s.Live.Listening.Contains(c.Id))?.Name ?? "全体广播";
             targetTitle = bName;
-            targetSub = Loc.T("dock.bcast_hint");
+            targetSub = s.OpenMic ? Loc.T("dock.open_mic_hint") : Loc.T("dock.bcast_hint");
         }
         else if (!string.IsNullOrEmpty(activeTxId))
         {
             bool txConnecting = s.Live != null && (s.Live.IsSwitchingTx || !s.Live.TxMediaReady);
-            badgeTxt = txConnecting ? Loc.T("dock.badge.connecting") : Loc.T("dock.badge.tx");
-            badgeBg = s.Talking ? VtrTheme.TxBright : VtrTheme.TxAmber;
-            badgeFg = VtrTheme.DarkInkAlt;
+            badgeTxt = txConnecting ? Loc.T("dock.badge.connecting") : s.OpenMic ? Loc.T("dock.badge.open_mic") : Loc.T("dock.badge.tx");
+            badgeBg = s.OpenMic && !txConnecting ? VtrTheme.DangerRed : s.Talking ? VtrTheme.TxBright : VtrTheme.TxAmber;
+            badgeFg = s.OpenMic && !txConnecting ? Color.White : VtrTheme.DarkInkAlt;
             targetTitle = s.ChannelName(activeTxId);
             targetSub = txConnecting
                 ? (s.Live?.IsSwitchingTx == true ? Loc.T("dock.switching_hint") : Loc.T("dock.connecting_hint"))
+                : s.OpenMic ? Loc.T("dock.open_mic_hint")
                 : s.Talking ? Loc.T("dock.ptt.tx") : Loc.T("dock.tx_hint");
         }
 
@@ -519,19 +520,23 @@ public static class VtrShellRenderer
         d.FillChamfer(badgeRect, 6f, badgeBg);
         d.Text(badgeTxt, badgeRect, 13f, badgeFg, bold: true, align: StringAlignment.Center);
 
-        float rightBtnW = 132f;
-        var muteRect = new RectangleF(dock.Right - rightBtnW - 14f, dock.Y + 12f, rightBtnW, VtrTheme.DockButtonH);
+        // 自由麦与紧急静音同宽、同字号、同样带快捷键尾缀，保持右下角视觉对称
+        float muteW = 116f;
+        float openMicW = muteW;
+        float rightGap = 8f;
+        var muteRect = new RectangleF(dock.Right - muteW - 14f, dock.Y + 12f, muteW, VtrTheme.DockButtonH);
+        var openMicRect = new RectangleF(muteRect.Left - rightGap - openMicW, dock.Y + 12f, openMicW, VtrTheme.DockButtonH);
 
-        float prevW = 84f, pttW = 166f, nextW = 84f, vuW = d.Width >= 1040f ? 100f : 0f, dbW = d.Width >= 1040f ? 44f : 0f;
-        float centerTotalW = prevW + 8f + pttW + 8f + nextW + (vuW > 0 ? 12f + vuW + 6f + dbW : 0f);
+        float prevW = 84f, pttW = 166f, nextW = 84f, vuW = d.Width >= 1060f ? 92f : 0f, dbW = d.Width >= 1060f ? 42f : 0f;
+        float centerTotalW = prevW + 8f + pttW + 8f + nextW + (vuW > 0 ? 10f + vuW + 6f + dbW : 0f);
         float leftInfoX = badgeRect.Right + 10f;
         float centerX = MathF.Max(leftInfoX + 156f, (dock.Width - centerTotalW) * 0.5f + 12f);
-        if (centerX + centerTotalW > muteRect.Left - 12f)
-            centerX = MathF.Max(leftInfoX + 112f, muteRect.Left - 12f - centerTotalW);
+        if (centerX + centerTotalW > openMicRect.Left - 12f)
+            centerX = MathF.Max(leftInfoX + 112f, openMicRect.Left - 12f - centerTotalW);
 
         float leftInfoW = Math.Max(80f, centerX - leftInfoX - 10f);
         d.Text(targetTitle, new RectangleF(leftInfoX, dock.Y + 13f, leftInfoW, 24f), 15f, VtrTheme.TextMain, bold: true);
-        d.Text(targetSub, new RectangleF(leftInfoX, dock.Y + 38f, leftInfoW, 18f), 11f, dangerState ? VtrTheme.DangerText : VtrTheme.TextSub);
+        d.Text(targetSub, new RectangleF(leftInfoX, dock.Y + 38f, leftInfoW, 18f), 11f, dangerState || s.OpenMic ? VtrTheme.DangerText : VtrTheme.TextSub);
 
         float btnY = dock.Y + 12f;
         bool canSwitch = !s.BroadcastBusy && (s.Live == null || s.Live.Connected);
@@ -549,6 +554,7 @@ public static class VtrShellRenderer
         string pttLbl = s.Emergency ? Loc.T("dock.ptt.mute")
             : s.PttSafeOff ? Loc.T("dock.ptt.safe")
             : s.IsTempBorrowed ? Loc.T("dock.ptt.temp")
+            : s.OpenMic && s.Talking ? Loc.T("dock.ptt.open_mic")
             : s.Talking ? Loc.T("dock.ptt.tx")
             : Loc.T("dock.ptt");
         d.Text(pttLbl, pttRect, 13.5f, pttFg, bold: true, align: StringAlignment.Center);
@@ -559,7 +565,7 @@ public static class VtrShellRenderer
 
         if (vuW > 0)
         {
-            float vuX = nextX + nextW + 12f;
+            float vuX = nextX + nextW + 10f;
             float mic = s.Live == null ? (s.Talking ? 0.78f : 0.22f) : (s.MicLevel ?? 0f);
             d.VuMeter10(new RectangleF(vuX, dock.Y + 23f, vuW, 24f), mic, inactive: dangerState);
             string dbText = dangerState ? "MUTE"
@@ -568,6 +574,21 @@ public static class VtrShellRenderer
             d.Text(dbText, new RectangleF(vuX + vuW + 6f, dock.Y + 23f, dbW, 24f), 12f, VtrTheme.TextSub, mono: true);
         }
 
+        // 自由麦切换按钮（紧邻紧急静音左侧，大热区方便桌面与 VR 手背激光顺手点选）
+        string openMicLbl = s.OpenMic ? Loc.T("dock.open_mic.on") : Loc.T("dock.open_mic");
+        var openMicHit = d.AddHit(openMicRect, "open-mic", "", openMicLbl);
+        bool openMicHover = d.IsHovered(openMicHit.Key);
+        Color omBg = s.OpenMic ? VtrTheme.TxAmber
+            : openMicHover ? Color.FromArgb(34, 46, 68)
+            : Color.FromArgb(20, 30, 46);
+        Color omBorder = s.OpenMic ? Color.FromArgb(254, 240, 138)
+            : openMicHover ? (d.VrMode ? VtrTheme.Accent : VtrTheme.TxAmber)
+            : hasTarget ? VtrTheme.BorderStrong : VtrTheme.Border;
+        Color omFg = s.OpenMic ? VtrTheme.DarkInkAlt
+            : hasTarget ? VtrTheme.TextMain : VtrTheme.TextDim;
+        d.BoxRounded(openMicRect, VtrTheme.RadiusSm, omBg, omBorder, s.OpenMic || (openMicHover && d.VrMode) ? 2f : 1.5f);
+        d.Text(openMicLbl, openMicRect, 12f, omFg, bold: true, align: StringAlignment.Center);
+
         string emerLbl = s.Emergency ? Loc.T("dock.emergency.on") : Loc.T("dock.emergency");
         var muteHit = d.AddHit(muteRect, "emergency", "", emerLbl);
         bool muteHover = d.IsHovered(muteHit.Key);
@@ -575,7 +596,7 @@ public static class VtrShellRenderer
         Color mBorder = s.Emergency ? Color.FromArgb(254, 205, 211) : muteHover ? VtrTheme.DangerRed : VtrTheme.DangerBorder;
         Color mFg = s.Emergency ? Color.White : VtrTheme.DangerText;
         d.BoxRounded(muteRect, VtrTheme.RadiusSm, mBg, mBorder, 2f);
-        d.Text(emerLbl, muteRect, 13f, mFg, bold: true, align: StringAlignment.Center);
+        d.Text(emerLbl, muteRect, 12f, mFg, bold: true, align: StringAlignment.Center);
     }
 
     private static void DrawDropdownOverlay(VtrDraw d, ShellState s)

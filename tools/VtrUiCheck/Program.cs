@@ -67,7 +67,16 @@ foreach (var vp in viewports)
         {
             var hits = RenderAndInspect(st, vp.W, vp.H, vp.Scale, $"{vp.Name}/{page}");
             Check(hits.Any(h => h.Action == "page" && h.Value == "about"), $"{vp.Name}/{page}: missing topbar VTR about hit");
+            Check(hits.Any(h => h.Action == "open-mic"), $"{vp.Name}/{page}: missing dock open-mic hit");
             Check(hits.Any(h => h.Action == "emergency"), $"{vp.Name}/{page}: missing dock emergency hit");
+            var openMicHit = hits.First(h => h.Action == "open-mic");
+            var emerHit = hits.First(h => h.Action == "emergency");
+            Check(openMicHit.Bounds.Right <= emerHit.Bounds.Left - 2f,
+                $"{vp.Name}/{page}: open-mic button overlaps emergency mute ({openMicHit.Bounds.Right:0.1} vs {emerHit.Bounds.Left:0.1})");
+            Check(MathF.Abs(openMicHit.Bounds.Width - emerHit.Bounds.Width) < 0.5f && MathF.Abs(openMicHit.Bounds.Height - emerHit.Bounds.Height) < 0.5f,
+                $"{vp.Name}/{page}: open-mic and emergency buttons must share the same size");
+            Check(openMicHit.Label.Contains("(F11)") && emerHit.Label.Contains("(F12)"),
+                $"{vp.Name}/{page}: open-mic and emergency buttons must both show hotkey suffix");
             Check(hits.Any(h => h.Action == "ptt"), $"{vp.Name}/{page}: missing dock ptt hit");
             Check(hits.Any(h => h.Action == "switch-channel" && h.Value == "prev"), $"{vp.Name}/{page}: missing prev channel hit");
             Check(hits.Any(h => h.Action == "switch-channel" && h.Value == "next"), $"{vp.Name}/{page}: missing next channel hit");
@@ -295,6 +304,32 @@ foreach (var vp in viewports)
     tx.Talking = true;
     var txHits = RenderAndInspect(tx, 1120, 760, 1.0f, "dock/TX");
     Check(txHits.First(h => h.Action == "ptt").Enabled, "dock/TX: PTT must be enabled in active TX state");
+
+    // 自由麦状态机边界：无发射频道阻止开启、开启/关闭切换、与紧急静音双向互斥、退出频道自动关闭
+    var om = DemoState.Fixture("lobby");
+    om.Target = "";
+    om.BroadcastBusy = false;
+    om.Activate(new Hit { Action = "open-mic", Enabled = true });
+    Check(!om.OpenMic && !om.Talking, "open-mic: must NOT enable when no TX target is selected");
+
+    om.Target = "公共频道";
+    om.Activate(new Hit { Action = "open-mic", Enabled = true });
+    Check(om.OpenMic && om.Talking && !om.Emergency, "open-mic: must enable and transmit when TX target exists");
+    var omHits = RenderAndInspect(om, 1120, 760, 1.0f, "dock/OPEN_MIC");
+    Check(omHits.Any(h => h.Action == "open-mic" && h.Label.Contains("自由麦")), "dock/OPEN_MIC: missing highlighted open-mic button");
+
+    // 紧急静音必须立刻关闭自由麦
+    om.Activate(new Hit { Action = "emergency", Enabled = true });
+    Check(om.Emergency && !om.OpenMic && !om.Talking, "open-mic: emergency mute must immediately turn off open-mic");
+
+    // 紧急静音期间点开启自由麦必须自动解除静音并进入自由麦，绝不出现互斥矛盾态
+    om.Activate(new Hit { Action = "open-mic", Enabled = true });
+    Check(!om.Emergency && om.OpenMic && om.Talking, "open-mic: enabling during emergency mute must clear mute cleanly");
+
+    // 退出当前发射频道必须自动关闭自由麦
+    om.Selected = "公共频道";
+    om.Activate(new Hit { Action = "leave", Enabled = true });
+    Check(!om.OpenMic && !om.Talking && om.Target == "", "open-mic: leaving TX channel must automatically turn off open-mic");
 }
 
 // ── 6. 权限管理 3 栏布局零右键验证 ───────────────────────────────────────────
@@ -336,7 +371,7 @@ foreach (var vp in viewports)
     Check(surface.LastHits.Any(h => h.Action == "toggle-vr-roster"), "wrist: topbar must emit toggle-vr-roster in vrMode");
 
     // 归一化 UV → 像素坐标 → LastHits 精准回环命中测试
-    string[] mustHitActions = ["emergency", "switch-channel", "page", "toggle-vr-roster", "channel-pan", "activate-channel"];
+    string[] mustHitActions = ["emergency", "open-mic", "switch-channel", "page", "toggle-vr-roster", "channel-pan", "activate-channel"];
     foreach (string act in mustHitActions)
     {
         var target = surface.LastHits.FirstOrDefault(h => h.Action == act);

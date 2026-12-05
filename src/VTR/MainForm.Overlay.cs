@@ -747,7 +747,8 @@ internal sealed partial class MainForm
             OverlayConfig: overlayCfg,
             HighlightActionCode: activeCode,
             HighlightProgress: highlightProgress,
-            DisableRightHand: config.DisableRightHand), nowMs);
+            DisableRightHand: config.DisableRightHand,
+            OpenMic: state.OpenMic), nowMs);
 
         if (hudState.VisualEquals(lastPushedHudState)) return;
         lastPushedHudState = hudState;

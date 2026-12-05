@@ -18,7 +18,7 @@ public enum PttTrigger
 /// 追踪失效、松手、断连都必须立刻回到 OFF。
 /// </summary>
 public enum PttState { IDLE, TRANSMITTING, SAFE_OFF }
-public enum PttSource { ALL, KEYBOARD, MOUSE, VR, TEMP }
+public enum PttSource { ALL, KEYBOARD, MOUSE, VR, TEMP, OPEN_MIC }
 
 public sealed class PttController
 {
@@ -45,6 +45,7 @@ public sealed class PttController
     private bool _manualPtt, _emergency;
     private readonly Dictionary<string, string> _blocks = new();
     public bool ManualPtt { get => _manualPtt || _sources.Count > 0; set => _manualPtt = value; }
+    public bool IsOpenMicActive => _sources.Contains(PttSource.OPEN_MIC);
     public void SetSource(PttSource source, bool held)
     {
         if (held) _sources.Add(source); else _sources.Remove(source);
@@ -132,7 +133,7 @@ public sealed class PttController
         else
         {
             want = EvaluateVr(s, out reason);
-            if (ManualPtt) { want = true; reason = "手动 PTT"; }
+            if (ManualPtt) { want = true; reason = _sources.Contains(PttSource.OPEN_MIC) ? "自由麦常开" : "手动 PTT"; }
         }
 
         if (want != IsOn)
@@ -146,6 +147,7 @@ public sealed class PttController
     }
 
     string ManualReason() => _sources.Contains(PttSource.TEMP) ? "临时频道自动 PTT"
+        : _sources.Contains(PttSource.OPEN_MIC) ? "自由麦常开"
         : _sources.Contains(PttSource.VR) ? "VR 手势" : "手动 PTT";
 
     private bool EvaluateVr(VrSnapshot s, out string reason)
@@ -217,10 +219,11 @@ public sealed class PttController
         SetState(PttState.IDLE, "待机");
     }
 
-    /// <summary>强制关闭（断连、退出、异常时调用）。</summary>
+    /// <summary>强制关闭（断连、退出、紧急静音、切台打断或异常时调用，并立即关闭自由麦源防止锁死安全态）。</summary>
     public void ForceOff(string reason)
     {
         _arming = _distanceOn = false;
+        _sources.Remove(PttSource.OPEN_MIC);
         if (reason == "manual") _emergency = true;
         SetState(PttState.SAFE_OFF, _emergency ? "manual · 紧急静音" : reason);
     }

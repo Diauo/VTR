@@ -260,7 +260,10 @@ public class ShellState
     public bool CanSelect => CanEnter && (Live == null || IsBroadcast || CurrentChannel?.CanTransmit == true);
     public static readonly string[] Screens = ["login", "lobby", "broadcast", "vr", "admin", "roles", "roles-delete", "settings", "account", "confirm", "upload", "error", "disconnect", "about", "lobby2", "lobby2b", "edit2", "roles2"];
     public string Page = "lobby", Selected = "", Target = "", AdminChannel = "";
-    public bool Admin, Talking, Emergency, BroadcastBusy;
+    public bool Admin, Talking, Emergency, OpenMic, BroadcastBusy;
+    public bool HasTxTarget => Live != null
+        ? Live.Connected && !string.IsNullOrEmpty(Live.TxChannelId)
+        : !string.IsNullOrEmpty(Target) || BroadcastBusy;
     public static readonly string[] RoleNames = ["战争铁匠", "凡人辅助军", "后勤辎重队", "前线督导"];
     public static readonly string[] ChannelNames = ["全体广播", "公共频道", "指挥频道"];
     public readonly Dictionary<string, string> RoleLabels = new();
@@ -528,15 +531,32 @@ public class ShellState
             case "connect": Modals.Clear(); Page = "lobby"; break;
             case "test": ErrorText = "连接测试失败：示例服务器不可用。"; break;
             case "reconnect": CloseModal(); break;
-            case "logout": Modals.Clear(); Open("login"); break;
+            case "logout": Modals.Clear(); OpenMic = false; Talking = false; Open("login"); break;
             case "join-tx": if (Selected != "全体广播" && !BroadcastBusy) { JoinedChannels.Add(Selected); Target = Selected; } break;
-            case "join-listen": if (BroadcastBusy && Selected != "全体广播") break; JoinedChannels.Add(Selected); if (Target == Selected) { Target = ""; Talking = false; } break;
-            case "leave": JoinedChannels.Remove(Selected); if (Target == Selected) { Target = ""; Talking = false; } break;
+            case "join-listen": if (BroadcastBusy && Selected != "全体广播") break; JoinedChannels.Add(Selected); if (Target == Selected) { Target = ""; OpenMic = false; Talking = false; } break;
+            case "leave": JoinedChannels.Remove(Selected); if (Target == Selected) { Target = ""; OpenMic = false; Talking = false; } break;
             case "switch-channel":
                 string[] channels = ChannelNames.Where(ch => ch != "全体广播" && JoinedChannels.Contains(ch)).ToArray();
                 if (channels.Length > 0) { int i = Array.IndexOf(channels, Target); Target = channels[(i + (value == "next" ? 1 : channels.Length - 1) + channels.Length) % channels.Length]; } break;
             case "ptt": Talking = !Emergency && Target.Length > 0; break;
-            case "emergency": Emergency = !Emergency; Talking = false; break;
+            case "open-mic":
+                if (OpenMic)
+                {
+                    OpenMic = false;
+                    Talking = false;
+                }
+                else if (HasTxTarget)
+                {
+                    if (Emergency) Emergency = false;
+                    OpenMic = true;
+                    Talking = true;
+                }
+                break;
+            case "emergency":
+                Emergency = !Emergency;
+                if (Emergency) OpenMic = false;
+                Talking = false;
+                break;
             case "toggle":
                 // 输入来源可组合：扳机/握持/摇杆各自独立勾选，
                 // Match 要求所有已选的来源同时按下 —— 这就是组合键能力

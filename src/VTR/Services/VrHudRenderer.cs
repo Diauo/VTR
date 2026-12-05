@@ -214,12 +214,14 @@ public sealed class VrHudRenderer : IDisposable
             : s.TxConnecting ? (s.IsTemporaryBorrow ? "VTR // TEMP CONNECTING" : "VTR // CONNECTING")
             : s.SafeOff ? "VTR // SAFE-OFF"
             : s.IsTemporaryBorrow ? "VTR // TEMP OVERRIDE"
+            : s.OpenMic && s.Transmitting ? "VTR // OPEN MIC · 自由麦常开"
             : s.Transmitting ? "VTR // TRANSMITTING"
+            : s.OpenMic ? "VTR // OPEN MIC"
             : "VTR // COMMS STANDBY";
         Color statusColor = !s.Connected ? TextMuted
             : s.EmergencyMuted || s.Transmitting ? TacRed
-            : s.TxConnecting || s.IsTemporaryBorrow ? TacAmber : Color.FromArgb(180, TacGreen);
-        DrawText(g, statusTag, _fontSmall, statusColor, new RectangleF(x, rect.Y + 7f, w * 0.65f, 18f));
+            : s.OpenMic || s.TxConnecting || s.IsTemporaryBorrow ? TacAmber : Color.FromArgb(180, TacGreen);
+        DrawText(g, statusTag, _fontSmall, statusColor, new RectangleF(x, rect.Y + 7f, w * 0.78f, 18f));
 
         // 滚轮第 1 行：上一频道（暗色小字）
         string prevText = string.IsNullOrEmpty(s.PrevChannelName) ? "▲  —" : "▲  " + s.PrevChannelName;
@@ -231,7 +233,9 @@ public sealed class VrHudRenderer : IDisposable
         Color barColor = s.Transmitting ? TacRed : s.TxConnecting ? TacAmber : s.CurrentChannelColor;
         g.FillRectangle(Brush(barColor), x, mainY + 4f, 4.5f, mainH - 8f);
 
-        float badgeReserve = 96f;
+        bool wideOpenMicBadge = s.OpenMic && !s.EmergencyMuted && !s.IsTemporaryBorrow;
+        float badgeW = wideOpenMicBadge ? 124f : 82f;
+        float badgeReserve = badgeW + 14f;
         string currentTitle = string.IsNullOrEmpty(s.CurrentChannelName) ? "无发射目标" : s.CurrentChannelName;
         Color titleColor = !s.Connected ? TextDim
             : s.Transmitting ? Color.FromArgb(255, 248, 248)
@@ -239,25 +243,38 @@ public sealed class VrHudRenderer : IDisposable
             : TextBright;
         DrawText(g, currentTitle, _fontChannelMain, titleColor, new RectangleF(x + 14f, mainY, w - badgeReserve - 16f, mainH));
 
-        // 右侧 TX / 连接中 / TMP / MUTE 徽章
-        float badgeX = rect.Right - 18f - 82f;
+        // 右侧 TX / 自由麦 / 连接中 / TMP / MUTE 徽章
+        float badgeX = rect.Right - 18f - badgeW;
         float badgeY = mainY + 6f;
-        var badgeRect = new RectangleF(badgeX, badgeY, 82f, 28f);
+        var badgeRect = new RectangleF(badgeX, badgeY, badgeW, 28f);
         if (s.EmergencyMuted)
         {
             DrawBadge(g, badgeRect, "MUTE", TacRed, filled: true);
         }
         else if (s.TxConnecting)
         {
-            DrawBadge(g, badgeRect, "连接中", TacAmber, filled: true);
+            DrawBadge(g, badgeRect, wideOpenMicBadge ? "自由麦·连" : "连接中", TacAmber, filled: true);
         }
         else if (s.Transmitting)
         {
-            DrawBadge(g, badgeRect, s.IsTemporaryBorrow ? "TX·临" : "● TX", TacRed, filled: true);
+            if (s.IsTemporaryBorrow)
+                DrawBadge(g, badgeRect, "TX·临", TacRed, filled: true);
+            else if (s.OpenMic)
+            {
+                g.FillRectangle(Brush(TacRed), badgeRect);
+                g.DrawRectangle(Pen(TacAmber, 2f), badgeRect.X, badgeRect.Y, badgeRect.Width, badgeRect.Height);
+                DrawTextCentered(g, "TX · 自由麦", _fontBadge, Color.White, badgeRect);
+            }
+            else
+                DrawBadge(g, badgeRect, "● TX", TacRed, filled: true);
         }
         else if (s.IsTemporaryBorrow)
         {
             DrawBadge(g, badgeRect, "TMP", TacAmber, filled: false);
+        }
+        else if (s.OpenMic)
+        {
+            DrawBadge(g, badgeRect, "自由麦", TacAmber, filled: true);
         }
         else if (s.Connected && !string.IsNullOrEmpty(s.CurrentChannelId))
         {
@@ -377,7 +394,9 @@ public sealed class VrHudRenderer : IDisposable
             Color nameColor = sp.IsTail
                 ? Color.FromArgb(a255, TextDim.R, TextDim.G, TextDim.B)
                 : Color.FromArgb(a255, TextBright.R, TextBright.G, TextBright.B);
-            string displayName = sp.IsSelf ? sp.Callsign + " [TX]" : sp.Callsign;
+            string displayName = sp.IsSelf
+                ? sp.Callsign + (s.OpenMic && !s.IsTemporaryBorrow ? " [TX · 自由麦]" : " [TX]")
+                : sp.Callsign;
             DrawText(g, displayName, _fontSpeaker, nameColor, new RectangleF(nameX, rowRect.Y, nameW, rowRect.Height));
 
             // 右侧 8 根动态 RMS 音频波形竖条

@@ -59,6 +59,7 @@
 
   "dock.badge.idle": "待机",
   "dock.badge.tx": "发射",
+  "dock.badge.open_mic": "自由麦",
   "dock.badge.switching": "切换中",
   "dock.badge.connecting": "连接中",
   "dock.badge.temp": "临时",
@@ -68,6 +69,7 @@
   "dock.no_target": "未选发射频道",
   "dock.no_target_hint": "双击频道上线",
   "dock.tx_hint": "按住 Space 或手柄发言",
+  "dock.open_mic_hint": "自由麦常开中 · 点击右侧或按 F11 关闭",
   "dock.switching_hint": "正在切换频道…",
   "dock.connecting_hint": "正在连接语音…",
   "dock.temp_connecting": "临时切入中…",
@@ -80,9 +82,12 @@
   "dock.next": "下一台 ►",
   "dock.ptt": "按住发射 (Space)",
   "dock.ptt.tx": "发射中…",
+  "dock.ptt.open_mic": "自由麦发射中…",
   "dock.ptt.temp": "临时发射中",
   "dock.ptt.safe": "已断麦",
   "dock.ptt.mute": "已静音",
+  "dock.open_mic": "自由麦 (F11)",
+  "dock.open_mic.on": "● 自由麦 (F11)",
   "dock.emergency": "紧急静音 (F12)",
   "dock.emergency.on": "解除静音 (F12)",
 
@@ -273,6 +278,7 @@
   "settings.audio.logout": "退出登录",
   "settings.hotkeys.title": "快捷键",
   "settings.hotkeys.ptt": "发射",
+  "settings.hotkeys.open_mic": "自由麦",
   "settings.hotkeys.mute": "静音",
   "settings.hotkeys.prev": "上一台",
   "settings.hotkeys.next": "下一台",
@@ -427,5 +433,9 @@
   "toast.hidden_to_tray": "VTR 已隐藏到系统托盘",
   "toast.lang_changed": "语言已切换：{0}",
   "toast.saved": "已保存",
-  "toast.copied": "已复制"
+  "toast.copied": "已复制",
+  "toast.open_mic_on": "已开启自由麦（持续发射中）",
+  "toast.open_mic_unmuted_on": "已解除静音并开启自由麦",
+  "toast.open_mic_off": "已关闭自由麦",
+  "toast.open_mic_no_target": "请先加入一个发射频道后再开启自由麦"
 }
