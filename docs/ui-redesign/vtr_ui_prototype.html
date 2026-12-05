@@ -1,0 +1,2257 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>VTR 新版 UI 交互原型 — 现代科技游戏风（WinForms GDI+ 可落地）</title>
+<style>
+  :root {
+    --bg-outer: #05070B;
+    --bg-base: #090C12;
+    --bg-panel: #0E131D;
+    --bg-card: #141B29;
+    --bg-card-hover: #1A2334;
+    --bg-input: #0B0F17;
+    --border: #1E293B;
+    --border-strong: #31425B;
+
+    --text-main: #F1F5F9;
+    --text-sub: #94A3B8;
+    --text-dim: #5E718B;
+
+    /* Modern Sci-Fi Game HUD Palette */
+    --accent: #00D2FF;
+    --accent-soft: rgba(0, 210, 255, 0.14);
+    --tx: #FFB020;
+    --tx-bright: #FFC44D;
+    --tx-soft: rgba(255, 176, 32, 0.14);
+    --rx: #10E588;
+    --rx-soft: rgba(16, 229, 136, 0.12);
+    --temp: #00E5FF;
+    --temp-soft: rgba(0, 229, 255, 0.15);
+    --bcast: #A855F7;
+    --bcast-soft: rgba(168, 85, 247, 0.16);
+    --danger: #FF3B5C;
+    --danger-soft: rgba(255, 59, 92, 0.16);
+
+    --font-ui: 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', sans-serif;
+    --font-mono: 'Cascadia Mono', 'Consolas', 'JetBrains Mono', monospace;
+    --r-sm: 4px;
+    --r-md: 6px;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+
+  body {
+    background: var(--bg-outer);
+    color: var(--text-main);
+    font-family: var(--font-ui);
+    font-size: 14px;
+    line-height: 1.4;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 10px 12px 16px;
+  }
+
+  ::-webkit-scrollbar { width: 12px; height: 12px; }
+  ::-webkit-scrollbar-track { background: #0A0E16; }
+  ::-webkit-scrollbar-thumb { background: #263449; border: 3px solid #0A0E16; border-radius: 6px; }
+  ::-webkit-scrollbar-thumb:hover { background: #3A4F6E; }
+
+  /* Prototype Simulator Bar */
+  .sim-bar {
+    width: 100%;
+    max-width: 1240px;
+    background: #0D121B;
+    border: 1px solid #1E2A3D;
+    border-radius: var(--r-md);
+    padding: 8px 12px;
+    margin-bottom: 10px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 12px;
+  }
+  .sim-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .sim-label { color: var(--text-sub); font-weight: 600; margin-right: 2px; }
+  .sim-btn {
+    background: #141C2B;
+    color: var(--text-sub);
+    border: 1px solid var(--border);
+    border-radius: var(--r-sm);
+    padding: 5px 10px;
+    font-size: 12px;
+    cursor: pointer;
+    font-family: var(--font-ui);
+    transition: border-color 0.12s, background 0.12s, color 0.12s;
+  }
+  .sim-btn:hover { border-color: var(--border-strong); color: var(--text-main); }
+  .sim-btn.active { background: var(--accent-soft); border-color: var(--accent); color: #E0F8FF; font-weight: 600; }
+  .sim-btn.warn-active { background: var(--danger-soft); border-color: var(--danger); color: #FFB3C0; font-weight: 600; }
+  .sim-btn.temp-active { background: var(--temp-soft); border-color: var(--temp); color: #A5F3FC; font-weight: 600; }
+
+  /* Main VTR Window Shell */
+  .vtr-window {
+    width: 100%;
+    max-width: 1240px;
+    height: calc(100vh - 78px);
+    min-height: 680px;
+    max-height: 860px;
+    background: var(--bg-base);
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    position: relative;
+    transition: max-width 0.18s ease;
+  }
+
+  /* VR Wrist Preview Mode */
+  .vtr-window.vr-mode {
+    max-width: 960px;
+    border: 2px solid var(--accent);
+  }
+  .vtr-window.vr-mode button:hover,
+  .vtr-window.vr-mode .ch-card-hdr:hover {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  /* Top Status Bar */
+  .top-bar {
+    height: 48px;
+    flex-shrink: 0;
+    background: linear-gradient(90deg, #0D121C 0%, #111827 100%);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 14px;
+    gap: 10px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 700;
+    letter-spacing: 0.6px;
+    font-size: 15px;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: var(--r-sm);
+    padding: 4px 8px 4px 4px;
+    color: var(--text-main);
+    cursor: pointer;
+    font-family: var(--font-ui);
+    transition: background 0.12s, border-color 0.12s;
+  }
+  .brand:hover { background: var(--bg-card); border-color: var(--border-strong); }
+  .brand.active-about { background: var(--accent-soft); border-color: var(--accent); }
+  .brand-mark {
+    background: var(--accent);
+    color: #05090F;
+    font-family: var(--font-mono);
+    font-weight: 800;
+    font-size: 12px;
+    padding: 3px 8px;
+    clip-path: polygon(0 0, calc(100% - 5px) 0, 100% 5px, 100% 100%, 5px 100%, 0 calc(100% - 5px));
+  }
+  .top-status-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    overflow-x: auto;
+  }
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 11px;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--r-sm);
+    font-size: 12px;
+    color: var(--text-main);
+    white-space: nowrap;
+    cursor: pointer;
+    font-family: var(--font-ui);
+  }
+  .status-pill:hover { background: var(--bg-card-hover); border-color: var(--border-strong); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+  .dot-green { background: var(--rx); }
+  .dot-gray { background: #475569; }
+  .mono { font-family: var(--font-mono); }
+
+  /* App Body */
+  .app-body {
+    flex: 1;
+    display: flex;
+    min-height: 0;
+    position: relative;
+  }
+
+  /* Left Slim Navigation Rail */
+  .nav-rail {
+    width: 76px;
+    flex-shrink: 0;
+    background: #0B0F18;
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    padding: 10px 7px;
+    gap: 6px;
+  }
+  .nav-btn {
+    width: 62px;
+    height: 60px;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: var(--r-md);
+    color: var(--text-sub);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    cursor: pointer;
+    font-size: 11px;
+    font-weight: 600;
+    position: relative;
+    font-family: var(--font-ui);
+    transition: background 0.12s, color 0.12s, border-color 0.12s;
+  }
+  .nav-btn:hover { background: var(--bg-card); color: var(--text-main); }
+  .nav-btn.active {
+    background: var(--accent-soft);
+    color: #FFFFFF;
+    border-color: rgba(0, 210, 255, 0.5);
+  }
+  .nav-btn.active::before {
+    content: '';
+    position: absolute;
+    left: -7px;
+    top: 12px;
+    bottom: 12px;
+    width: 3px;
+    background: var(--accent);
+    border-radius: 0 2px 2px 0;
+  }
+  .nav-btn svg { width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .nav-badge {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--bcast);
+  }
+
+  /* Main Workspace */
+  .workspace {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  /* Unified Comms Deck (Single-Canvas Spacious Channel Tree!) */
+  .comms-wrap {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .comms-toolbar {
+    padding: 10px 16px;
+    background: var(--bg-panel);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+  }
+  .comms-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .section-label {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.8px;
+    color: var(--text-dim);
+    text-transform: uppercase;
+    margin-top: 4px;
+    padding: 0 2px;
+  }
+
+  /* Unified Channel Card (Header + Expandable Member List + Inline L/C/R + Exit) */
+  .ch-card {
+    flex-shrink: 0;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-left: 4px solid #2B3950;
+    border-radius: var(--r-md);
+    overflow: hidden;
+    transition: border-color 0.12s;
+  }
+  .ch-card.state-tx {
+    border-left-color: var(--tx);
+    border-color: rgba(255, 176, 32, 0.45);
+    background: linear-gradient(90deg, rgba(255, 176, 32, 0.09) 0%, var(--bg-card) 32%);
+  }
+  .ch-card.state-rx {
+    border-left-color: var(--rx);
+    border-color: rgba(16, 229, 136, 0.35);
+    background: linear-gradient(90deg, rgba(16, 229, 136, 0.07) 0%, var(--bg-card) 30%);
+  }
+  .ch-card.state-bcast {
+    border-left-color: var(--bcast);
+    border-color: rgba(168, 85, 247, 0.55);
+    background: linear-gradient(90deg, rgba(168, 85, 247, 0.12) 0%, var(--bg-card) 35%);
+  }
+  .ch-card.locked { opacity: 0.5; }
+
+  .ch-card-hdr {
+    min-height: 58px;
+    padding: 8px 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    cursor: pointer;
+    flex-wrap: wrap;
+  }
+  .ch-card-hdr:hover { background: rgba(255, 255, 255, 0.025); }
+
+  .ch-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 200px;
+    flex: 1;
+  }
+  .expand-btn {
+    width: 34px;
+    height: 34px;
+    border-radius: var(--r-sm);
+    background: #0F1521;
+    border: 1px solid var(--border);
+    color: var(--text-sub);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    font-size: 13px;
+    flex-shrink: 0;
+  }
+  .expand-btn:hover { color: #FFF; border-color: var(--accent); }
+
+  .ch-title-block { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+  .ch-title-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .ch-name { font-size: 15px; font-weight: 700; color: var(--text-main); }
+  .ch-sub-line { font-size: 12px; color: var(--text-sub); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+  .ch-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  /* Expandable Members Tray inside Channel Card */
+  .ch-members-tray {
+    background: #0D121C;
+    border-top: 1px solid rgba(30, 41, 59, 0.85);
+    padding: 8px 12px 10px 56px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .member-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 10px;
+    background: #141C2B;
+    border: 1px solid var(--border);
+    border-radius: var(--r-sm);
+    font-size: 13px;
+    color: var(--text-main);
+  }
+  .member-pill.talking {
+    border-color: var(--rx);
+    background: rgba(16, 229, 136, 0.12);
+    color: #A7F3D0;
+  }
+  .member-role {
+    font-size: 11px;
+    color: var(--text-dim);
+  }
+  .eq-bars {
+    display: inline-flex;
+    align-items: flex-end;
+    gap: 2px;
+    height: 11px;
+  }
+  .eq-bars span {
+    width: 2px;
+    background: var(--rx);
+    display: block;
+    border-radius: 1px;
+  }
+
+  /* Tags / Badges */
+  .tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: 3px;
+    font-size: 11px;
+    font-weight: 700;
+    font-family: var(--font-mono);
+    line-height: 1.3;
+  }
+  .tag-tx { background: var(--tx); color: #090C12; }
+  .tag-rx { background: var(--rx-soft); color: #6EE7B7; border: 1px solid rgba(16, 229, 136, 0.4); }
+  .tag-bcast { background: var(--bcast); color: #FFFFFF; }
+  .tag-bcast-sub { background: var(--bcast-soft); color: #DDD6FE; border: 1px solid rgba(168, 85, 247, 0.4); }
+  .tag-lock { background: #1E293B; color: #94A3B8; }
+
+  /* Controls & Buttons */
+  .ctrl-group {
+    display: inline-flex;
+    align-items: center;
+    background: var(--bg-input);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--r-sm);
+    overflow: hidden;
+  }
+  .seg-btn {
+    height: 38px;
+    min-width: 40px;
+    padding: 0 10px;
+    background: transparent;
+    border: none;
+    border-right: 1px solid var(--border);
+    color: var(--text-sub);
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    font-family: var(--font-mono);
+  }
+  .seg-btn:last-child { border-right: none; }
+  .seg-btn:hover { background: #1B2536; color: #FFF; }
+  .seg-btn.active { background: var(--accent-soft); color: var(--accent); }
+  .seg-btn.active-tx { background: var(--tx); color: #090C12; }
+
+  .btn-tactile {
+    height: 38px;
+    padding: 0 14px;
+    background: #182233;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--r-sm);
+    color: var(--text-main);
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    font-family: var(--font-ui);
+    white-space: nowrap;
+  }
+  .btn-tactile:hover { background: #223047; border-color: var(--accent); }
+  .btn-tactile.primary { background: var(--accent); border-color: var(--accent); color: #05090F; }
+  .btn-tactile.primary:hover { background: #38DFFF; }
+  .btn-tactile.tx-btn { background: var(--tx); border-color: var(--tx); color: #090C12; }
+  .btn-tactile.tx-btn:hover { background: var(--tx-bright); }
+  .btn-tactile.tx-slot { width: 104px; padding: 0 8px; }
+  .btn-tactile.tx-active-state {
+    width: 104px;
+    padding: 0 8px;
+    background: var(--tx-soft);
+    border-color: var(--tx);
+    color: var(--tx-bright);
+    cursor: default;
+  }
+  .btn-tactile.tx-active-state:hover { background: var(--tx-soft); border-color: var(--tx); }
+  .btn-tactile.danger { background: var(--danger-soft); border-color: rgba(255, 59, 92, 0.55); color: #FDA4AF; }
+  .btn-tactile.danger:hover { background: var(--danger); color: #FFF; }
+  .btn-tactile.bcast { background: var(--bcast); border-color: var(--bcast); color: #FFF; }
+
+  .btn-xs {
+    height: 30px;
+    padding: 0 10px;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--r-sm);
+    color: var(--text-main);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: var(--font-ui);
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .btn-xs:hover { background: var(--bg-card-hover); border-color: var(--accent); }
+
+  /* Broadcast Exclusive Mini-Console (Docked at top of Comms when active) */
+  .bcast-deck {
+    flex-shrink: 0;
+    background: linear-gradient(90deg, #1E1330 0%, #141928 100%);
+    border: 1px solid var(--bcast);
+    border-radius: var(--r-md);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  /* Compact Audio Quick-Check Bar */
+  .audio-drawer {
+    flex-shrink: 0;
+    background: var(--bg-panel);
+    border-top: 1px solid var(--border);
+    padding: 8px 16px;
+  }
+  .audio-drawer-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .audio-drawer-body {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 10px;
+  }
+
+  /* Collapsible Roster Panel */
+  .roster-col {
+    width: 268px;
+    flex-shrink: 0;
+    background: var(--bg-panel);
+    border-left: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .roster-col.collapsed { display: none; }
+  .vtr-window.vr-mode .roster-col {
+    position: absolute;
+    right: 0;
+    top: 0;
+    bottom: 0;
+    z-index: 25;
+    box-shadow: -10px 0 28px rgba(0, 0, 0, 0.7);
+  }
+  .col-header {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .col-title { font-size: 12px; font-weight: 700; color: var(--text-sub); letter-spacing: 0.5px; }
+  .roster-list { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+  .user-row {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--r-sm);
+    padding: 8px 10px;
+  }
+  .user-row-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .user-admin-bar {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  /* Subpages (Broadcast / VR / Settings / Admin) */
+  .page-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 16px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .sub-tabs {
+    display: flex;
+    gap: 8px;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 12px;
+    flex-wrap: wrap;
+  }
+  .sub-tab {
+    height: 40px;
+    padding: 0 16px;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--r-sm);
+    color: var(--text-sub);
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    font-family: var(--font-ui);
+  }
+  .sub-tab:hover { color: #FFF; border-color: var(--border-strong); }
+  .sub-tab.active { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+
+  .card {
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: var(--r-md);
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .card-title { font-size: 14px; font-weight: 700; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+  .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+
+  select, input[type="text"] {
+    height: 38px;
+    background: var(--bg-input);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--r-sm);
+    color: var(--text-main);
+    padding: 0 10px;
+    font-size: 13px;
+    font-family: var(--font-ui);
+    width: 100%;
+  }
+  input[type="range"] {
+    width: 100%;
+    height: 10px;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+  .slider-row { display: flex; flex-direction: column; gap: 4px; }
+  .slider-hdr { display: flex; justify-content: space-between; font-size: 12px; color: var(--text-sub); }
+
+  .toggle-tile {
+    min-height: 52px;
+    padding: 10px 12px;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--r-sm);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    cursor: pointer;
+    font-weight: 600;
+    color: var(--text-main);
+    font-family: var(--font-ui);
+  }
+  .toggle-tile.on { border-color: var(--rx); background: var(--rx-soft); }
+  .pill-switch {
+    padding: 3px 8px;
+    border-radius: 3px;
+    font-size: 11px;
+    font-weight: 700;
+    font-family: var(--font-mono);
+    background: #202B3D;
+    color: var(--text-sub);
+  }
+  .toggle-tile.on .pill-switch { background: var(--rx); color: #05090F; }
+
+  .track-row {
+    min-height: 48px;
+    padding: 8px 12px;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--r-sm);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    cursor: pointer;
+  }
+  .track-row:hover { background: var(--bg-card-hover); }
+  .track-row.playing { border-color: var(--bcast); background: var(--bcast-soft); }
+
+  .admin-3col {
+    display: grid;
+    grid-template-columns: 220px 1fr 240px;
+    gap: 12px;
+    min-height: 420px;
+  }
+  @media (max-width: 900px) {
+    .admin-3col { grid-template-columns: 1fr; }
+  }
+
+  /* Bottom Transceiver Dock */
+  .transceiver-dock {
+    height: 70px;
+    flex-shrink: 0;
+    background: linear-gradient(180deg, #0E141F 0%, #0A0E16 100%);
+    border-top: 2px solid var(--border-strong);
+    padding: 0 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .transceiver-dock.state-danger {
+    background: #230F17;
+    border-top-color: var(--danger);
+  }
+  .transceiver-dock.state-temp {
+    background: #0A2029;
+    border-top-color: var(--temp);
+  }
+  .dock-tx-box {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 230px;
+  }
+  .dock-tx-indicator {
+    height: 44px;
+    min-width: 60px;
+    padding: 0 10px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--font-mono);
+    font-weight: 800;
+    font-size: 13px;
+    background: #1C2636;
+    color: var(--text-sub);
+    clip-path: polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 6px 100%, 0 calc(100% - 6px));
+  }
+  .dock-tx-indicator.tx { background: var(--tx); color: #090C12; }
+  .dock-tx-indicator.tx-live { background: #FFD166; color: #090C12; }
+  .dock-tx-indicator.bcast { background: var(--bcast); color: #FFF; }
+  .dock-tx-indicator.temp { background: var(--temp); color: #05090F; }
+  .dock-tx-indicator.danger { background: var(--danger); color: #FFF; }
+
+  .dock-center {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1;
+    justify-content: center;
+  }
+  .ptt-btn {
+    height: 46px;
+    min-width: 164px;
+    padding: 0 18px;
+    background: #141E2E;
+    border: 2px solid var(--tx);
+    border-radius: var(--r-sm);
+    color: #FDE68A;
+    font-size: 14px;
+    font-weight: 800;
+    cursor: pointer;
+    font-family: var(--font-ui);
+  }
+  .ptt-btn:hover { background: #1E2C42; }
+  .ptt-btn.active { background: var(--tx); color: #090C12; }
+  .ptt-btn:disabled { opacity: 0.45; cursor: not-allowed; border-color: #475569; color: #94A3B8; }
+
+  .vu-meter {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    height: 24px;
+    padding: 0 6px;
+    background: #080B10;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+  }
+  .vu-bar { width: 6px; height: 14px; background: #1A2434; border-radius: 1px; }
+  .vu-bar.on-g { background: var(--rx); }
+  .vu-bar.on-y { background: var(--tx); }
+  .vu-bar.on-r { background: var(--danger); }
+
+  .mute-kill-btn {
+    height: 46px;
+    padding: 0 16px;
+    background: #201219;
+    border: 2px solid rgba(255, 59, 92, 0.55);
+    border-radius: var(--r-sm);
+    color: #FDA4AF;
+    font-size: 13px;
+    font-weight: 800;
+    cursor: pointer;
+    font-family: var(--font-ui);
+    white-space: nowrap;
+  }
+  .mute-kill-btn:hover { border-color: var(--danger); background: #331420; }
+  .mute-kill-btn.muted { background: var(--danger); border-color: #FECDD3; color: #FFFFFF; }
+
+  /* Toast & Modal */
+  .toast {
+    position: absolute;
+    top: 56px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: #132033;
+    border: 1px solid var(--accent);
+    color: #FFFFFF;
+    padding: 8px 14px;
+    border-radius: var(--r-sm);
+    font-size: 13px;
+    font-weight: 600;
+    z-index: 50;
+    display: none;
+  }
+  .toast.show { display: block; }
+
+  .modal-backdrop {
+    position: absolute;
+    inset: 0;
+    background: rgba(4, 7, 12, 0.80);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 60;
+    padding: 16px;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal-box {
+    width: 100%;
+    max-width: 440px;
+    background: var(--bg-panel);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--r-md);
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+</style>
+</head>
+<body>
+
+  <!-- Prototype Simulator Controls -->
+  <div class="sim-bar">
+    <div class="sim-group">
+      <span class="sim-label">角色视角:</span>
+      <button class="sim-btn" id="role-trooper" onclick="setRole('trooper')">常规队员</button>
+      <button class="sim-btn" id="role-commander" onclick="setRole('commander')">指挥官 / DJ</button>
+      <button class="sim-btn active" id="role-admin" onclick="setRole('admin')">系统管理员</button>
+    </div>
+    <div class="sim-group">
+      <span class="sim-label">视口模拟:</span>
+      <button class="sim-btn active" id="vp-desktop" onclick="setViewport('desktop')">桌面端</button>
+      <button class="sim-btn" id="vp-vr" onclick="setViewport('vr')">VR 手背 (0.48m)</button>
+    </div>
+    <div class="sim-group">
+      <span class="sim-label">工况模拟:</span>
+      <button class="sim-btn" id="sim-temp" onclick="toggleTempBorrow()">临时借用 (TEMP)</button>
+      <button class="sim-btn" id="sim-safeoff" onclick="toggleSafeOff()">SAFE_OFF 断路</button>
+    </div>
+  </div>
+
+  <!-- Main VTR Window -->
+  <div class="vtr-window" id="vtrWindow">
+    <div class="toast" id="toast"></div>
+
+    <!-- Top Status Bar -->
+    <header class="top-bar">
+      <button class="brand" id="brandAboutBtn" onclick="setTab('about')" title="点击查看关于 VTR 与版本信息">
+        <span class="brand-mark">VTR</span>
+        <span>Virtual Tactical Radio</span>
+        <span class="tag" style="background:#172133;color:#94A3B8;font-weight:600;" id="roleTag">系统管理员</span>
+      </button>
+      <div class="top-status-group">
+        <button class="status-pill" onclick="openAccountModal()" title="账号管理">
+          <span class="dot dot-green"></span>
+          <span id="callsignDisplay">坦克</span>
+          <span style="color:var(--text-dim);">·</span>
+          <span style="color:var(--text-sub);" id="roleLabelTop">系统管理员</span>
+        </button>
+        <div class="status-pill" style="cursor:default;">
+          <span class="dot dot-green"></span>
+          <span>已连接</span>
+          <span class="mono" style="color:var(--rx);">22ms</span>
+        </div>
+        <button class="status-pill" onclick="setTab('vr')">
+          <span class="dot dot-green"></span>
+          <span>SteamVR</span>
+          <span class="mono" style="color:var(--text-sub);">L:0.34m R:0.18m</span>
+        </button>
+        <button class="status-pill" id="rosterToggleBtn" onclick="toggleRoster()">
+          <span>名册</span>
+          <span class="mono" style="color:var(--rx);" id="onlineCountTop">7 在线</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Body Area -->
+    <div class="app-body">
+      <nav class="nav-rail" id="navRail"></nav>
+      <main class="workspace" id="workspace"></main>
+      <aside class="roster-col" id="rosterCol"></aside>
+    </div>
+
+    <!-- Always-Visible Bottom Transceiver Dock -->
+    <footer class="transceiver-dock" id="transceiverDock"></footer>
+
+    <!-- Modal -->
+    <div class="modal-backdrop" id="modalBackdrop">
+      <div class="modal-box" id="modalBox"></div>
+    </div>
+  </div>
+
+<script>
+const state = {
+  role: 'admin',
+  viewport: 'desktop',
+  activeTab: 'comms',
+  vrSubTab: 'gesture',
+  rosterOpen: true,
+  rosterFilter: 'online',
+  audioExpanded: false,
+  expandedUserId: null,
+
+  pttHeld: false,
+  emergencyMute: false,
+  safeOff: false,
+  tempBorrow: false,
+  activeBroadcastId: null,
+
+  // Unified Channels with expandable member lists + inline pan + exit
+  channels: [
+    {
+      id: 'b-all', type: 'broadcast', name: '全体广播', restricted: false, cap: 80,
+      desc: '战区全员指挥广播与同步 BGM', boundBroadcast: null, locked: false, expanded: false,
+      members: [
+        { name: '广播主持A', role: '导演组', talking: false }
+      ]
+    },
+    {
+      id: 'b-npc', type: 'broadcast', name: 'NPC广播', restricted: true, cap: 80,
+      desc: '剧情演出与 NPC 专用广播源', boundBroadcast: null, locked: false, expanded: false,
+      members: []
+    },
+    {
+      id: 'v-npc', type: 'voice', name: 'NPC调度', restricted: true, cap: 80,
+      desc: '导演组与剧情调度', boundBroadcast: '全体广播', locked: false,
+      joined: true, isTx: true, pan: 'C', expanded: true,
+      members: [
+        { name: '坦克', role: '系统管理员', talking: false },
+        { name: '栗子', role: '导演组', talking: true }
+      ]
+    },
+    {
+      id: 'v-cmd', type: 'voice', name: '指挥频道', restricted: true, cap: 20,
+      desc: '小队长联席与战术协调', boundBroadcast: '全体广播', locked: false,
+      joined: true, isTx: false, pan: 'L', expanded: true,
+      members: [
+        { name: '指挥官', role: '领主', talking: true },
+        { name: '老李', role: '凡人辅助军', talking: false }
+      ]
+    },
+    {
+      id: 'v-guard', type: 'voice', name: '荣誉卫队', restricted: false, cap: 30,
+      desc: '主战步兵班组频道', boundBroadcast: null, locked: false,
+      joined: true, isTx: false, pan: 'R', expanded: true,
+      members: [
+        { name: '小白', role: '卫队', talking: false },
+        { name: 'BAINIAO', role: '卫队', talking: false }
+      ]
+    },
+    {
+      id: 'v-green', type: 'voice', name: '绿队', restricted: false, cap: 20,
+      desc: '侦察与翼侧掩护', boundBroadcast: null, locked: false,
+      joined: false, isTx: false, pan: 'C', expanded: true,
+      members: [
+        { name: 'Ghost', role: '侦察兵', talking: false }
+      ]
+    },
+    {
+      id: 'v-red', type: 'voice', name: '红队', restricted: false, cap: 20,
+      desc: '突击分队', boundBroadcast: null, locked: false,
+      joined: false, isTx: false, pan: 'C', expanded: false,
+      members: []
+    },
+    {
+      id: 'v-blue', type: 'voice', name: '蓝队', restricted: false, cap: 20,
+      desc: '后勤与医疗支援', boundBroadcast: null, locked: false,
+      joined: false, isTx: false, pan: 'C', expanded: false,
+      members: []
+    }
+  ],
+
+  users: [
+    { id: 'u1', name: '坦克', role: '系统管理员', online: true, ch: 'NPC调度', muted: false },
+    { id: 'u2', name: '指挥官', role: '领主', online: true, ch: '指挥频道', muted: false },
+    { id: 'u3', name: '栗子', role: '导演组', online: true, ch: 'NPC调度', muted: false },
+    { id: 'u4', name: '老李', role: '凡人辅助军', online: true, ch: '指挥频道', muted: false },
+    { id: 'u5', name: '小白', role: '卫队', online: true, ch: '荣誉卫队', muted: false },
+    { id: 'u6', name: 'BAINIAO', role: '卫队', online: true, ch: '荣誉卫队', muted: false },
+    { id: 'u7', name: 'Ghost', role: '侦察兵', online: true, ch: '绿队', muted: false },
+    { id: 'u8', name: '阿强', role: '后勤', online: false, ch: '离线', muted: false },
+    { id: 'u9', name: 'Hayase Ryo', role: '无身份', online: false, ch: '离线', muted: false },
+  ],
+
+  bgm: {
+    localEnabled: true,
+    volume: 65,
+    ducking: true,
+    cacheLimitMb: 500,
+    cacheUsedMb: 142,
+    playing: true,
+    loop: true,
+    progress: 42,
+    currentTrackId: 't1',
+    djName: '指挥官',
+    tracks: [
+      { id: 't1', title: '01_Briefing_Dark_Ambient.ogg', duration: '04:12', size: '5.8 MB', cached: true },
+      { id: 't2', title: '02_Assault_Sector_Seven.ogg', duration: '03:45', size: '5.1 MB', cached: true },
+      { id: 't3', title: '03_Evac_Chopper_Inbound.ogg', duration: '02:58', size: '4.0 MB', cached: false },
+      { id: 't4', title: '04_Radio_Static_Interlude.ogg', duration: '01:20', size: '1.9 MB', cached: true },
+    ]
+  },
+
+  vr: {
+    enterDist: 0.20,
+    exitDist: 0.26,
+    baseMappings: [
+      { id: 'ptt', label: '发射 (PTT)', hand: 'L', btns: ['扳机'] },
+      { id: 'next', label: '向前切换频道', hand: 'R', btns: ['扳机'] },
+      { id: 'prev', label: '向后切换频道', hand: 'R', btns: ['握持'] },
+    ],
+    tempMappings: [
+      { id: 'tm1', channelId: 'v-cmd', hand: 'L', btns: ['握持'] },
+      { id: 'tm2', channelId: 'v-guard', hand: 'L', btns: ['握持', '摇杆'] },
+    ],
+    addTempChannelId: 'v-green',
+    updateStatus: '未检查（点击右侧按钮检测新版本）',
+    overlayMaster: true,
+    hudEnabled: true,
+    wristEnabled: true,
+    haptics: true,
+    hudSize: 0.42,
+    hudOpacity: 88,
+    wristSize: 0.48,
+    wristLaser: true,
+    wristHand: '自动',
+    wristSide: '手背',
+    wristPreview: false,
+    eyeDistGuard: 0.55,
+    calibCountdown: null,
+  },
+
+  settings: {
+    mic: 'Valve Index 麦克风 (默认)',
+    spk: 'Valve Index 耳机 (默认)',
+    globalDsp: 'radio', // Global-only radio DSP
+    rememberPwd: true,
+    autoLogin: true,
+    autoStart: false,
+  },
+
+  adminRoles: [
+    { id: 'r1', name: '系统管理员', desc: '全局频道、权限与 VR 位姿调试权限', isAdmin: true, channels: ['b-all','b-npc','v-npc','v-cmd','v-guard','v-green','v-red','v-blue'], members: ['坦克', '社团管理'] },
+    { id: 'r2', name: '领主 / 指挥官', desc: '可进入指挥频道与全体广播 DJ 控制', isAdmin: false, channels: ['b-all','v-cmd','v-guard','v-green','v-red'], members: ['指挥官'] },
+    { id: 'r3', name: '凡人辅助军', desc: '常规步兵语音频道准入', isAdmin: false, channels: ['v-guard','v-green','v-red','v-blue'], members: ['老李', 'lizi-dev'] },
+  ],
+  selectedAdminRoleId: 'r1'
+};
+
+let toastTimer = null;
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
+}
+
+function setRole(role) {
+  state.role = role;
+  ['trooper', 'commander', 'admin'].forEach(r => {
+    document.getElementById('role-' + r).classList.toggle('active', r === role);
+  });
+  const map = {
+    trooper: { name: '小白', label: '常规队员', lockedIds: ['b-all', 'b-npc', 'v-npc', 'v-cmd'] },
+    commander: { name: '指挥官', label: '指挥官 · DJ', lockedIds: ['b-npc', 'v-npc'] },
+    admin: { name: '坦克', label: '系统管理员', lockedIds: [] }
+  };
+  const cfg = map[role];
+  document.getElementById('callsignDisplay').textContent = cfg.name;
+  document.getElementById('roleLabelTop').textContent = cfg.label;
+  document.getElementById('roleTag').textContent = cfg.label;
+
+  state.channels.forEach(c => {
+    c.locked = cfg.lockedIds.includes(c.id);
+    if (c.locked && c.joined) { c.joined = false; c.isTx = false; }
+  });
+  if (role !== 'admin' && state.activeTab === 'admin') state.activeTab = 'comms';
+  if (role !== 'admin' && state.vrSubTab === 'debug') state.vrSubTab = 'gesture';
+  ensureValidTx();
+  renderAll();
+  showToast('已切换角色视角：' + cfg.label);
+}
+
+function setViewport(vp) {
+  state.viewport = vp;
+  document.getElementById('vp-desktop').classList.toggle('active', vp === 'desktop');
+  document.getElementById('vp-vr').classList.toggle('active', vp === 'vr');
+  document.getElementById('vtrWindow').classList.toggle('vr-mode', vp === 'vr');
+  state.rosterOpen = vp === 'desktop';
+  if (vp === 'vr') showToast('VR 手背模式：名册自动收纳，频道列表独享全宽大热区');
+  renderAll();
+}
+
+function toggleTempBorrow() {
+  state.tempBorrow = !state.tempBorrow;
+  if (state.tempBorrow) state.safeOff = false;
+  document.getElementById('sim-temp').classList.toggle('temp-active', state.tempBorrow);
+  document.getElementById('sim-safeoff').classList.remove('warn-active');
+  renderDock();
+}
+
+function toggleSafeOff() {
+  state.safeOff = !state.safeOff;
+  if (state.safeOff) { state.tempBorrow = false; state.pttHeld = false; }
+  document.getElementById('sim-safeoff').classList.toggle('warn-active', state.safeOff);
+  document.getElementById('sim-temp').classList.remove('temp-active');
+  renderDock();
+}
+
+function setTab(tab) {
+  state.activeTab = tab;
+  renderAll();
+}
+
+function toggleRoster() {
+  state.rosterOpen = !state.rosterOpen;
+  renderRoster();
+}
+
+function ensureValidTx() {
+  if (state.activeBroadcastId) return;
+  const joined = state.channels.filter(c => c.type === 'voice' && c.joined);
+  if (joined.length > 0 && !joined.some(c => c.isTx)) joined[0].isTx = true;
+}
+
+function activateChannel(chId) {
+  const ch = state.channels.find(c => c.id === chId);
+  if (!ch) return;
+  if (ch.locked) { showToast('无权进入「' + ch.name + '」'); return; }
+
+  if (ch.type === 'broadcast') {
+    if (state.activeBroadcastId === ch.id) { showToast('已在独占广播「' + ch.name + '」中'); return; }
+    state.channels.forEach(c => { if (c.type === 'voice') { c.joined = false; c.isTx = false; } });
+    state.activeBroadcastId = ch.id;
+    ch.expanded = true;
+    showToast('已进入独占广播：' + ch.name + '（其他语音频道已自动退出）');
+    renderAll();
+    return;
+  }
+
+  if (state.activeBroadcastId) state.activeBroadcastId = null;
+  state.channels.forEach(c => { if (c.type === 'voice' && c.isTx) c.isTx = false; });
+  const wasJoined = ch.joined;
+  ch.joined = true;
+  ch.isTx = true;
+  ch.expanded = true;
+  showToast(wasJoined ? '发射台已切换 → ' + ch.name : '已加入并发射 → ' + ch.name + '（原发射台自动转为收听）');
+  renderAll();
+}
+
+function leaveChannel(chId) {
+  const ch = state.channels.find(c => c.id === chId);
+  if (!ch) return;
+  if (ch.type === 'broadcast') {
+    state.activeBroadcastId = null;
+    showToast('已退出独占广播：' + ch.name);
+  } else {
+    ch.joined = false;
+    ch.isTx = false;
+    ensureValidTx();
+    showToast('已退出频道：' + ch.name);
+  }
+  renderAll();
+}
+
+function toggleChannelExpand(chId) {
+  const ch = state.channels.find(c => c.id === chId);
+  if (!ch) return;
+  ch.expanded = !ch.expanded;
+  renderWorkspace();
+}
+
+function setAllChannelsExpanded(expanded) {
+  state.channels.forEach(c => { if (c.members.length > 0 || expanded) c.expanded = expanded; });
+  renderWorkspace();
+}
+
+function setPan(chId, pan) {
+  const ch = state.channels.find(c => c.id === chId);
+  if (!ch) return;
+  ch.pan = pan;
+  const labels = { L: '左耳', C: '居中', R: '右耳' };
+  showToast(ch.name + ' 声像 → ' + labels[pan]);
+  renderWorkspace();
+}
+
+function cycleTxChannel(dir) {
+  const joined = state.channels.filter(c => c.type === 'voice' && c.joined);
+  if (joined.length <= 1) { showToast('当前仅接入 1 个语音频道，无需切换'); return; }
+  const idx = joined.findIndex(c => c.isTx);
+  const nextIdx = (idx + dir + joined.length) % joined.length;
+  activateChannel(joined[nextIdx].id);
+}
+
+// Render Nav Rail
+function renderNav() {
+  const rail = document.getElementById('navRail');
+  const items = [
+    { id: 'comms', label: '通讯台', svg: '<path d="M4 10a8 8 0 0 1 16 0"/><path d="M7 10a5 5 0 0 1 10 0"/><rect x="5" y="13" width="14" height="8" rx="2"/><circle cx="12" cy="17" r="1.5"/>' },
+    { id: 'broadcast', label: '广播/BGM', badge: !!state.activeBroadcastId, svg: '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a10 10 0 0 1 0 14"/>' },
+    { id: 'vr', label: 'VR 中心', svg: '<rect x="2" y="7" width="20" height="10" rx="3"/><path d="M9 17l3-3 3 3"/><circle cx="8" cy="12" r="1.5"/><circle cx="16" cy="12" r="1.5"/>' },
+    { id: 'settings', label: '设置', svg: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1l2.1-2.1M17 7l2.1-2.1"/>' }
+  ];
+  if (state.role === 'admin') {
+    items.push({ id: 'admin', label: '权限管理', svg: '<path d="M12 2l8 4v6c0 5-3.5 9-8 10-4.5-1-8-5-8-10V6l8-4z"/>' });
+  }
+  rail.innerHTML = items.map(it => `
+    <button class="nav-btn ${state.activeTab === it.id ? 'active' : ''}" onclick="setTab('${it.id}')">
+      <svg viewBox="0 0 24 24">${it.svg}</svg>
+      <span>${it.label}</span>
+      ${it.badge ? '<span class="nav-badge"></span>' : ''}
+    </button>
+  `).join('');
+}
+
+function renderWorkspace() {
+  const brandBtn = document.getElementById('brandAboutBtn');
+  if (brandBtn) brandBtn.classList.toggle('active-about', state.activeTab === 'about');
+  const ws = document.getElementById('workspace');
+  if (state.activeTab === 'comms') renderComms(ws);
+  else if (state.activeTab === 'broadcast') renderBroadcast(ws);
+  else if (state.activeTab === 'vr') renderVr(ws);
+  else if (state.activeTab === 'settings') renderSettings(ws);
+  else if (state.activeTab === 'admin') renderAdmin(ws);
+  else if (state.activeTab === 'about') renderAbout(ws);
+}
+
+// Unified Modern Game-UI Comms Deck
+function renderComms(ws) {
+  const bcasts = state.channels.filter(c => c.type === 'broadcast');
+  const voices = state.channels.filter(c => c.type === 'voice');
+  const joinedCount = voices.filter(c => c.joined).length;
+  const activeBcast = state.channels.find(c => c.id === state.activeBroadcastId);
+  const isAdmin = state.role === 'admin';
+  const curTrack = state.bgm.tracks.find(t => t.id === state.bgm.currentTrackId);
+  const dspLabels = { off: '原声', radio: '对讲机', combine: '联合军' };
+
+  const renderChannelCard = (c) => {
+    const isBcastActive = state.activeBroadcastId === c.id;
+    let stateClass = '';
+    if (isBcastActive) stateClass = 'state-bcast';
+    else if (c.isTx) stateClass = 'state-tx';
+    else if (c.joined) stateClass = 'state-rx';
+
+    const hasMembers = c.members.length > 0;
+
+    return `
+      <div class="ch-card ${stateClass} ${c.locked ? 'locked' : ''}">
+        <div class="ch-card-hdr" ondblclick="activateChannel('${c.id}')">
+          <div class="ch-left">
+            <button class="expand-btn" title="展开/收起频道成员"
+                    onclick="event.stopPropagation(); toggleChannelExpand('${c.id}')">
+              ${c.expanded ? '▾' : '▸'}
+            </button>
+            <div class="ch-title-block">
+              <div class="ch-title-line">
+                <span class="ch-name">${c.name}</span>
+                ${isBcastActive ? '<span class="tag tag-bcast">独占广播中</span>' : ''}
+                ${c.isTx ? '<span class="tag tag-tx">发射 TX</span>' : (c.joined ? '<span class="tag tag-rx">收听 RX</span>' : '')}
+                ${c.locked ? '<span class="tag tag-lock">无权</span>' : ''}
+                ${c.boundBroadcast ? `<span class="tag tag-bcast-sub">听 ${c.boundBroadcast}</span>` : ''}
+              </div>
+              <div class="ch-sub-line">
+                <span class="mono">${c.members.length}/${c.cap} 人</span>
+                <span style="color:var(--text-dim);">·</span>
+                <span>${c.desc}</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="ch-actions" onclick="event.stopPropagation()">
+            ${c.type === 'voice' && c.joined ? `
+              <div class="ctrl-group" title="单频道声像分流">
+                <button class="seg-btn ${c.pan==='L'?'active':''}" onclick="setPan('${c.id}','L')">L 左</button>
+                <button class="seg-btn ${c.pan==='C'?'active':''}" onclick="setPan('${c.id}','C')">C 中</button>
+                <button class="seg-btn ${c.pan==='R'?'active':''}" onclick="setPan('${c.id}','R')">R 右</button>
+              </div>
+              ${c.isTx ? `<button class="btn-tactile tx-active-state" disabled>● 当前发射</button>` : `<button class="btn-tactile tx-btn tx-slot" onclick="activateChannel('${c.id}')">切为发射</button>`}
+              <button class="btn-tactile danger" onclick="leaveChannel('${c.id}')">退出</button>
+            ` : ''}
+
+            ${c.type === 'voice' && !c.joined && !c.locked ? `
+              <button class="btn-tactile" onclick="activateChannel('${c.id}')">加入并发射</button>
+            ` : ''}
+
+            ${c.type === 'broadcast' && !c.locked ? (
+              isBcastActive
+                ? `<button class="btn-tactile danger" onclick="leaveChannel('${c.id}')">退出广播</button>`
+                : `<button class="btn-tactile" onclick="activateChannel('${c.id}')">进入独占广播</button>`
+            ) : ''}
+          </div>
+        </div>
+
+        ${c.expanded ? `
+          <div class="ch-members-tray">
+            ${hasMembers ? c.members.map(m => `
+              <div class="member-pill ${m.talking ? 'talking' : ''}">
+                ${m.talking
+                  ? `<span class="eq-bars"><span style="height:6px"></span><span style="height:11px"></span><span style="height:8px"></span></span>`
+                  : `<span class="dot dot-green"></span>`}
+                <strong>${m.name}</strong>
+                <span class="member-role">[${m.role}]</span>
+              </div>
+            `).join('') : `<span style="font-size:12px;color:var(--text-dim);">当前频道暂无成员</span>`}
+          </div>
+        ` : ''}
+      </div>
+    `;
+  };
+
+  ws.innerHTML = `
+    <div class="comms-wrap">
+      <div class="comms-toolbar">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <span style="font-size:15px;font-weight:700;">战术频道总览</span>
+          <span class="tag" style="background:var(--rx-soft);color:#6EE7B7;">已接入 ${joinedCount} 个语音台</span>
+          <span style="font-size:12px;color:var(--text-sub);">双击频道行直接加入/切换发射台（原发射台自动转收听）</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <button class="btn-xs" onclick="setAllChannelsExpanded(true)">全部展开成员</button>
+          <button class="btn-xs" onclick="setAllChannelsExpanded(false)">全部收起</button>
+          ${isAdmin ? `<button class="btn-xs" style="border-color:var(--accent);color:var(--accent);" onclick="openNewChannelModal()">+ 新建频道</button>` : ''}
+        </div>
+      </div>
+
+      <div class="comms-scroll">
+        ${activeBcast ? `
+          <div class="bcast-deck">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span class="tag tag-bcast">独占广播已激活</span>
+                <strong style="font-size:15px;">${activeBcast.name}</strong>
+                <span style="font-size:12px;color:#DDD6FE;">当前已退出其他语音频道，全员同步收听</span>
+              </div>
+              <div style="display:flex;gap:8px;">
+                <button class="btn-tactile bcast" onclick="setTab('broadcast')">打开完整广播页 →</button>
+                <button class="btn-tactile danger" onclick="leaveChannel('${activeBcast.id}')">退出广播</button>
+              </div>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <button class="btn-tactile" onclick="prevTrack()">⏮</button>
+              <button class="btn-tactile bcast" onclick="toggleBgmPlay()">${state.bgm.playing ? '⏸ 暂停' : '▶ 播放'}</button>
+              <button class="btn-tactile" onclick="nextTrack()">⏭</button>
+              <div style="flex:1;min-width:180px;">
+                <div style="font-size:12px;font-weight:600;margin-bottom:2px;">${curTrack ? curTrack.title : '未选曲目'}</div>
+                <input type="range" min="0" max="100" value="${state.bgm.progress}" oninput="state.bgm.progress=this.value">
+              </div>
+            </div>
+          </div>
+        ` : ''}
+
+        <div class="section-label">
+          <span>广播频道 · 独占模式</span>
+          <span>点击左侧 ▸ 查看内部成员</span>
+        </div>
+        ${bcasts.map(renderChannelCard).join('')}
+
+        <div class="section-label" style="margin-top:8px;">
+          <span>语音频道 · 多听单发</span>
+          <span>已加入频道直接显示 L/C/R 声道与退出键</span>
+        </div>
+        ${voices.map(renderChannelCard).join('')}
+      </div>
+
+      <!-- Compact Collapsible Audio Quick-Check Bar -->
+      <div class="audio-drawer">
+        <div class="audio-drawer-hdr">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;">
+            <span style="font-weight:700;color:var(--text-sub);">音频自检</span>
+            <span class="mono" style="color:var(--text-dim);">全局音效: ${dspLabels[state.settings.globalDsp]}</span>
+            <button class="btn-xs" onclick="showToast('已播放 440Hz 扬声器测试音')">测试音 440Hz</button>
+            <button class="btn-xs" onmousedown="showToast('正在回放全局音效链...')" onmouseup="showToast('已停止麦克风监听')">按住测麦</button>
+          </div>
+          <button class="btn-xs" onclick="state.audioExpanded=!state.audioExpanded; renderWorkspace();">
+            ${state.audioExpanded ? '收起设备 ▾' : '输入/输出设备 ▴'}
+          </button>
+        </div>
+        ${state.audioExpanded ? `
+          <div class="audio-drawer-body">
+            <div>
+              <div style="font-size:11px;color:var(--text-sub);margin-bottom:4px;">输入设备 (麦克风)</div>
+              <select onchange="state.settings.mic=this.value; showToast('已切换麦克风：'+this.value); renderWorkspace();">
+                <option ${state.settings.mic.includes('Index')?'selected':''}>Valve Index 麦克风 (默认)</option>
+                <option ${state.settings.mic.includes('Quest')?'selected':''}>Oculus Virtual Audio Device</option>
+                <option ${state.settings.mic.includes('桌面')?'selected':''}>桌面电容麦 (USB Audio)</option>
+              </select>
+            </div>
+            <div>
+              <div style="font-size:11px;color:var(--text-sub);margin-bottom:4px;">输出设备 (耳机)</div>
+              <select onchange="state.settings.spk=this.value; showToast('已切换扬声器：'+this.value); renderWorkspace();">
+                <option ${state.settings.spk.includes('Index')?'selected':''}>Valve Index 耳机 (默认)</option>
+                <option ${state.settings.spk.includes('Quest')?'selected':''}>Oculus Virtual Audio Device</option>
+                <option ${state.settings.spk.includes('蓝牙')?'selected':''}>蓝牙战术耳机</option>
+              </select>
+            </div>
+          </div>
+        ` : ''}
+      </div>
+    </div>
+  `;
+}
+
+// Broadcast & BGM Page
+function renderBroadcast(ws) {
+  const canControl = (state.role === 'commander' || state.role === 'admin') && !!state.activeBroadcastId;
+  const canManageTracks = state.role === 'admin';
+  const curTrack = state.bgm.tracks.find(t => t.id === state.bgm.currentTrackId);
+
+  ws.innerHTML = `
+    <div class="page-scroll">
+      <div class="card">
+        <div class="card-title">
+          <span>同步广播与 BGM 播控</span>
+          ${state.activeBroadcastId
+            ? `<span class="tag tag-bcast">独占广播已激活</span>`
+            : `<span class="tag tag-lock">未在广播频道（仅可调节本地收听）</span>`}
+        </div>
+        ${!state.activeBroadcastId && state.role !== 'trooper' ? `
+          <div style="display:flex;align-items:center;justify-content:space-between;background:#1A1328;border:1px solid #5B21B6;padding:10px 12px;border-radius:4px;gap:10px;flex-wrap:wrap;">
+            <span style="font-size:13px;color:#DDD6FE;">需先进入一个广播频道才能向全员同步切歌与控制进度条。</span>
+            <button class="btn-tactile bcast" onclick="activateChannel('b-all')">立即进入「全体广播」</button>
+          </div>
+        ` : ''}
+
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <button class="btn-tactile" ${!canControl ? 'disabled' : ''} onclick="prevTrack()">⏮ 上一首</button>
+          <button class="btn-tactile bcast" ${!canControl ? 'disabled' : ''} onclick="toggleBgmPlay()">${state.bgm.playing ? '⏸ 暂停' : '▶ 播放'}</button>
+          <button class="btn-tactile" ${!canControl ? 'disabled' : ''} onclick="nextTrack()">⏭ 下一首</button>
+          <button class="btn-tactile ${state.bgm.loop ? 'primary' : ''}" ${!canControl ? 'disabled' : ''} onclick="state.bgm.loop=!state.bgm.loop; renderWorkspace();">循环: ${state.bgm.loop ? '开' : '关'}</button>
+          <div style="flex:1;min-width:200px;">
+            <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px;">
+              <strong>${curTrack ? curTrack.title : '无曲目'}</strong>
+              <span class="mono" style="color:var(--text-sub);">DJ: ${state.bgm.djName} · rev #18</span>
+            </div>
+            <input type="range" min="0" max="100" value="${state.bgm.progress}" ${!canControl ? 'disabled' : ''} oninput="state.bgm.progress=this.value">
+          </div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-title">
+            <span>曲库列表 (${state.bgm.tracks.length})</span>
+            ${canManageTracks ? `<button class="btn-tactile primary" onclick="addDemoTrack()">+ 上传音频</button>` : ''}
+          </div>
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            ${state.bgm.tracks.map(t => `
+              <div class="track-row ${state.bgm.currentTrackId === t.id ? 'playing' : ''}"
+                   onclick="${canControl ? `selectTrack('${t.id}')` : `showToast('需进入广播频道才可切换全员曲目')`}">
+                <div>
+                  <div style="font-weight:600;font-size:13px;">${t.title}</div>
+                  <div class="mono" style="font-size:11px;color:var(--text-sub);">${t.duration} · ${t.size} · ${t.cached ? '<span style="color:var(--rx)">已缓存</span>' : '未缓存'}</div>
+                </div>
+                <div style="display:flex;gap:6px;">
+                  ${canControl ? `<button class="btn-xs" onclick="event.stopPropagation(); selectTrack('${t.id}')">${state.bgm.currentTrackId === t.id ? '播放中' : '播放'}</button>` : ''}
+                  ${canManageTracks ? `<button class="btn-xs" style="color:#FDA4AF;border-color:rgba(255,59,92,0.5);" onclick="event.stopPropagation(); deleteTrack('${t.id}')">删除</button>` : ''}
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>本地收听与缓存（所有队员可用）</span></div>
+          <button class="toggle-tile ${state.bgm.localEnabled ? 'on' : ''}" onclick="state.bgm.localEnabled=!state.bgm.localEnabled; renderWorkspace();">
+            <span>本地 BGM 收听总开关</span>
+            <span class="pill-switch">${state.bgm.localEnabled ? 'ON' : 'OFF'}</span>
+          </button>
+          <button class="toggle-tile ${state.bgm.ducking ? 'on' : ''}" onclick="state.bgm.ducking=!state.bgm.ducking; renderWorkspace();">
+            <span>说话自动避让压低 BGM (Ducking)</span>
+            <span class="pill-switch">${state.bgm.ducking ? 'ON' : 'OFF'}</span>
+          </button>
+          <div class="slider-row">
+            <div class="slider-hdr"><span>本地 BGM 音量</span><span class="mono">${state.bgm.volume}%</span></div>
+            <input type="range" min="0" max="100" value="${state.bgm.volume}" oninput="state.bgm.volume=this.value; this.previousElementSibling.lastElementChild.textContent=this.value+'%'">
+          </div>
+          <div class="slider-row">
+            <div class="slider-hdr"><span>本地 LRU 缓存上限 (已用 ${state.bgm.cacheUsedMb} MB)</span><span class="mono">${state.bgm.cacheLimitMb} MB</span></div>
+            <input type="range" min="50" max="1000" step="50" value="${state.bgm.cacheLimitMb}" oninput="state.bgm.cacheLimitMb=this.value; this.previousElementSibling.lastElementChild.textContent=this.value+' MB'">
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button class="btn-tactile" onclick="state.bgm.cacheUsedMb=28; showToast('已清理未使用的缓存文件'); renderWorkspace();">清理未使用</button>
+            <button class="btn-tactile danger" onclick="state.bgm.cacheUsedMb=0; showToast('已清空全部本地 BGM 缓存'); renderWorkspace();">立即清理</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+// VR Control Center
+function renderVr(ws) {
+  const isAdmin = state.role === 'admin';
+  const tabs = [
+    { id: 'gesture', label: '手势映射' },
+    { id: 'overlay', label: '覆层与 HUD' },
+    { id: 'calib', label: '手背一键校准' }
+  ];
+  if (isAdmin) tabs.push({ id: 'debug', label: '位姿调试 (管理员)' });
+
+  let bodyHtml = '';
+  if (state.vrSubTab === 'gesture') {
+    bodyHtml = `
+      <div class="card">
+        <div class="card-title">
+          <span>近距离手势触发阈值（手柄靠近头显自动生效）</span>
+          <span class="mono" style="font-size:12px;color:var(--rx);">SteamVR 追踪正常 · L:0.34m R:0.18m</span>
+        </div>
+        <div class="grid-2">
+          <div class="slider-row">
+            <div class="slider-hdr"><span>进入距离 (靠近头显)</span><span class="mono">${state.vr.enterDist} m</span></div>
+            <input type="range" min="0.05" max="0.50" step="0.01" value="${state.vr.enterDist}" oninput="state.vr.enterDist=this.value; this.previousElementSibling.lastElementChild.textContent=this.value+' m'">
+          </div>
+          <div class="slider-row">
+            <div class="slider-hdr"><span>退出迟滞距离 (防抖动)</span><span class="mono">${state.vr.exitDist} m</span></div>
+            <input type="range" min="0.05" max="0.60" step="0.01" value="${state.vr.exitDist}" oninput="state.vr.exitDist=this.value; this.previousElementSibling.lastElementChild.textContent=this.value+' m'">
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>基础无线电手势绑定</span>
+          <span style="font-size:12px;color:var(--text-sub);font-weight:500;">左右手为单选 · 扳机 / 握持 / 摇杆支持多选组合键触发</span>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          ${state.vr.baseMappings.map((m, idx) => `
+            <div style="display:flex;align-items:center;justify-content:space-between;background:var(--bg-card);border:1px solid var(--border);border-radius:4px;padding:10px 12px;gap:10px;flex-wrap:wrap;">
+              <div style="min-width:165px;">
+                <strong>${m.label}</strong>
+                <div class="mono" style="font-size:11px;color:var(--accent);margin-top:2px;">
+                  ${m.hand === 'L' ? '左手' : '右手'} · ${m.btns.length ? m.btns.join(' + ') : '未绑定按键'}
+                </div>
+              </div>
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                <div class="ctrl-group" title="单选手柄">
+                  <button class="seg-btn ${m.hand==='L'?'active':''}" onclick="state.vr.baseMappings[${idx}].hand='L'; renderWorkspace();">左手</button>
+                  <button class="seg-btn ${m.hand==='R'?'active':''}" onclick="state.vr.baseMappings[${idx}].hand='R'; renderWorkspace();">右手</button>
+                </div>
+                <div class="ctrl-group" title="可多选组合键触发">
+                  ${['扳机','握持','摇杆'].map(b => {
+                    const on = m.btns.includes(b);
+                    return `<button class="seg-btn ${on?'active-tx':''}" onclick="toggleGestureBtn('base', ${idx}, '${b}')">${on ? '✓ ' : ''}${b}</button>`;
+                  }).join('')}
+                </div>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>临时频道借用列表（按住组合键临时加入并自动 PTT）</span>
+          <span class="tag" style="background:var(--temp-soft);color:var(--temp);">${state.vr.tempMappings.length} 项绑定</span>
+        </div>
+
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:#0C111B;border:1px solid var(--border);padding:10px 12px;border-radius:4px;">
+          <span style="font-size:12px;color:var(--text-sub);font-weight:700;white-space:nowrap;">添加临时频道:</span>
+          <div style="flex:1;min-width:180px;">
+            <select onchange="state.vr.addTempChannelId=this.value">
+              ${state.channels.filter(c => c.type === 'voice').map(c => `
+                <option value="${c.id}" ${state.vr.addTempChannelId===c.id?'selected':''}>${c.name}</option>
+              `).join('')}
+            </select>
+          </div>
+          <button class="btn-tactile primary" onclick="addTempMapping()">+ 添加到列表</button>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          ${state.vr.tempMappings.length === 0 ? `
+            <div style="padding:18px;text-align:center;color:var(--text-dim);font-size:13px;background:var(--bg-card);border:1px dashed var(--border);border-radius:4px;">
+              暂未绑定临时频道，可在上方选择语音频道后点击「+ 添加到列表」
+            </div>
+          ` : state.vr.tempMappings.map((tm, idx) => {
+            const chObj = state.channels.find(c => c.id === tm.channelId);
+            const chName = chObj ? chObj.name : tm.channelId;
+            return `
+              <div style="display:flex;align-items:center;justify-content:space-between;background:var(--bg-card);border:1px solid var(--border);border-left:3px solid var(--temp);border-radius:4px;padding:10px 12px;gap:10px;flex-wrap:wrap;">
+                <div style="min-width:165px;">
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <span class="tag" style="background:var(--temp-soft);color:var(--temp);">TEMP</span>
+                    <strong>${chName}</strong>
+                  </div>
+                  <div class="mono" style="font-size:11px;color:var(--temp);margin-top:3px;">
+                    ${tm.hand === 'L' ? '左手' : '右手'} · ${tm.btns.length ? tm.btns.join(' + ') : '未绑定按键'}
+                  </div>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <div class="ctrl-group" title="单选手柄">
+                    <button class="seg-btn ${tm.hand==='L'?'active':''}" onclick="state.vr.tempMappings[${idx}].hand='L'; renderWorkspace();">左手</button>
+                    <button class="seg-btn ${tm.hand==='R'?'active':''}" onclick="state.vr.tempMappings[${idx}].hand='R'; renderWorkspace();">右手</button>
+                  </div>
+                  <div class="ctrl-group" title="可多选组合键触发">
+                    ${['扳机','握持','摇杆'].map(b => {
+                      const on = tm.btns.includes(b);
+                      return `<button class="seg-btn ${on?'active-tx':''}" onclick="toggleGestureBtn('temp', ${idx}, '${b}')">${on ? '✓ ' : ''}${b}</button>`;
+                    }).join('')}
+                  </div>
+                  <button class="btn-tactile danger" style="height:38px;padding:0 12px;" onclick="removeTempMapping('${tm.id}')">移除</button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+
+        <div class="mono" style="font-size:12px;color:var(--text-sub);background:var(--bg-input);border:1px solid var(--border);padding:8px 12px;border-radius:4px;">
+          实时识别调试：L=0.34m · R=0.18m（已进入近距区） | 按键来源：无 | 命中功能：待机
+        </div>
+      </div>
+    `;
+  } else if (state.vrSubTab === 'overlay') {
+    bodyHtml = `
+      <div class="grid-4">
+        <button class="toggle-tile ${state.vr.overlayMaster?'on':''}" onclick="state.vr.overlayMaster=!state.vr.overlayMaster; renderWorkspace();">
+          <span>启用 VR 覆层</span><span class="pill-switch">${state.vr.overlayMaster?'ON':'OFF'}</span>
+        </button>
+        <button class="toggle-tile ${state.vr.hudEnabled?'on':''}" onclick="state.vr.hudEnabled=!state.vr.hudEnabled; renderWorkspace();">
+          <span>头显战术 HUD</span><span class="pill-switch">${state.vr.hudEnabled?'ON':'OFF'}</span>
+        </button>
+        <button class="toggle-tile ${state.vr.wristEnabled?'on':''}" onclick="state.vr.wristEnabled=!state.vr.wristEnabled; renderWorkspace();">
+          <span>手背 UI 投射</span><span class="pill-switch">${state.vr.wristEnabled?'ON':'OFF'}</span>
+        </button>
+        <button class="toggle-tile ${state.vr.haptics?'on':''}" onclick="state.vr.haptics=!state.vr.haptics; renderWorkspace();">
+          <span>手柄震动反馈</span><span class="pill-switch">${state.vr.haptics?'ON':'OFF'}</span>
+        </button>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-title"><span>头显 HUD 参数</span></div>
+          <div class="slider-row">
+            <div class="slider-hdr"><span>HUD 面板大小</span><span class="mono">${state.vr.hudSize} m</span></div>
+            <input type="range" min="0.20" max="0.80" step="0.02" value="${state.vr.hudSize}" oninput="state.vr.hudSize=this.value; this.previousElementSibling.lastElementChild.textContent=this.value+' m'">
+          </div>
+          <div class="slider-row">
+            <div class="slider-hdr"><span>HUD 透明度</span><span class="mono">${state.vr.hudOpacity}%</span></div>
+            <input type="range" min="30" max="100" value="${state.vr.hudOpacity}" oninput="state.vr.hudOpacity=this.value; this.previousElementSibling.lastElementChild.textContent=this.value+'%'">
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-title"><span>手背 UI 参数</span></div>
+          <div class="slider-row">
+            <div class="slider-hdr"><span>手背面板宽度</span><span class="mono">${state.vr.wristSize} m</span></div>
+            <input type="range" min="0.30" max="0.65" step="0.02" value="${state.vr.wristSize}" oninput="state.vr.wristSize=this.value; this.previousElementSibling.lastElementChild.textContent=this.value+' m'">
+          </div>
+          <button class="toggle-tile ${state.vr.wristLaser?'on':''}" onclick="state.vr.wristLaser=!state.vr.wristLaser; renderWorkspace();">
+            <span>辅助激光射线显示</span><span class="pill-switch">${state.vr.wristLaser?'ON':'OFF'}</span>
+          </button>
+        </div>
+      </div>
+    `;
+  } else if (state.vrSubTab === 'calib') {
+    const cd = state.vr.calibCountdown;
+    bodyHtml = `
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-title"><span>手背挂载方位</span></div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;">
+            <div class="ctrl-group">
+              ${['自动','左手','右手'].map(h => `<button class="seg-btn ${state.vr.wristHand===h?'active':''}" onclick="state.vr.wristHand='${h}'; renderWorkspace();">${h}</button>`).join('')}
+            </div>
+            <div class="ctrl-group">
+              ${['手背','手腕内侧'].map(s => `<button class="seg-btn ${state.vr.wristSide===s?'active':''}" onclick="state.vr.wristSide='${s}'; renderWorkspace();">${s}</button>`).join('')}
+            </div>
+          </div>
+          <button class="toggle-tile ${state.vr.wristPreview?'on':''}" onclick="state.vr.wristPreview=!state.vr.wristPreview; renderWorkspace();">
+            <span>常驻预览手背面板（调参时开启）</span><span class="pill-switch">${state.vr.wristPreview?'ON':'OFF'}</span>
+          </button>
+          <div class="slider-row">
+            <div class="slider-hdr"><span>眼前距离保险（手放腿上自动隐藏）</span><span class="mono">${state.vr.eyeDistGuard} m</span></div>
+            <input type="range" min="0.30" max="0.90" step="0.05" value="${state.vr.eyeDistGuard}" oninput="state.vr.eyeDistGuard=this.value; this.previousElementSibling.lastElementChild.textContent=this.value+' m'">
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>5 秒自动校准（戴头显单手直接点按）</span></div>
+          <button class="btn-tactile primary" style="height:54px;font-size:15px;" onclick="startCalib('pose')">
+            ${cd && cd.type==='pose' ? `保持自然看表姿势... ${cd.sec}s` : '5 秒自动校准手背姿势'}
+          </button>
+          <button class="btn-tactile" style="height:54px;font-size:15px;" onclick="startCalib('laser')">
+            ${cd && cd.type==='laser' ? `用另一只手自然指向面板中央... ${cd.sec}s` : '5 秒自动校准激光指向'}
+          </button>
+          <button class="btn-tactile" onclick="showToast('已恢复手背校准全部默认角度')">恢复全部默认</button>
+        </div>
+      </div>
+    `;
+  } else {
+    bodyHtml = `
+      <div class="card">
+        <div class="card-title">
+          <span>管理员实时位姿调试（仅管理员可见）</span>
+          <div style="display:flex;gap:8px;">
+            <button class="btn-tactile primary" onclick="showToast('已采用反算推荐角度并写入 vr_overlay.json')">一键采用推荐角度</button>
+            <button class="btn-tactile" onclick="showToast('已复制实时位姿调试数据到剪贴板')">复制调试数据</button>
+          </div>
+        </div>
+        <div class="mono" style="background:var(--bg-input);border:1px solid var(--border);padding:12px;border-radius:4px;font-size:12px;line-height:1.7;color:#7DD3FC;">
+          HMD  POS: ( 0.012,  1.648, -0.045) | ROT: ( -4.2°, 178.5°,  0.3°)<br>
+          LEFT POS: (-0.214,  1.410, -0.320) | DIST_HMD: 0.342m | NORMAL_ANGLE: 18.4°<br>
+          RIGHT POS: ( 0.165,  1.522, -0.205) | DIST_HMD: 0.181m | RAY_UV: (0.482, 0.514)<br>
+          RECOMMENDED_PITCH_YAW: (+12.5°, -4.0°)
+        </div>
+      </div>
+    `;
+  }
+
+  ws.innerHTML = `
+    <div class="page-scroll">
+      <div class="sub-tabs">
+        ${tabs.map(t => `<button class="sub-tab ${state.vrSubTab===t.id?'active':''}" onclick="state.vrSubTab='${t.id}'; renderWorkspace();">${t.label}</button>`).join('')}
+      </div>
+      ${bodyHtml}
+    </div>
+  `;
+}
+
+// Settings Page (Global-only Radio DSP lives here!)
+function renderSettings(ws) {
+  ws.innerHTML = `
+    <div class="page-scroll">
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-title">
+            <span>全局无线电音效（统一生效）</span>
+            <span class="tag" style="background:var(--accent-soft);color:var(--accent);">实验性</span>
+          </div>
+          <div class="ctrl-group" style="width:fit-content;">
+            <button class="seg-btn ${state.settings.globalDsp==='off'?'active':''}" onclick="state.settings.globalDsp='off'; showToast('全局音效：关闭（原声）'); renderWorkspace();">关闭(原声)</button>
+            <button class="seg-btn ${state.settings.globalDsp==='radio'?'active':''}" onclick="state.settings.globalDsp='radio'; showToast('全局音效：对讲机'); renderWorkspace();">对讲机</button>
+            <button class="seg-btn ${state.settings.globalDsp==='combine'?'active':''}" onclick="state.settings.globalDsp='combine'; showToast('全局音效：联合军'); renderWorkspace();">联合军</button>
+          </div>
+          <div style="font-size:12px;color:var(--text-sub);">音效作为全局选项统一收纳在此，作用于全部语音频道（广播通道保持原声）。</div>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>启动与账号安全</span></div>
+          <button class="toggle-tile ${state.settings.rememberPwd?'on':''}" onclick="state.settings.rememberPwd=!state.settings.rememberPwd; renderWorkspace();">
+            <span>记住密码 (Windows DPAPI 加密)</span><span class="pill-switch">${state.settings.rememberPwd?'ON':'OFF'}</span>
+          </button>
+          <button class="toggle-tile ${state.settings.autoLogin?'on':''}" onclick="state.settings.autoLogin=!state.settings.autoLogin; renderWorkspace();">
+            <span>启动时自动登录</span><span class="pill-switch">${state.settings.autoLogin?'ON':'OFF'}</span>
+          </button>
+          <button class="toggle-tile ${state.settings.autoStart?'on':''}" onclick="state.settings.autoStart=!state.settings.autoStart; renderWorkspace();">
+            <span>开机自启 VTR</span><span class="pill-switch">${state.settings.autoStart?'ON':'OFF'}</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title"><span>桌面端快捷键总览</span></div>
+        <div class="grid-4 mono" style="font-size:13px;">
+          <div style="background:var(--bg-card);padding:10px;border:1px solid var(--border);border-radius:4px;">PTT 发射: <strong style="color:var(--tx);">Space</strong></div>
+          <div style="background:var(--bg-card);padding:10px;border:1px solid var(--border);border-radius:4px;">紧急静音: <strong style="color:var(--danger);">F12</strong></div>
+          <div style="background:var(--bg-card);padding:10px;border:1px solid var(--border);border-radius:4px;">上一台: <strong style="color:var(--accent);">[</strong></div>
+          <div style="background:var(--bg-card);padding:10px;border:1px solid var(--border);border-radius:4px;">下一台: <strong style="color:var(--accent);">]</strong></div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+// Admin Role & Permissions
+function renderAdmin(ws) {
+  const curRole = state.adminRoles.find(r => r.id === state.selectedAdminRoleId) || state.adminRoles[0];
+  ws.innerHTML = `
+    <div class="page-scroll">
+      <div class="admin-3col">
+        <div class="card">
+          <div class="card-title"><span>角色列表</span><button class="btn-xs" onclick="showToast('已新建空白角色模板')">+ 新建</button></div>
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            ${state.adminRoles.map(r => `
+              <button class="toggle-tile ${r.id===curRole.id?'on':''}" style="min-height:44px;" onclick="state.selectedAdminRoleId='${r.id}'; renderWorkspace();">
+                <span>${r.name}</span>
+                ${r.isAdmin ? '<span class="tag tag-tx">ADMIN</span>' : ''}
+              </button>
+            `).join('')}
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>角色配置 · ${curRole.name}</span></div>
+          <div style="font-size:12px;color:var(--text-sub);">${curRole.desc}</div>
+          <button class="toggle-tile ${curRole.isAdmin?'on':''}" onclick="curRoleToggleAdmin('${curRole.id}')">
+            <span>管理员权限 (is_admin)</span>
+            <span class="pill-switch">${curRole.isAdmin?'ON':'OFF'}</span>
+          </button>
+          <div style="font-size:12px;font-weight:700;color:var(--text-sub);margin-top:4px;">可进入频道勾选：</div>
+          <div class="grid-2" style="gap:6px;">
+            ${state.channels.map(c => {
+              const has = curRole.channels.includes(c.id);
+              return `
+                <button class="toggle-tile ${has?'on':''}" style="min-height:42px;padding:6px 10px;font-size:13px;" onclick="toggleRoleChannel('${curRole.id}','${c.id}')">
+                  <span>${c.name}</span>
+                  <span class="pill-switch">${has?'允许':'禁止'}</span>
+                </button>
+              `;
+            }).join('')}
+          </div>
+          <div style="display:flex;gap:8px;margin-top:6px;">
+            <button class="btn-tactile primary" onclick="showToast('已保存角色「${curRole.name}」的权限配置')">保存修改</button>
+            <button class="btn-tactile danger" onclick="showToast('请先移除成员后再删除角色')">删除角色</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>所属成员 (${curRole.members.length})</span></div>
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            ${curRole.members.map(m => `
+              <div style="display:flex;align-items:center;justify-content:space-between;background:var(--bg-card);border:1px solid var(--border);padding:8px 10px;border-radius:4px;">
+                <span>${m}</span>
+                <button class="btn-xs" style="color:#FDA4AF;" onclick="removeRoleMember('${curRole.id}','${m}')">移除</button>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+// About VTR Page (Triggered by clicking VTR logo)
+function renderAbout(ws) {
+  ws.innerHTML = `
+    <div class="page-scroll">
+      <div class="card" style="background:linear-gradient(135deg, #101A2B 0%, #0E131D 65%);border-color:var(--border-strong);">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:14px;">
+            <div class="brand-mark" style="font-size:20px;padding:10px 16px;">VTR</div>
+            <div>
+              <div style="font-size:20px;font-weight:800;letter-spacing:0.5px;">Virtual Tactical Radio</div>
+              <div style="font-size:13px;color:var(--text-sub);margin-top:2px;">面向 VRChat MilSim / RP 团队的 Windows 战术无线电客户端</div>
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn-tactile primary" onclick="checkVtrUpdate()">检查更新</button>
+            <button class="btn-tactile" onclick="setTab('comms')">返回通讯台</button>
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding-top:8px;border-top:1px solid var(--border);font-size:12px;">
+          <span class="tag" style="background:var(--accent-soft);color:var(--accent);">当前版本 v0.9.0-beta</span>
+          <span class="tag" style="background:#182233;color:var(--text-sub);">构建环境 .NET 10 · WinForms GDI+</span>
+          <span class="mono" style="color:var(--text-sub);" id="aboutUpdateText">更新状态：${state.vr.updateStatus}</span>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-title"><span>开发者与项目信息</span></div>
+          <div style="display:flex;flex-direction:column;gap:8px;font-size:13px;">
+            <div style="display:flex;justify-content:space-between;border-bottom:1px solid var(--border);padding-bottom:6px;">
+              <span style="color:var(--text-sub);">开发维护</span>
+              <strong>VTR Project Team</strong>
+            </div>
+            <div style="display:flex;justify-content:space-between;border-bottom:1px solid var(--border);padding-bottom:6px;">
+              <span style="color:var(--text-sub);">客户端架构</span>
+              <span class="mono">.NET 10 / WinForms / OpenVR</span>
+            </div>
+            <div style="display:flex;justify-content:space-between;border-bottom:1px solid var(--border);padding-bottom:6px;">
+              <span style="color:var(--text-sub);">语音与控制面</span>
+              <span class="mono">LiveKit / NAudio / FastAPI</span>
+            </div>
+            <div style="display:flex;justify-content:space-between;">
+              <span style="color:var(--text-sub);">VR 覆层支持</span>
+              <span>SteamVR 头显 HUD + 手背 UI 投射</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>仓库地址与反馈</span></div>
+          <div style="font-size:12px;color:var(--text-sub);">源码仓库 / Issue 反馈 / 版本发布页：</div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <input type="text" readonly value="https://github.com/vtr-project/virtual-tactical-radio" class="mono" style="color:var(--accent);">
+            <button class="btn-tactile" onclick="copyRepoUrl()">复制</button>
+          </div>
+          <div style="font-size:12px;color:var(--text-dim);line-height:1.6;">
+            说明：检查更新功能将在后续版本中接入自动拉取 Release 元数据与增量校验；本地凭据均通过 Windows DPAPI 加密存储，不上传明文密码。
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title"><span>核心组件与额外说明</span></div>
+        <div class="grid-4" style="font-size:12px;">
+          <div style="background:var(--bg-card);border:1px solid var(--border);padding:10px;border-radius:4px;">
+            <strong style="color:var(--accent);">低内存占用</strong>
+            <div style="color:var(--text-sub);margin-top:4px;">原生 WinForms GDI+ 渲染，无额外浏览器内核开销。</div>
+          </div>
+          <div style="background:var(--bg-card);border:1px solid var(--border);padding:10px;border-radius:4px;">
+            <strong style="color:var(--rx);">零右键 VR 适配</strong>
+            <div style="color:var(--text-sub);margin-top:4px;">针对 0.48m 手背激光操作优化热区与单手直达路径。</div>
+          </div>
+          <div style="background:var(--bg-card);border:1px solid var(--border);padding:10px;border-radius:4px;">
+            <strong style="color:var(--tx);">安全发射保护</strong>
+            <div style="color:var(--text-sub);margin-top:4px;">内置 SAFE_OFF 断路与 F12 紧急静音锁死机制。</div>
+          </div>
+          <div style="background:var(--bg-card);border:1px solid var(--border);padding:10px;border-radius:4px;">
+            <strong style="color:var(--bcast);">本地缓存回退</strong>
+            <div style="color:var(--text-sub);margin-top:4px;">BGM 支持 LRU 本地缓存与弱网离线续播。</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function toggleGestureBtn(kind, idx, btnName) {
+  const list = kind === 'base' ? state.vr.baseMappings : state.vr.tempMappings;
+  const item = list[idx];
+  if (!item) return;
+  if (item.btns.includes(btnName)) {
+    if (item.btns.length === 1) {
+      showToast('至少保留 1 个触发按键');
+      return;
+    }
+    item.btns = item.btns.filter(b => b !== btnName);
+  } else {
+    item.btns.push(btnName);
+  }
+  renderWorkspace();
+}
+
+function addTempMapping() {
+  const chId = state.vr.addTempChannelId;
+  if (!chId) return;
+  if (state.vr.tempMappings.some(t => t.channelId === chId)) {
+    showToast('该频道已在临时频道列表中');
+    return;
+  }
+  state.vr.tempMappings.push({ id: 'tm-' + Date.now(), channelId: chId, hand: 'L', btns: ['握持'] });
+  const chObj = state.channels.find(c => c.id === chId);
+  showToast('已添加临时频道绑定：' + (chObj ? chObj.name : chId));
+  renderWorkspace();
+}
+
+function removeTempMapping(id) {
+  state.vr.tempMappings = state.vr.tempMappings.filter(t => t.id !== id);
+  showToast('已移除临时频道绑定');
+  renderWorkspace();
+}
+
+function checkVtrUpdate() {
+  state.vr.updateStatus = '正在连接发布服务器检查更新...';
+  renderWorkspace();
+  setTimeout(() => {
+    state.vr.updateStatus = '当前 v0.9.0-beta 已是最新版本（检查于刚刚）';
+    showToast('检查完成：当前已是最新版本（后期接入正式更新源）');
+    if (state.activeTab === 'about') renderWorkspace();
+  }, 700);
+}
+
+function copyRepoUrl() {
+  const url = 'https://github.com/vtr-project/virtual-tactical-radio';
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(url);
+  } catch (e) {}
+  showToast('已复制仓库地址：' + url);
+}
+
+// Right Roster Drawer
+function renderRoster() {
+  const col = document.getElementById('rosterCol');
+  col.classList.toggle('collapsed', !state.rosterOpen);
+  const onlineUsers = state.users.filter(u => u.online);
+  document.getElementById('onlineCountTop').textContent = onlineUsers.length + ' 在线';
+
+  const list = state.rosterFilter === 'online' ? onlineUsers : state.users;
+  const isAdmin = state.role === 'admin';
+
+  col.innerHTML = `
+    <div class="col-header">
+      <span class="col-title">名册 (${onlineUsers.length}/${state.users.length})</span>
+      <div style="display:flex;gap:4px;">
+        <button class="btn-xs" style="${state.rosterFilter==='online'?'border-color:var(--accent);color:var(--accent);':''}" onclick="state.rosterFilter='online'; renderRoster();">仅在线</button>
+        <button class="btn-xs" style="${state.rosterFilter==='all'?'border-color:var(--accent);color:var(--accent);':''}" onclick="state.rosterFilter='all'; renderRoster();">全部</button>
+        <button class="btn-xs" onclick="toggleRoster()">✕</button>
+      </div>
+    </div>
+    <div class="roster-list">
+      ${list.map(u => `
+        <div class="user-row">
+          <div class="user-row-top">
+            <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+              <span class="dot ${u.online ? 'dot-green' : 'dot-gray'}"></span>
+              <strong style="font-size:13px;">${u.name}</strong>
+              ${u.muted ? '<span class="tag" style="background:var(--danger);color:#FFF;">禁言</span>' : ''}
+            </div>
+            ${isAdmin ? `<button class="btn-xs" onclick="state.expandedUserId = state.expandedUserId==='${u.id}' ? null : '${u.id}'; renderRoster();">管理</button>` : `<span style="font-size:11px;color:var(--text-dim);">[${u.role}]</span>`}
+          </div>
+          <div style="font-size:11px;color:var(--text-sub);margin-top:3px;display:flex;justify-content:space-between;">
+            <span>${u.ch}</span>
+            <span>${u.role}</span>
+          </div>
+          ${isAdmin && state.expandedUserId === u.id ? `
+            <div class="user-admin-bar">
+              <button class="btn-xs" onclick="showToast('已为 ${u.name} 授予「指挥官」身份')">授角</button>
+              <button class="btn-xs" onclick="toggleMuteUser('${u.id}')">${u.muted ? '解除禁言' : '禁言'}</button>
+              <button class="btn-xs" style="color:#FDA4AF;border-color:rgba(255,59,92,0.5);" onclick="showToast('已移出 ${u.name}（24小时）')">移出 24h</button>
+            </div>
+          ` : ''}
+        </div>
+      `).join('')}
+    </div>
+  `;
+}
+
+// Bottom Transceiver Dock
+function renderDock() {
+  const dock = document.getElementById('transceiverDock');
+  const txCh = state.channels.find(c => c.type === 'voice' && c.isTx);
+  const bcastCh = state.channels.find(c => c.id === state.activeBroadcastId);
+
+  dock.className = 'transceiver-dock' + (state.emergencyMute || state.safeOff ? ' state-danger' : (state.tempBorrow ? ' state-temp' : ''));
+
+  let badgeCls = 'dock-tx-indicator';
+  let badgeTxt = 'IDLE';
+  let targetTitle = '未选择发射频道';
+  let targetSub = '双击频道行上线';
+
+  if (state.emergencyMute) {
+    badgeCls += ' danger'; badgeTxt = 'MUTE';
+    targetTitle = '紧急静音已锁定'; targetSub = '按 F12 或点击右侧按钮恢复发射';
+  } else if (state.safeOff) {
+    badgeCls += ' danger'; badgeTxt = 'SAFE';
+    targetTitle = 'SAFE_OFF 安全断路'; targetSub = '检测到追踪丢失，请松开按键后恢复';
+  } else if (state.tempBorrow) {
+    badgeCls += ' temp'; badgeTxt = 'TEMP';
+    targetTitle = '临时借用 · 指挥频道'; targetSub = '松手后自动退出并切回原发射台';
+  } else if (bcastCh) {
+    badgeCls += ' bcast'; badgeTxt = 'BCAST';
+    targetTitle = bcastCh.name; targetSub = '独占广播模式 · 全员收听';
+  } else if (txCh) {
+    badgeCls += state.pttHeld ? ' tx-live' : ' tx';
+    badgeTxt = state.pttHeld ? '发射中' : 'TX';
+    targetTitle = txCh.name;
+    targetSub = state.pttHeld ? '正在向频道发射语音...' : '按住空格 / 手势 / 右侧按钮发言';
+  }
+
+  const bars = Array.from({length: 10}, (_, i) => {
+    const level = state.emergencyMute || state.safeOff ? 0 : (state.pttHeld || state.tempBorrow ? 8 : 2);
+    let cls = 'vu-bar';
+    if (i < level) cls += i < 6 ? ' on-g' : (i < 8 ? ' on-y' : ' on-r');
+    return `<div class="${cls}"></div>`;
+  }).join('');
+
+  dock.innerHTML = `
+    <div class="dock-tx-box">
+      <div class="${badgeCls}">${badgeTxt}</div>
+      <div>
+        <div style="font-size:15px;font-weight:700;">${targetTitle}</div>
+        <div style="font-size:11px;color:var(--text-sub);">${targetSub}</div>
+      </div>
+    </div>
+
+    <div class="dock-center">
+      <button class="btn-tactile" style="height:46px;" onclick="cycleTxChannel(-1)">◀ 上一台</button>
+      <button class="ptt-btn ${state.pttHeld ? 'active' : ''}"
+              ${state.emergencyMute || state.safeOff ? 'disabled' : ''}
+              onmousedown="setPtt(true)" onmouseup="setPtt(false)" onmouseleave="setPtt(false)">
+        ${state.pttHeld ? '● 正在发射 (松开结束)' : '按住手动 PTT (Space)'}
+      </button>
+      <button class="btn-tactile" style="height:46px;" onclick="cycleTxChannel(1)">下一台 ▶</button>
+      <div class="vu-meter" title="实时麦克风电平">${bars}</div>
+      <span class="mono" style="font-size:12px;color:var(--text-sub);min-width:44px;">${state.pttHeld || state.tempBorrow ? '-14dB' : '-56dB'}</span>
+    </div>
+
+    <button class="mute-kill-btn ${state.emergencyMute ? 'muted' : ''}" onclick="toggleEmergencyMute()">
+      ${state.emergencyMute ? '解除静音 (F12)' : '紧急静音 (F12)'}
+    </button>
+  `;
+}
+
+function setPtt(active) {
+  if (state.emergencyMute || state.safeOff) return;
+  if (state.pttHeld === active) return;
+  state.pttHeld = active;
+  renderDock();
+}
+
+function toggleEmergencyMute() {
+  state.emergencyMute = !state.emergencyMute;
+  if (state.emergencyMute) state.pttHeld = false;
+  showToast(state.emergencyMute ? '已触发紧急静音，发射已锁死' : '已解除紧急静音，恢复待机');
+  renderDock();
+}
+
+function toggleBgmPlay() { state.bgm.playing = !state.bgm.playing; renderWorkspace(); }
+function selectTrack(id) { state.bgm.currentTrackId = id; state.bgm.playing = true; state.bgm.progress = 0; renderWorkspace(); }
+function prevTrack() {
+  const idx = state.bgm.tracks.findIndex(t => t.id === state.bgm.currentTrackId);
+  selectTrack(state.bgm.tracks[(idx - 1 + state.bgm.tracks.length) % state.bgm.tracks.length].id);
+}
+function nextTrack() {
+  const idx = state.bgm.tracks.findIndex(t => t.id === state.bgm.currentTrackId);
+  selectTrack(state.bgm.tracks[(idx + 1) % state.bgm.tracks.length].id);
+}
+function addDemoTrack() {
+  const n = state.bgm.tracks.length + 1;
+  state.bgm.tracks.push({ id: 't' + Date.now(), title: `0${n}_New_Tactical_Track.ogg`, duration: '03:15', size: '4.4 MB', cached: true });
+  showToast('音频上传完成（100%）');
+  renderWorkspace();
+}
+function deleteTrack(id) {
+  state.bgm.tracks = state.bgm.tracks.filter(t => t.id !== id);
+  showToast('已删除曲目');
+  renderWorkspace();
+}
+
+let calibInterval = null;
+function startCalib(type) {
+  clearInterval(calibInterval);
+  state.vr.calibCountdown = { type, sec: 5 };
+  renderWorkspace();
+  calibInterval = setInterval(() => {
+    state.vr.calibCountdown.sec -= 1;
+    if (state.vr.calibCountdown.sec <= 0) {
+      clearInterval(calibInterval);
+      state.vr.calibCountdown = null;
+      showToast(type === 'pose' ? '手背姿势自动校准完成并已保存！' : '激光指向自动校准完成并已保存！');
+    }
+    renderWorkspace();
+  }, 1000);
+}
+
+function toggleMuteUser(id) {
+  const u = state.users.find(x => x.id === id);
+  if (!u) return;
+  u.muted = !u.muted;
+  showToast(u.muted ? `已禁言 ${u.name}` : `已解除 ${u.name} 禁言`);
+  renderRoster();
+}
+
+function curRoleToggleAdmin(roleId) {
+  const r = state.adminRoles.find(x => x.id === roleId);
+  if (r) { r.isAdmin = !r.isAdmin; renderWorkspace(); }
+}
+function toggleRoleChannel(roleId, chId) {
+  const r = state.adminRoles.find(x => x.id === roleId);
+  if (!r) return;
+  if (r.channels.includes(chId)) r.channels = r.channels.filter(id => id !== chId);
+  else r.channels.push(chId);
+  renderWorkspace();
+}
+function removeRoleMember(roleId, name) {
+  const r = state.adminRoles.find(x => x.id === roleId);
+  if (r) { r.members = r.members.filter(m => m !== name); showToast(`已从「${r.name}」移除 ${name}`); renderWorkspace(); }
+}
+
+function openAccountModal() {
+  const box = document.getElementById('modalBox');
+  box.innerHTML = `
+    <div class="card-title"><span>账号与连接管理</span><button class="btn-xs" onclick="closeModal()">✕</button></div>
+    <div style="font-size:13px;color:var(--text-sub);">服务器: <span class="mono" style="color:var(--text-main);">wss://vtr.milsim.local:8443</span></div>
+    <div style="font-size:13px;color:var(--text-sub);">登录方式: <span style="color:var(--rx);">永久账号（呼号：${document.getElementById('callsignDisplay').textContent}）</span></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;">
+      <button class="btn-tactile" onclick="showToast('修改密码不会踢掉已登录设备'); closeModal();">修改密码</button>
+      <button class="btn-tactile danger" onclick="showToast('已模拟退出登录流程'); closeModal();">退出登录</button>
+    </div>
+  `;
+  document.getElementById('modalBackdrop').classList.add('open');
+}
+
+function openNewChannelModal() {
+  const box = document.getElementById('modalBox');
+  box.innerHTML = `
+    <div class="card-title"><span>新建战术频道</span><button class="btn-xs" onclick="closeModal()">✕</button></div>
+    <div>
+      <div style="font-size:12px;color:var(--text-sub);margin-bottom:4px;">频道名称</div>
+      <input type="text" id="newChName" placeholder="例如：装甲分队 / 医疗频道">
+    </div>
+    <div>
+      <div style="font-size:12px;color:var(--text-sub);margin-bottom:4px;">频道类型</div>
+      <select id="newChType">
+        <option value="voice">语音频道（多听单发）</option>
+        <option value="broadcast">广播频道（独占模式）</option>
+      </select>
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
+      <button class="btn-tactile" onclick="closeModal()">取消</button>
+      <button class="btn-tactile primary" onclick="confirmCreateChannel()">创建频道</button>
+    </div>
+  `;
+  document.getElementById('modalBackdrop').classList.add('open');
+}
+
+function confirmCreateChannel() {
+  const name = document.getElementById('newChName').value.trim();
+  const type = document.getElementById('newChType').value;
+  if (!name) { showToast('请输入频道名称'); return; }
+  state.channels.push({
+    id: 'ch-' + Date.now(), type, name, restricted: false, cap: 30,
+    desc: '管理员新建频道', boundBroadcast: null, locked: false, joined: false, isTx: false, pan: 'C', expanded: true, members: []
+  });
+  closeModal();
+  renderAll();
+  showToast('已创建频道：' + name);
+}
+
+function closeModal() { document.getElementById('modalBackdrop').classList.remove('open'); }
+
+window.addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'INPUT') return;
+  if (e.code === 'Space' && !e.repeat) { e.preventDefault(); setPtt(true); }
+  if (e.code === 'F12') { e.preventDefault(); toggleEmergencyMute(); }
+  if (e.key === '[') cycleTxChannel(-1);
+  if (e.key === ']') cycleTxChannel(1);
+});
+window.addEventListener('keyup', (e) => { if (e.code === 'Space') setPtt(false); });
+
+function renderAll() {
+  renderNav();
+  renderWorkspace();
+  renderRoster();
+  renderDock();
+}
+renderAll();
+</script>
+</body>
+</html>

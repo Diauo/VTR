@@ -54,7 +54,7 @@ API_SECRET = os.environ.get("VTR_API_SECRET", "")
 DB_PATH = os.environ.get("VTR_DB", "/var/lib/vtr/vtr.db")
 TOKEN_TTL = int(os.environ.get("VTR_MEDIA_TTL", "1800"))          # 媒体凭证 30 分钟
 SESSION_TTL = int(os.environ.get("VTR_SESSION_TTL", "300"))     # 会话存活 = 心跳容错窗口（5 分钟），不是登录有效期
-ADMIN_PASSWORD = os.environ.get("VTR_ADMIN_PASSWORD", "")
+# 统一身份与权限表（旧独立管理员口令入口已移除）
 CALLSIGN_MAX = 16
 
 app = FastAPI(title="VTR Control Service", docs_url=None, redoc_url=None)
@@ -151,12 +151,31 @@ def lk_delete_room(room: str) -> bool:
 
 
 # ---------------------------------------------------------------- DB
+_db_dir_ready = False
+
+
 def db() -> sqlite3.Connection:
-    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+    global _db_dir_ready
+    if not _db_dir_ready:
+        os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
+        _db_dir_ready = True
     c = sqlite3.connect(DB_PATH, timeout=10)
     c.row_factory = sqlite3.Row
-    c.execute("PRAGMA journal_mode=WAL")
+    c.execute("PRAGMA busy_timeout=10000")
+    c.execute("PRAGMA synchronous=NORMAL")
     return c
+
+
+@contextmanager
+def read_db():
+    """只读或轻量心跳读取：不遍历全表重算 recipe_versions；仅在确实触发写入（如 15s 心跳）时提交。"""
+    c = db()
+    try:
+        yield c
+        if c.in_transaction:
+            c.commit()
+    finally:
+        c.close()
 
 
 @contextmanager
@@ -164,13 +183,15 @@ def tx():
     c = db()
     try:
         yield c
-        # Persist revisions at every committed mutation, including admin changes
-        # between polls. Token renewal and last_seen never enter the fingerprint.
-        for session in c.execute("SELECT * FROM sessions").fetchall():
-            recipe_version(c, session)
         c.commit()
     finally:
         c.close()
+
+
+def sync_all_recipe_versions(c: sqlite3.Connection) -> None:
+    """仅在管理员变更频道绑定/角色权限/禁言等全局配置后调用，持久化受影响会话的配方版本。"""
+    for session in c.execute("SELECT * FROM sessions").fetchall():
+        recipe_version(c, session)
 
 
 SCHEMA = """
@@ -228,10 +249,21 @@ CREATE TABLE IF NOT EXISTS person_mutes(
   subject TEXT PRIMARY KEY, at REAL NOT NULL, by TEXT DEFAULT '');
                                                -- 用户级禁言：user_id 或 dev:<指纹>，全局生效
 CREATE INDEX IF NOT EXISTS idx_session_channels_channel ON session_channels(channel_id);
+CREATE INDEX IF NOT EXISTS idx_role_members_user ON role_members(user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_last_seen ON sessions(last_seen);
+CREATE INDEX IF NOT EXISTS idx_sessions_device_fp ON sessions(device_fp);
+CREATE INDEX IF NOT EXISTS idx_channel_roles_role ON channel_roles(role_id);
+CREATE INDEX IF NOT EXISTS idx_user_devices_user ON user_devices(user_id);
+CREATE INDEX IF NOT EXISTS idx_credentials_kind_secret ON credentials(kind, secret);
 CREATE TABLE IF NOT EXISTS admin_sessions(sid TEXT PRIMARY KEY, expires REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS audio(
   id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, name TEXT NOT NULL,
   hash TEXT NOT NULL, size INTEGER NOT NULL, created_at REAL NOT NULL);
+-- 索引必须建在表之后：空库初始化时 SCHEMA 按字面顺序执行，
+-- 提前建索引会报 "no such table: main.audio"，新库/临时库直接起不来。
+CREATE INDEX IF NOT EXISTS idx_audio_channel ON audio(channel_id);
+CREATE INDEX IF NOT EXISTS idx_audio_hash ON audio(hash);
 CREATE TABLE IF NOT EXISTS playback(
   channel_id TEXT PRIMARY KEY, asset_id TEXT, started_at REAL, offset_ms INTEGER DEFAULT 0,
   loop INTEGER DEFAULT 0, by TEXT, updated_at REAL);
@@ -349,15 +381,34 @@ def migrate(c: sqlite3.Connection, bootstrap_roles: bool = True) -> None:
         c.execute("INSERT INTO settings(k,v) VALUES('schema_person_mutes_global','1')")
 
 
-def backup_db() -> None:
-    if os.path.isfile(DB_PATH):
-        with sqlite3.connect(DB_PATH) as source, sqlite3.connect(DB_PATH + ".bak-" + str(time.time_ns())) as dest:
-            source.backup(dest)
+def backup_db(keep: int = 5) -> None:
+    if not os.path.isfile(DB_PATH):
+        return
+    with sqlite3.connect(DB_PATH) as source, sqlite3.connect(DB_PATH + ".bak-" + str(time.time_ns())) as dest:
+        source.backup(dest)
+    db_dir = os.path.dirname(DB_PATH) or "."
+    prefix = os.path.basename(DB_PATH) + ".bak-"
+    try:
+        backups = sorted(
+            (os.path.join(db_dir, f) for f in os.listdir(db_dir) if f.startswith(prefix)),
+            reverse=True,
+        )
+        for stale in backups[keep:]:
+            try:
+                os.remove(stale)
+            except OSError:
+                pass
+    except OSError:
+        pass
 
 
 def init_db(bootstrap_roles: bool = True) -> None:
+    global _db_dir_ready
+    os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
+    _db_dir_ready = True
     backup_db()
     with tx() as c:
+        c.execute("PRAGMA journal_mode=WAL")
         c.executescript(SCHEMA)
         migrate(c, bootstrap_roles=bootstrap_roles)
         if not c.execute("SELECT 1 FROM settings WHERE k='defaults_ready'").fetchone():
@@ -427,11 +478,16 @@ def retire_device(c: sqlite3.Connection, fp: str, user_id: str) -> None:
 
 
 def claim_device_user(c: sqlite3.Connection, fp: str, callsign: str):
-    """同一指纹只延续同一个临时用户；已转正/失效的绑定先退役，再建新的临时身份。"""
+    """同一指纹只延续同一个临时用户；已禁用的临时用户直接拒绝（防绕过），已转正的绑定退役后再建新临时身份。"""
     dev = c.execute("SELECT * FROM user_devices WHERE fp_hash=?", (fp,)).fetchone()
     if dev:
-        user = c.execute("SELECT * FROM users WHERE id=? AND status='active'", (dev["user_id"],)).fetchone()
+        user = c.execute("SELECT * FROM users WHERE id=?", (dev["user_id"],)).fetchone()
+        if user and user["status"] != "active":
+            raise HTTPException(403, "账号已禁用")
         if user and user["kind"] == "temp":
+            ban = c.execute("SELECT * FROM bans WHERE subject=? AND until>?", (user["id"], now())).fetchone()
+            if ban:
+                raise HTTPException(403, f"你已被移出本次行动，{int((ban['until']-now())/3600+1)} 小时后可再次加入")
             c.execute("UPDATE user_devices SET last_seen=? WHERE fp_hash=?", (now(), fp))
             c.execute("UPDATE device_history SET last_seen=? WHERE fp_hash=? AND user_id=?",
                       (now(), fp, user["id"]))
@@ -610,13 +666,6 @@ def permissions_for(c: sqlite3.Connection, user_id: str | None, channel: sqlite3
             "transmit": can_transmit(c, s, channel), "manage": is_admin_user(c, user_id)}
 
 
-def has_sys(c: sqlite3.Connection, user_id: str | None, perm: str) -> bool:
-    if user_id is None:
-        return False
-    return c.execute("SELECT 1 FROM sys_perms WHERE user_id=? AND perm=?",
-                     (user_id, perm)).fetchone() is not None
-
-
 def channel_online(c: sqlite3.Connection) -> dict[str, int]:
     """各频道在线会话数（只算未过期的会话）。"""
     rows = c.execute(
@@ -628,16 +677,28 @@ def channel_online(c: sqlite3.Connection) -> dict[str, int]:
 
 def visible_channels(c: sqlite3.Connection, user_id: str | None) -> list[dict]:
     counts = channel_online(c)
+    is_adm = is_admin_user(c, user_id)
+    u_roles = user_roles(c, user_id)
+    role_map: dict[str, list[str]] = {}
+    for row in c.execute("SELECT channel_id, role_id FROM channel_roles ORDER BY role_id").fetchall():
+        role_map.setdefault(row["channel_id"], []).append(row["role_id"])
     out = []
     for ch in c.execute("SELECT * FROM channels ORDER BY kind DESC, priority DESC, name").fetchall():
-        p = permissions_for(c, user_id, ch)
+        c_roles = role_map.get(ch["id"], [])
+        if is_adm:
+            allowed = True
+        elif ch["kind"] == "broadcast":
+            allowed = bool(u_roles) and bool(u_roles & set(c_roles))
+        else:
+            allowed = not c_roles or bool(u_roles & set(c_roles))
+        p = {"listen": allowed, "transmit": allowed, "manage": is_adm}
         out.append({"id": ch["id"], "name": ch["name"], "kind": ch["kind"],
                     "access": ch["access"], "priority": ch["priority"],
                     "tags": json.loads(ch["tags"] or "[]"), "description": ch["description"],
                     "softLimit": ch["soft_limit"], "online": counts.get(ch["id"], 0),
-                    "permissions": p, "roleIds": channel_role_ids(c, ch["id"]),
+                    "permissions": p, "roleIds": c_roles,
                     "bindings": json.loads(ch["bindings"] or "[]"),
-                    "canEnter": p["listen"], "canTransmit": p["transmit"]})
+                    "canEnter": allowed, "canTransmit": allowed})
     return out
 
 
@@ -651,21 +712,24 @@ def subject_sessions(c: sqlite3.Connection, target: sqlite3.Row) -> list[sqlite3
 
 
 def invalidate_sessions(c: sqlite3.Connection, rows) -> None:
+    to_remove: list[tuple[str, str]] = []
     for row in rows:
-        # Include derived binding rooms, which are not session_channels members.
-        for ch in c.execute("SELECT id FROM channels").fetchall():
-            lk_remove(ch["id"], row["identity"])
-        for table in ("session_channels", "session_mutes", "sessions"):
+        for cid in media_rooms(c, row["sid"]):
+            to_remove.append((cid, row["identity"]))
+        for table in ("session_channels", "session_mutes", "recipe_versions", "sessions"):
             c.execute(f"DELETE FROM {table} WHERE sid=?", (row["sid"],))
-    # Invalidations must survive the HTTP 401 raised by the caller.
+    # Invalidations must survive the HTTP 401 raised by the caller; commit before external LiveKit calls.
     c.commit()
+    for cid, ident in to_remove:
+        lk_remove(cid, ident)
 
 
 def get_session(c: sqlite3.Connection, sid: str) -> sqlite3.Row:
     s = c.execute("SELECT * FROM sessions WHERE sid=?", (sid,)).fetchone()
     if not s:
         raise HTTPException(401, "会话不存在或已失效")
-    if s["last_seen"] + SESSION_TTL <= now():
+    t = now()
+    if s["last_seen"] + SESSION_TTL <= t:
         invalidate_sessions(c, [s])
         raise HTTPException(401, "会话已过期")
     mode = s["auth_mode"]
@@ -687,16 +751,19 @@ def get_session(c: sqlite3.Connection, sid: str) -> sqlite3.Row:
             invalidate_sessions(c, rows)
             raise HTTPException(401, "凭据已撤销")
     if c.execute("SELECT 1 FROM bans WHERE subject IN (?,?) AND until>?",
-                 (mute_subject(s), s["identity"], now())).fetchone():
+                 (mute_subject(s), s["identity"], t)).fetchone():
         invalidate_sessions(c, subject_sessions(c, s))
         raise HTTPException(401, "主体已封禁")
-    c.execute("UPDATE sessions SET last_seen=? WHERE sid=?", (now(), sid))
-    return reload_session(c, sid)
+    # 节流心跳落盘：SESSION_TTL=300s，每 15s 才写一次 last_seen，使 95%+ 读轮询完全免写锁。
+    if t - s["last_seen"] >= 15:
+        c.execute("UPDATE sessions SET last_seen=? WHERE sid=?", (t, sid))
+        return reload_session(c, sid)
+    return s
 
 
-def checked_media_token(c, sid, cid, publish=False, source=None):
+def checked_media_token(c, sid, cid, publish=False, source=None, prewarm=False, session=None):
     """Recheck current authority immediately before every client token signature."""
-    s = get_session(c, sid)
+    s = session if session is not None else get_session(c, sid)
     member_id = source or cid
     if not is_member(c, sid, member_id):
         raise HTTPException(403, "频道成员关系已解除")
@@ -709,7 +776,8 @@ def checked_media_token(c, sid, cid, publish=False, source=None):
             raise HTTPException(403, "广播绑定已解除")
         publish = False
     else:
-        publish = bool(publish and s["tx_channel_id"] == cid
+        can_pub_room = (s["tx_channel_id"] == cid) or (prewarm and ch["kind"] == "voice")
+        publish = bool(publish and can_pub_room
                        and permissions_for(c, s["user_id"], ch)["transmit"] and not is_muted(c, s))
     return media_token(cid, s["identity"], s["callsign"], publish)
 
@@ -826,7 +894,9 @@ def recipe_version(c, s):
              "permissions": [permissions_for(c, s["user_id"], r) for r in rows]}
     fingerprint = json.dumps(state, sort_keys=True)
     old = c.execute("SELECT * FROM recipe_versions WHERE sid=?", (s["sid"],)).fetchone()
-    version = 1 if old is None else old["version"] + (old["fingerprint"] != fingerprint)
+    if old is not None and old["fingerprint"] == fingerprint:
+        return old["version"]
+    version = 1 if old is None else old["version"] + 1
     c.execute("INSERT OR REPLACE INTO recipe_versions VALUES(?,?,?)", (s["sid"], fingerprint, version))
     return version
 
@@ -853,7 +923,7 @@ def reload_session(c: sqlite3.Connection, sid: str) -> sqlite3.Row:
     return c.execute("SELECT * FROM sessions WHERE sid=?", (sid,)).fetchone()
 
 
-def build_recipe(c: sqlite3.Connection, s: sqlite3.Row) -> dict:
+def build_recipe(c: sqlite3.Connection, s: sqlite3.Row, prewarm: bool = False) -> dict:
     """按当前多频道成员关系生成客户端配方。
 
     talk     —— 唯一主频道（可能为 null）
@@ -877,7 +947,7 @@ def build_recipe(c: sqlite3.Connection, s: sqlite3.Row) -> dict:
         allowed = bool(permissions_for(c, s["user_id"], bc)["transmit"]) and not muted
         talk = {"channelId": bc["id"], "name": bc["name"], "kind": bc["kind"],
                 "talkAllowed": allowed, "muted": muted,
-                "token": checked_media_token(c, s["sid"], bc["id"], allowed)}
+                "token": checked_media_token(c, s["sid"], bc["id"], allowed, session=s)}
         return {"version": recipe_version(c, s), "txChannelId": bc["id"],
                 "talk": talk, "listen": [], "bindings": [], "channels": [bc["id"]],
                 "exclusive": True, "muted": muted}
@@ -896,7 +966,7 @@ def build_recipe(c: sqlite3.Connection, s: sqlite3.Row) -> dict:
             bound_ids.add(bid)
             bindings.append({"channelId": bc["id"], "name": bc["name"],
                              "priority": bc["priority"],
-                             "token": checked_media_token(c, s["sid"], bc["id"], source=ch["id"])})
+                             "token": checked_media_token(c, s["sid"], bc["id"], source=ch["id"], session=s)})
 
     talk, listen = None, []
     for ch in rows:
@@ -904,13 +974,20 @@ def build_recipe(c: sqlite3.Connection, s: sqlite3.Row) -> dict:
             allowed = bool(permissions_for(c, s["user_id"], ch)["transmit"]) and not muted
             talk = {"channelId": ch["id"], "name": ch["name"], "kind": ch["kind"],
                     "talkAllowed": allowed, "muted": muted,
-                    "token": checked_media_token(c, s["sid"], ch["id"], allowed)}
+                    "token": checked_media_token(c, s["sid"], ch["id"], allowed, session=s)}
         elif ch["id"] in bound_ids:
             continue          # 已作为绑定广播下发，避免重复订阅
         else:
-            listen.append({"channelId": ch["id"], "name": ch["name"], "kind": ch["kind"],
-                           "priority": ch["priority"], "talkAllowed": False, "muted": muted,
-                           "token": checked_media_token(c, s["sid"], ch["id"])})
+            # 启用 prewarm 时，已加入且有发射权、未禁言的语音频道提前签发可发布凭证，
+            # 客户端保持静音预发布轨道；后续在这些频道间切发射目标无需重连 WebRTC。
+            prewarm_pub = (prewarm and ch["kind"] == "voice"
+                           and bool(permissions_for(c, s["user_id"], ch)["transmit"]) and not muted)
+            item = {"channelId": ch["id"], "name": ch["name"], "kind": ch["kind"],
+                    "priority": ch["priority"], "talkAllowed": False, "muted": muted,
+                    "token": checked_media_token(c, s["sid"], ch["id"], prewarm_pub, prewarm=prewarm_pub, session=s)}
+            if prewarm_pub:
+                item["prewarmPublish"] = True
+            listen.append(item)
 
     return {"version": recipe_version(c, s), "txChannelId": tx_id,
             "talk": talk, "listen": listen, "bindings": bindings,
@@ -962,6 +1039,7 @@ class UserCreateIn(BaseModel):
 class ChannelRefIn(BaseModel):
     sid: str
     channel_id: str
+    prewarm: bool = False
 
 
 class SelectIn(ChannelRefIn):
@@ -1034,7 +1112,7 @@ class MoveIn(BaseModel):
 # ---------------------------------------------------------------- 会话与认证
 @app.get("/healthz")
 def healthz():
-    with tx() as c:
+    with read_db() as c:
         n = c.execute("SELECT COUNT(*) c FROM channels").fetchone()["c"]
     return {"ok": True, "channels": n, "ttl": TOKEN_TTL}
 
@@ -1049,7 +1127,7 @@ def server_info_data(c):
 
 @app.get("/api/server/info")
 def server_info():
-    with tx() as c:
+    with read_db() as c:
         return server_info_data(c)
 
 
@@ -1075,12 +1153,8 @@ def join(body: JoinIn, request: Request):
         elif body.mode == "token":
             if not body.token:
                 raise HTTPException(400, "缺少 Token")
-            row = c.execute("SELECT * FROM credentials WHERE kind='token'").fetchall()
-            hit = None
-            for r in row:
-                if hmac.compare_digest(r["secret"], hashlib.sha256(body.token.encode()).hexdigest()):
-                    hit = r
-                    break
+            digest = hashlib.sha256(body.token.encode()).hexdigest()
+            hit = c.execute("SELECT * FROM credentials WHERE kind='token' AND secret=?", (digest,)).fetchone()
             if not hit:
                 raise HTTPException(403, "Token 无效")
             if hit["expires_at"] is not None and hit["expires_at"] <= now():
@@ -1114,15 +1188,14 @@ def join(body: JoinIn, request: Request):
             user_id, name = user["id"], user["name"]
             callsign = norm_callsign(body.callsign or name)
 
-        # 封禁：认证用户按 user_id；匿名按 MAC+硬件序列号组合指纹（D24）
+        # 封禁：同时检查 user_id 与 dev:<fp>（避免匿名先建临时号导致 dev:<fp> 封禁分支不可达）。
+        ban = None
         if user_id:
             ban = c.execute("SELECT * FROM bans WHERE subject=? AND until>?",
                             (user_id, now())).fetchone()
-        elif device_fp:
+        if not ban and device_fp:
             ban = c.execute("SELECT * FROM bans WHERE subject=? AND until>?",
                             ("dev:" + device_fp, now())).fetchone()
-        else:
-            ban = None
         if ban:
             raise HTTPException(403, f"你已被移出本次行动，{int((ban['until']-now())/3600+1)} 小时后可再次加入")
 
@@ -1256,22 +1329,41 @@ def change_password(body: PasswordIn, request: Request):
             raise HTTPException(403, "当前密码不正确")
         if len(body.new_password or "") < 6:
             raise HTTPException(400, "新密码至少 6 位")
+        new_hash = hash_password(body.new_password)
         c.execute("UPDATE credentials SET secret=?, created_at=? WHERE user_id=? AND kind='password'",
-                  (hash_password(body.new_password), now(), user_id))
+                  (new_hash, now(), user_id))
+        # 保留当前在线会话：同步更新当前会话记录的凭据摘要，防止下一次心跳被 get_session 误判为「凭据已撤销」。
+        c.execute("UPDATE sessions SET credential_secret=? WHERE sid=? AND auth_mode='account'",
+                  (new_hash, session["sid"]))
         return {"ok": True}
 
 
 @app.get("/api/presence")
 def presence(sid: str):
-    """软件层在线名单：身份、角色、所在频道、状态。LiveKit 不参与。"""
-    with tx() as c:
+    """软件层在线名单：身份、角色、所在频道、状态。批量查询消除 N+1，LiveKit 不参与。"""
+    with read_db() as c:
         get_session(c, sid)
         cutoff = now() - SESSION_TTL
+        # 5 条常量级批量查询替代原先的 O(U + S) 次逐行查询。
+        user_roles_map: dict[str, list[dict]] = {}
+        for r in c.execute(
+            "SELECT rm.user_id, r.id, r.name, r.is_admin FROM role_members rm "
+            "JOIN roles r ON r.id = rm.role_id ORDER BY r.is_admin DESC, r.name, r.id"
+        ).fetchall():
+            user_roles_map.setdefault(r["user_id"], []).append(
+                {"id": r["id"], "name": r["name"], "is_admin": bool(r["is_admin"])}
+            )
+        muted_subjects = {r["subject"] for r in c.execute("SELECT subject FROM person_mutes").fetchall()}
+        ch_kinds = {r["id"]: r["kind"] for r in c.execute("SELECT id, kind FROM channels").fetchall()}
+        sc_map: dict[str, list[str]] = {}
+        for r in c.execute("SELECT sid, channel_id FROM session_channels ORDER BY joined_at").fetchall():
+            sc_map.setdefault(r["sid"], []).append(r["channel_id"])
+
         out: dict[str, dict] = {}
         for u in c.execute("SELECT id,name,kind,status FROM users").fetchall():
             out[u["id"]] = {"userId": u["id"], "name": u["name"], "kind": u["kind"],
                             "online": False, "sessions": 0, "channels": [], "txChannelId": None,
-                            "identities": [], "state": "offline", "roles": roles_for(c, u["id"])}
+                            "identities": [], "state": "offline", "roles": user_roles_map.get(u["id"], [])}
         rows = c.execute("SELECT * FROM sessions WHERE last_seen > ? ORDER BY last_seen DESC",
                          (cutoff,)).fetchall()
         for s in rows:
@@ -1285,19 +1377,18 @@ def presence(sid: str):
             entry["sessions"] += 1
             if s["identity"] not in entry["identities"]:
                 entry["identities"].append(s["identity"])
-            chans = [r["channel_id"] for r in c.execute(
-                "SELECT channel_id FROM session_channels WHERE sid=? ORDER BY joined_at", (s["sid"],))]
-            entry["channels"] = sorted(set(entry["channels"]) | set(chans))
+            chans = sc_map.get(s["sid"], [])
+            if chans:
+                entry["channels"] = sorted(set(entry["channels"]) | set(chans))
             if s["tx_channel_id"]:
                 entry["txChannelId"] = s["tx_channel_id"]
-            if is_muted(c, s):
+            if mute_subject(s) in muted_subjects:
                 entry["state"] = "muted"
             elif entry["state"] in ("offline", "idle", "listening"):
                 entry["state"] = "transmitting" if s["tx_channel_id"] else ("listening" if chans else "idle")
         for entry in out.values():
             if entry["txChannelId"] and entry["state"] == "transmitting":
-                kind = c.execute("SELECT kind FROM channels WHERE id=?", (entry["txChannelId"],)).fetchone()
-                if kind and kind["kind"] == "broadcast":
+                if ch_kinds.get(entry["txChannelId"]) == "broadcast":
                     entry["state"] = "broadcasting"
         return {"users": list(out.values())}
 
@@ -1307,14 +1398,18 @@ def leave(body: LeaveIn | None = None, sid: str | None = None):
     s = body.sid if body else sid
     if not s:
         raise HTTPException(400, "缺少 sid")
+    to_remove: list[tuple[str, str]] = []
     with tx() as c:
         row = c.execute("SELECT * FROM sessions WHERE sid=?", (s,)).fetchone()
         if row:
-            for ch in c.execute("SELECT id FROM channels").fetchall():
-                lk_remove(ch["id"], row["identity"])
+            to_remove = [(cid, row["identity"]) for cid in media_rooms(c, s)]
             c.execute("DELETE FROM session_channels WHERE sid=?", (s,))
             c.execute("DELETE FROM session_mutes WHERE sid=?", (s,))
+            c.execute("DELETE FROM recipe_versions WHERE sid=?", (s,))
             c.execute("DELETE FROM sessions WHERE sid=?", (s,))
+    # 在 SQLite 事务提交之后再调用外部 LiveKit RemoveParticipant，避免网络耗时卡死写锁。
+    for cid, ident in to_remove:
+        lk_remove(cid, ident)
     return {"ok": True}
 
 
@@ -1342,7 +1437,7 @@ def select_channel(body: SelectIn):
             set_tx(c, s["sid"], ch["id"] if can_tx else None)
             if replace:
                 clear_other_channels(c, s, ch["id"])
-            out = build_recipe(c, reload_session(c, s["sid"]))
+            out = build_recipe(c, reload_session(c, s["sid"]), prewarm=body.prewarm)
         return out
 
 
@@ -1363,7 +1458,7 @@ def join_channel(body: ChannelRefIn):
                 enter_broadcast_exclusive(c, s, ch)
             else:
                 add_member(c, s["sid"], ch["id"])
-            out = build_recipe(c, reload_session(c, s["sid"]))
+            out = build_recipe(c, reload_session(c, s["sid"]), prewarm=body.prewarm)
         out.update({"ok": True, "already": already})
         return out
 
@@ -1385,28 +1480,28 @@ def leave_channel(body: ChannelRefIn):
                                 (s["sid"], ch["id"])).rowcount > 0
             if s["tx_channel_id"] == ch["id"]:
                 set_tx(c, s["sid"], None)
-            out = build_recipe(c, reload_session(c, s["sid"]))
+            out = build_recipe(c, reload_session(c, s["sid"]), prewarm=body.prewarm)
         out.update({"ok": True, "left": removed})
         return out
 
 
 @app.get("/api/session/recipe")
-def my_recipe(sid: str):
+def my_recipe(sid: str, prewarm: bool = False):
     """Refresh checked media credentials without changing channel relationships."""
-    with tx() as c:
-        return build_recipe(c, get_session(c, sid))
+    with read_db() as c:
+        return build_recipe(c, get_session(c, sid), prewarm=prewarm)
 
 
 @app.get("/api/session/channels")
 def my_channels(sid: str):
     """只返回当前会话已加入的频道，以及发射频道和禁言状态。"""
-    with tx() as c:
+    with read_db() as c:
         return session_state(c, get_session(c, sid))
 
 
 @app.get("/api/session/roles")
 def my_roles(sid: str):
-    with tx() as c:
+    with read_db() as c:
         return roles_for(c, get_session(c, sid)["user_id"])
 
 
@@ -1681,7 +1776,7 @@ def playback_action(cid: str, action: str, sid: str):
 
 @app.get("/api/channels")
 def list_channels(sid: str):
-    with tx() as c:
+    with read_db() as c:
         s = get_session(c, sid)
         return {"channels": visible_channels(c, s["user_id"])}
 
@@ -1719,7 +1814,7 @@ def is_admin(request: Request, sid: str | None = None) -> bool:
     handle = request.headers.get("x-vtr-admin") or request.cookies.get("vtr_admin") or request.query_params.get("sid") or sid
     if not handle:
         return False
-    with tx() as c:
+    with read_db() as c:
         legacy = c.execute("SELECT * FROM admin_sessions WHERE sid=? AND expires>?", (handle, now())).fetchone()
         if legacy:
             started = float(c.execute("SELECT v FROM settings WHERE k='admin_transition_started'").fetchone()["v"])
@@ -1793,6 +1888,7 @@ def role_access_change(c):
     before = {s["sid"]: media_rooms(c, s["sid"]) for s in sessions}
     yield
     prune_channel_members(c)
+    sync_all_recipe_versions(c)
     removed = {}
     try:
         for s in sessions:
@@ -1832,7 +1928,7 @@ def protect_last_admin_role(c, role: dict) -> None:
 @app.get("/api/roles")
 def list_roles(request: Request):
     require_admin(request)
-    with tx() as c:
+    with read_db() as c:
         return [role_data(c, r["id"]) for r in c.execute("SELECT id FROM roles ORDER BY name,id").fetchall()]
 
 
@@ -1970,6 +2066,7 @@ def admin_mute(body: MuteIn, request: Request):
                       (subject, now(), admin["callsign"]))
         else:
             c.execute("DELETE FROM person_mutes WHERE subject=?", (subject,))
+        sync_all_recipe_versions(c)
 
         tx_id = target["tx_channel_id"]
         rooms = session_channels(c, target["sid"])
@@ -2043,7 +2140,7 @@ def admin_patch_channel(cid: str, body: dict, request: Request):
                 raise HTTPException(409, "请先让所有成员退出频道，再修改频道类型")
             if kind == "broadcast" and json.loads(ch["bindings"]) and "bindings" not in patch:
                 raise HTTPException(400, "请先清空频道绑定，再改为广播频道")
-        if kind == "broadcast" and "bindings" in patch:
+        if kind == "broadcast" and patch.get("bindings"):
             raise HTTPException(400, "广播频道不允许绑定")
         sessions = c.execute("SELECT * FROM sessions").fetchall()
         before = {s["sid"]: media_rooms(c, s["sid"]) for s in sessions}
@@ -2061,6 +2158,7 @@ def admin_patch_channel(cid: str, body: dict, request: Request):
                 raise HTTPException(400, "广播频道必须指定准入角色，且当前没有管理角色可用")
             c.execute("INSERT OR IGNORE INTO channel_roles VALUES(?,?)", (cid, fallback))
         prune_channel_members(c)
+        sync_all_recipe_versions(c)
         removed = {}
         try:
             for session in sessions:
@@ -2082,11 +2180,10 @@ def admin_delete_channel(cid: str, request: Request):
         ch = c.execute("SELECT * FROM channels WHERE id=?", (cid,)).fetchone()
         if not ch:
             raise HTTPException(404, "频道不存在")
-        for row in c.execute("SELECT id FROM channels WHERE bindings LIKE ?", (f"%{cid}%",)).fetchall():
+        for row in c.execute("SELECT id, bindings FROM channels WHERE bindings LIKE ?", (f"%{cid}%",)).fetchall():
+            updated_bindings = [b for b in json.loads(row["bindings"] or "[]") if b != cid]
             c.execute("UPDATE channels SET bindings=? WHERE id=?",
-                      (json.dumps([b for b in json.loads(
-                          c.execute("SELECT bindings FROM channels WHERE id=?", (row["id"],)).fetchone()["bindings"])
-                          if b != cid]), row["id"]))
+                      (json.dumps(updated_bindings), row["id"]))
         c.execute("DELETE FROM channels WHERE id=?", (cid,))
         c.execute("DELETE FROM channel_roles WHERE channel_id=?", (cid,))
         c.execute("DELETE FROM session_channels WHERE channel_id=?", (cid,))
@@ -2094,6 +2191,7 @@ def admin_delete_channel(cid: str, request: Request):
         # 用户级禁言不随频道删除；person_mutes 没有 channel_id 维度
         c.execute("UPDATE sessions SET tx_channel_id=NULL, channel_id=NULL, tx_scopes='[]' "
                   "WHERE tx_channel_id=?", (cid,))
+        sync_all_recipe_versions(c)
         # 删广播频道连带清曲库：playback 与 audio 行、以及不再被任何频道引用的音频文件。
         purged: list[str] = []
         if ch["kind"] == "broadcast":
@@ -2190,31 +2288,56 @@ def admin_login(body: dict, request: Request):
 @app.get("/api/admin/state")
 def admin_state(request: Request):
     require_admin(request)
-    with tx() as c:
+    with read_db() as c:
+        cutoff = now() - SESSION_TTL
+        # 批量加载替代原先的 O(U + C + S) 逐行子查询，同时过滤过期在线会话。
+        dev_map: dict[str, list[str]] = {}
+        for r in c.execute("SELECT user_id, fp_hash FROM user_devices").fetchall():
+            dev_map.setdefault(r["user_id"], []).append(r["fp_hash"])
+        for r in c.execute("SELECT user_id, fp_hash FROM device_history").fetchall():
+            lst = dev_map.setdefault(r["user_id"], [])
+            if r["fp_hash"] not in lst:
+                lst.append(r["fp_hash"])
+        last_seen_map = {
+            r["user_id"]: r["ls"]
+            for r in c.execute("SELECT user_id, MAX(last_seen) AS ls FROM sessions WHERE user_id IS NOT NULL GROUP BY user_id").fetchall()
+        }
+        user_roles_map: dict[str, list[dict]] = {}
+        for r in c.execute(
+            "SELECT rm.user_id, r.id, r.name, r.is_admin FROM role_members rm "
+            "JOIN roles r ON r.id = rm.role_id ORDER BY r.is_admin DESC, r.name, r.id"
+        ).fetchall():
+            user_roles_map.setdefault(r["user_id"], []).append(
+                {"id": r["id"], "name": r["name"], "is_admin": bool(r["is_admin"])}
+            )
+        ch_role_map: dict[str, list[str]] = {}
+        for r in c.execute("SELECT channel_id, role_id FROM channel_roles ORDER BY role_id").fetchall():
+            ch_role_map.setdefault(r["channel_id"], []).append(r["role_id"])
+        sc_map: dict[str, list[str]] = {}
+        for r in c.execute("SELECT sid, channel_id FROM session_channels ORDER BY joined_at").fetchall():
+            sc_map.setdefault(r["sid"], []).append(r["channel_id"])
+        muted_subjects = {r["subject"] for r in c.execute("SELECT subject FROM person_mutes").fetchall()}
+
         users = []
         for r in c.execute("SELECT id,name,status,kind FROM users").fetchall():
             d = dict(r)
-            d["devices"] = user_devices_for(c, r["id"])
-            d["lastSeen"] = c.execute("SELECT MAX(last_seen) FROM sessions WHERE user_id=?",
-                                      (r["id"],)).fetchone()[0]
-            d["roles"] = roles_for(c, r["id"])
+            d["devices"] = dev_map.get(r["id"], [])
+            d["lastSeen"] = last_seen_map.get(r["id"])
+            d["roles"] = user_roles_map.get(r["id"], [])
             users.append(d)
-        chans = [dict(r, roleIds=channel_role_ids(c, r["id"]))
+        chans = [dict(r, roleIds=ch_role_map.get(r["id"], []))
                  for r in c.execute("SELECT * FROM channels").fetchall()]
         online = []
         for r in c.execute("SELECT sid,user_id,callsign,identity,channel_id,tx_channel_id,"
-                           "device_fp,created,last_seen FROM sessions").fetchall():
+                           "device_fp,created,last_seen FROM sessions WHERE last_seen > ?", (cutoff,)).fetchall():
             d = dict(r)
-            d["channels"] = [x["channel_id"] for x in c.execute(
-                "SELECT channel_id FROM session_channels WHERE sid=? ORDER BY joined_at",
-                (r["sid"],)).fetchall()]
-            d["muted"] = c.execute("SELECT 1 FROM person_mutes WHERE subject=?",
-                                   (mute_subject(r),)).fetchone() is not None
+            d["channels"] = sc_map.get(r["sid"], [])
+            d["muted"] = mute_subject(r) in muted_subjects
             online.append(d)
         bans = [dict(r) for r in c.execute("SELECT * FROM bans").fetchall()]
         mutes = [dict(r) for r in c.execute(
             "SELECT subject,at,by FROM person_mutes ORDER BY at DESC").fetchall()]
-        roles = [dict(id=r["id"], name=r["name"], is_admin=r["is_admin"]) 
+        roles = [dict(id=r["id"], name=r["name"], is_admin=r["is_admin"])
                  for r in c.execute("SELECT id,name,is_admin FROM roles ORDER BY name").fetchall()]
     return {"users": users, "channels": chans, "online": online, "bans": bans, "mutes": mutes,
             "roles": roles}
@@ -2271,6 +2394,7 @@ async function bind(voiceId){
  const sel=[...document.querySelectorAll('.bind-'+voiceId+':checked')].map(x=>x.value);
  const r=await fetch('/api/admin/channels/'+voiceId,{method:'PATCH',headers:H(),body:JSON.stringify({bindings:sel})});
  if(!r.ok) alert(await r.text()); load()}
+const esc=v=>String(v??'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 let snapUsers=[], snapRoles=[];
 function renderUsers(){
  const q=(document.getElementById('uq').value||'').trim().toLowerCase();
@@ -2279,10 +2403,10 @@ function renderUsers(){
  for(const x of snapUsers){
   const fps=x.devices||[];
   if(q && !String(x.name||'').toLowerCase().includes(q) && !fps.some(f=>f.startsWith(q))) continue;
-  const roles=(x.roles||[]).map(id=>roleName[id]||id).join(' / ')||'—';
-  const fp=fps.length?fps.map(f=>`<span title="${f}" style="font-family:ui-monospace,monospace">${f.slice(0,12)}…</span>`).join('<br>'):'—';
+  const roles=(x.roles||[]).map(r=>typeof r==='string'?(roleName[r]||r):(r&&r.name)||'').filter(Boolean).join(' / ')||'—';
+  const fp=fps.length?fps.map(f=>`<span title="${esc(f)}" style="font-family:ui-monospace,monospace">${esc(f.slice(0,12))}…</span>`).join('<br>'):'—';
   const seen=x.lastSeen?new Date(x.lastSeen*1000).toLocaleString():'—';
-  h+=`<tr><td>${x.name}</td><td>${x.kind==='temp'?'临时':'正式'}</td><td>${roles}</td><td>${fp}</td><td>${seen}</td></tr>`;
+  h+=`<tr><td>${esc(x.name)}</td><td>${x.kind==='temp'?'临时':'正式'}</td><td>${esc(roles)}</td><td>${fp}</td><td>${esc(seen)}</td></tr>`;
  }
  document.getElementById('users').innerHTML=h+'</table>';
 }
@@ -2294,17 +2418,18 @@ async function load(){const r=await fetch('/api/admin/state',{headers:H()});
  for(const c of s.channels){
    const bound=JSON.parse(c.bindings||'[]');
    let bindHtml='—';
-   if(c.kind==='voice'){ bindHtml=bcs.map(b=>`<label style="margin-right:8px"><input type="checkbox" class="bind-${c.id}" value="${b.id}" ${bound.includes(b.id)?'checked':''}>${b.name}</label>`).join('')+` <button onclick="bind('${c.id}')">保存绑定</button>` }
-   h+=`<tr><td>${c.name}</td><td>${c.kind}</td><td>${c.access}</td><td>${bindHtml}</td>
-       <td><button class="danger" onclick="delChannel('${c.id}','${c.name}')">删除</button></td></tr>`}
- h+='</table>'; document.getElementById('channels').innerHTML=h;
- let u='<table><tr><th>名称</th><th>状态</th></tr>';
+   if(c.kind==='voice'){ bindHtml=bcs.map(b=>`<label style="margin-right:8px"><input type="checkbox" class="bind-${esc(c.id)}" value="${esc(b.id)}" ${bound.includes(b.id)?'checked':''}>${esc(b.name)}</label>`).join('')+` <button data-bind="${esc(c.id)}">保存绑定</button>` }
+   h+=`<tr><td>${esc(c.name)}</td><td>${esc(c.kind)}</td><td>${esc(c.access)}</td><td>${bindHtml}</td>
+       <td><button class="danger" data-del-id="${esc(c.id)}" data-del-name="${esc(c.name)}">删除</button></td></tr>`}
+ h+='</table>'; const chEl=document.getElementById('channels'); chEl.innerHTML=h;
+ chEl.querySelectorAll('[data-bind]').forEach(el=>el.addEventListener('click',()=>bind(el.dataset.bind)));
+ chEl.querySelectorAll('[data-del-id]').forEach(el=>el.addEventListener('click',()=>delChannel(el.dataset.delId,el.dataset.delName)));
  snapUsers=s.users; snapRoles=s.roles||[]; renderUsers();
  let o='<table><tr><th>呼号</th><th>身份</th><th>发射频道</th><th>收听</th></tr>';
  const cname=Object.fromEntries(s.channels.map(c=>[c.id,c.name]));
  for(const x of s.online){
    const extra=(x.channels||[]).filter(id=>id!==x.tx_channel_id).map(id=>cname[id]||id).join(', ')||'-';
-   o+=`<tr><td>${x.callsign}</td><td>${x.identity}</td><td>${cname[x.tx_channel_id]||'-'}</td><td>${extra}</td></tr>`}
+   o+=`<tr><td>${esc(x.callsign)}</td><td>${esc(x.identity)}</td><td>${esc(cname[x.tx_channel_id]||'-')}</td><td>${esc(extra)}</td></tr>`}
  document.getElementById('online').innerHTML=o+'</table>'}
 load();
 </script></body></html>"""
@@ -2331,41 +2456,47 @@ def reap_temp_users(c: sqlite3.Connection) -> int:
 
 
 def reap_once() -> int:
-    """清掉过期会话并把它们的 LiveKit 残留一起踢掉；返回清理条数。"""
-    cutoff = now() - SESSION_TTL
+    """清掉过期会话与临时残留，在 DB 事务提交后再执行外部 LiveKit 清理，避免阻塞写锁。"""
+    t = now()
+    cutoff = t - SESSION_TTL
     removed = 0
+    touched: set[tuple[str, str]] = set()
     with tx() as c:
         alive = {r["identity"] for r in c.execute("SELECT identity FROM sessions WHERE last_seen > ?", (cutoff,))}
         stale = c.execute("SELECT sid,identity FROM sessions WHERE last_seen <= ?", (cutoff,)).fetchall()
-        touched = set()
         for s in stale:
-            for r in c.execute("SELECT channel_id FROM session_channels WHERE sid=?", (s["sid"],)).fetchall():
-                touched.add((r["channel_id"], s["identity"]))
+            for cid in media_rooms(c, s["sid"]):
+                touched.add((cid, s["identity"]))
             c.execute("DELETE FROM session_channels WHERE sid=?", (s["sid"],))
+            c.execute("DELETE FROM recipe_versions WHERE sid=?", (s["sid"],))
             c.execute("DELETE FROM sessions WHERE sid=?", (s["sid"],))
             removed += 1
-        # 会话已经不在、但媒体房里还挂着的幽灵
-        for ch in c.execute("SELECT id FROM channels").fetchall():
-            try:
-                for p in lk_list(ch["id"]):
-                    ident = p.get("identity")
-                    if ident and ident not in alive:
-                        touched.add((ch["id"], ident))
-            except Exception:
-                pass
-        for cid, ident in touched:
-            try:
-                lk_remove(cid, ident)
-            except Exception:
-                pass
+        c.execute("DELETE FROM bans WHERE until <= ?", (t,))
+        c.execute("DELETE FROM admin_sessions WHERE expires <= ?", (t,))
+        channel_ids = [ch["id"] for ch in c.execute("SELECT id FROM channels").fetchall()]
         removed += reap_temp_users(c)
+
+    # 外部 LiveKit 幽灵巡检与踢除全部在 SQLite 事务外执行。
+    for cid in channel_ids:
+        try:
+            for p in lk_list(cid):
+                ident = p.get("identity")
+                if ident and ident not in alive:
+                    touched.add((cid, ident))
+        except Exception:
+            pass
+    for cid, ident in touched:
+        try:
+            lk_remove(cid, ident)
+        except Exception:
+            pass
     return removed
 
 
 async def reaper_loop() -> None:
     while True:
         try:
-            removed = reap_once()
+            removed = await asyncio.to_thread(reap_once)
             if removed:
                 print(f"reaper: closed {removed} stale sessions")
         except Exception as exc:
@@ -2375,7 +2506,8 @@ async def reaper_loop() -> None:
 
 @app.on_event("startup")
 async def _start_reaper() -> None:
-    if os.environ.get("VTR_REAPER") == "1":
+    # 默认开启后台清理，测试环境可设 VTR_REAPER=0 关闭。
+    if os.environ.get("VTR_REAPER", "1") != "0":
         asyncio.create_task(reaper_loop())
 
 

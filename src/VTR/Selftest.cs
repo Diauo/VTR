@@ -34,7 +34,7 @@ public static class Selftest
 
             step = "room";
             voice = new RoomVoice();
-            await voice.ApplyRecipeAsync(recipe.Rooms(), session.Identity, session.ServerWs);
+            await voice.ApplyRecipeAsync(recipe.MediaRooms(), session.Identity, session.ServerWs);
             var deadline = DateTime.UtcNow.AddSeconds(12);
             while (!voice.PublisherReady && DateTime.UtcNow < deadline) await Task.Delay(100);
             if (!voice.PublisherReady) throw new IOException("发射房间未就绪");

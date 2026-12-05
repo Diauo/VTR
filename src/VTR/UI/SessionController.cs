@@ -3,7 +3,8 @@ using VTR.Services;
 namespace VTR.UI;
 
 // All state changes run on the caller's synchronization context (the WinForms UI thread).
-// Polling and user commands share one gate so recipes and snapshots cannot overtake each other.
+// Channel intents flow through a single coalescing queue so rapid clicks / VR switches /
+// temporary channel double-taps are never silently dropped by Busy or stalled behind polling.
 public sealed class SessionController : IAsyncDisposable
 {
     public static readonly int[] ReconnectSeconds = [1, 2, 4, 8, 15];
@@ -19,9 +20,18 @@ public sealed class SessionController : IAsyncDisposable
     Login? login;
     bool disposed;
     long? recipeVersion;
+
+    sealed record ChannelCommand(string Operation, string ChannelId, TaskCompletionSource<bool> Done);
+    readonly object queueGate = new();
+    readonly List<ChannelCommand> channelQueue = new();
+    Task channelPump = Task.CompletedTask;
+    bool channelPumpRunning;
+
     public event Action? Changed;
     public event Action<string>? Toast;
     sealed record Login(string Address, string Mode, string Callsign, string Token, string Username, string Password);
+
+    public bool HasPendingChannelOps { get { lock (queueGate) return channelPumpRunning || channelQueue.Count > 0; } }
 
     public SessionController(ControlClient client, AppState state,
         Func<Recipe, JoinResult, Task>? applyRecipe = null,
@@ -57,8 +67,14 @@ public sealed class SessionController : IAsyncDisposable
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { return false; }
         catch (Exception ex)
         {
-            if (state.Session != null) await client.LeaveAsync();
-            state.Session = null; state.Channels.Clear(); state.Members.Clear(); state.Roles.Clear();
+            if (state.Session != null)
+            {
+                using var leaveTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                await client.LeaveAsync(leaveTimeout.Token);
+            }
+            state.Session = null; state.Channels.Clear(); state.Members.Clear(); state.Presence.Clear();
+            state.Roles.Clear(); state.Administration = null;
+            state.Listening.Clear(); state.TxChannelId = null;
             state.Error = ErrorMessage(ex); state.Status = "离线"; login = null;
             return false;
         }
@@ -78,10 +94,16 @@ public sealed class SessionController : IAsyncDisposable
     async Task RefreshAsync(bool members, CancellationToken ct)
     {
         state.Channels = await client.ChannelsAsync(ct);
-        var relations = await client.SessionChannelsAsync();
-        state.SelfMuted = relations.Channels.Any(c => c.Muted);
-        state.TxChannelId = relations.TxChannelId;
-        state.Listening = relations.Channels.Select(c => c.Id).ToHashSet();
+        var relations = await client.SessionChannelsAsync(ct);
+        state.SelfMuted = relations.Muted || relations.Channels.Any(c => c.Muted);
+        if (!HasPendingChannelOps)
+        {
+            state.TxChannelId = relations.TxChannelId;
+            state.Listening = relations.Channels.Select(c => c.Id).ToHashSet();
+            // 服务端 /api/session/channels 携带实时配方版本号：远端禁言/移动/权限变更时立刻同步，无需干等 30s。
+            if (relations.Version > 0 && recipeVersion != null && relations.Version != recipeVersion)
+                await ReconcileRecipeAsync(false, ct);
+        }
         if (!members) return;
         state.Presence = await client.PresenceAsync(ct);
         state.Members = ControlClient.MembersFromPresence(state.Presence,
@@ -91,7 +113,7 @@ public sealed class SessionController : IAsyncDisposable
             state.Session = state.Session with { User = user with { Roles = roles, IsAdmin = roles.Any(r => r.IsAdmin) } };
         if (state.Session?.User?.IsAdmin == true)
         {
-            state.Roles = (await client.RolesAsync()).ToList();
+            state.Roles = (await client.RolesAsync(ct)).ToList();
             state.Administration = await client.AdminSnapshotAsync(ct);
         }
         else { state.Roles = roles.ToList(); state.Administration = null; }
@@ -108,6 +130,8 @@ public sealed class SessionController : IAsyncDisposable
                 await delay(TimeSpan.FromMilliseconds(reconnecting ? ReconnectSeconds[Math.Min(attempt, 4)] * 1000 : 500), ct);
                 // A media disconnect during a normal timer wait starts a full 1 s backoff.
                 if (state.Reconnecting && !reconnecting) continue;
+                // 用户正在主动切台/加入/退出时让出互斥锁，避免后台轮询阻塞交互路径。
+                if (!state.Reconnecting && HasPendingChannelOps) continue;
                 await gate.WaitAsync(ct);
                 try
                 {
@@ -117,7 +141,7 @@ public sealed class SessionController : IAsyncDisposable
                         state.Connected = true; state.Reconnecting = false; state.Error = ""; state.Status = "已连接";
                         attempt = 0;
                     }
-                    else if (state.Connected)
+                    else if (state.Connected && !HasPendingChannelOps)
                     {
                         await RefreshAsync(++tick % 2 == 0, ct);
                         if (clock() - recipeCheckedAt >= 30_000) await ReconcileRecipeAsync(false, ct);
@@ -138,7 +162,9 @@ public sealed class SessionController : IAsyncDisposable
     public void Disconnect(Exception? error = null)
     {
         if (state.Session == null || disposed) return;
+        CancelQueuedChannelCommands();
         state.Connected = false; state.Reconnecting = true; state.Status = "重连中";
+        state.PendingOperation = null; state.PendingChannelId = null; state.TxMediaReady = false;
         state.Error = error == null ? "连接中断" : ErrorMessage(error);
         Changed?.Invoke();
     }
@@ -166,61 +192,175 @@ public sealed class SessionController : IAsyncDisposable
     async Task ReconcileRecipeAsync(bool force, CancellationToken ct)
     {
         var recipe = await client.RecipeAsync(ct);
+        await ApplyFetchedRecipeAsync(recipe, force);
+    }
+
+    async Task ApplyFetchedRecipeAsync(Recipe recipe, bool force)
+    {
         recipeCheckedAt = clock();
         state.TxChannelId = recipe.TxChannelId;
         state.Listening = (recipe.Channels ?? []).ToHashSet();
         if (!force && recipeVersion == recipe.Version) return;
-        if (applyRecipe != null) await applyRecipe(recipe, state.Session!);
+        if (applyRecipe != null && state.Session != null) await applyRecipe(recipe, state.Session);
         recipeVersion = recipe.Version;
     }
 
-    // Manual selection announces intent before borrow cleanup or any network/media waits.
-    // Use the confirmed route, since the shell highlight already contains the clicked id.
-    public async Task SelectWithFeedbackAsync(string id, Action<string> announce, Func<Task> prepare)
+    void CancelQueuedChannelCommands()
     {
-        if (state.TxChannelId != id || !state.Listening.Contains(id)) announce(id);
-        await prepare();
-        await ChangeChannelAsync("select", id);
+        ChannelCommand[] cancelled;
+        lock (queueGate)
+        {
+            cancelled = channelQueue.ToArray();
+            channelQueue.Clear();
+        }
+        foreach (var cmd in cancelled) cmd.Done.TrySetResult(false);
     }
 
-    public async Task ChangeChannelAsync(string operation, string id)
+    public Task<bool> ChangeChannelAsync(string operation, string id)
     {
         // This guard also covers stale hit regions, Enter, double-click and context menus.
         var channel = state.Channels.FirstOrDefault(c => c.Id == id);
-        if (channel?.CanEnter != true) { Toast?.Invoke("无权进入该频道"); return; }
-        if (!state.Connected || disposed) { Toast?.Invoke("未连接，无法切换频道"); return; }
-        if (state.Busy) { Toast?.Invoke("操作进行中，请稍后重试"); return; }
-        if (operation == "select" && channel.Kind != "broadcast" && !channel.CanTransmit)
-        { Toast?.Invoke("无发射权限"); return; }
+        if (channel?.CanEnter != true && !(operation == "leave" && state.Listening.Contains(id)))
+        {
+            Toast?.Invoke("无权进入该频道");
+            return Task.FromResult(false);
+        }
+        if (!state.Connected || disposed)
+        {
+            Toast?.Invoke("未连接，无法切换频道");
+            return Task.FromResult(false);
+        }
+        if (operation == "select" && channel!.Kind != "broadcast" && !channel.CanTransmit)
+        {
+            Toast?.Invoke("无发射权限");
+            return Task.FromResult(false);
+        }
         if (operation == "join" && state.Channels.Any(c => c.Kind == "broadcast" && state.Listening.Contains(c.Id) && c.Id != id))
-        { Toast?.Invoke("广播进行中，独占"); return; }
-        state.Busy = true; Changed?.Invoke();
+        {
+            Toast?.Invoke("广播进行中，独占");
+            return Task.FromResult(false);
+        }
+
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        List<ChannelCommand> dropped;
+        bool startPump = false;
+        lock (queueGate)
+        {
+            // 合并尚未执行的过时意图（Latest-Intent-Wins），避免快速切台或双击临时频道堆积或丢操作。
+            dropped = CoalesceQueuedCommandsLocked(operation, id);
+            channelQueue.Add(new ChannelCommand(operation, id, tcs));
+            if (!channelPumpRunning)
+            {
+                channelPumpRunning = true;
+                startPump = true;
+            }
+        }
+        foreach (var d in dropped) d.Done.TrySetResult(false);
+
+        // 立即更新界面可见的「切换中 / 连接中」状态，任何操作都有即时反馈。
+        state.PendingOperation = operation;
+        state.PendingChannelId = id;
+        if (operation == "select" && state.TxChannelId != id) state.TxMediaReady = false;
+        Changed?.Invoke();
+
+        if (startPump) channelPump = PumpChannelCommandsAsync();
+        return tcs.Task;
+    }
+
+    List<ChannelCommand> CoalesceQueuedCommandsLocked(string operation, string id)
+    {
+        var dropped = new List<ChannelCommand>();
+        for (int i = channelQueue.Count - 1; i >= 0; i--)
+        {
+            var queued = channelQueue[i];
+            bool drop = operation switch
+            {
+                // 新的切台意图覆盖之前排队的旧切台，并取消针对同一目标的待执行退出。
+                "select" => queued.Operation == "select" || (queued.Operation == "leave" && queued.ChannelId == id),
+                // 加入与同一频道的待执行加入/退出合并。
+                "join" => queued.ChannelId == id && queued.Operation is "join" or "leave",
+                // 退出取消同一频道尚未执行的加入或切台。
+                "leave" => queued.ChannelId == id && queued.Operation is "join" or "select" or "leave",
+                _ => false,
+            };
+            if (!drop) continue;
+            dropped.Add(queued);
+            channelQueue.RemoveAt(i);
+        }
+        return dropped;
+    }
+
+    async Task PumpChannelCommandsAsync()
+    {
         try
         {
-            await gate.WaitAsync(lifetime.Token);
-            try
+            while (!lifetime.IsCancellationRequested && !disposed)
             {
-                if (!state.Connected) { Toast?.Invoke("未连接，无法切换频道"); return; }
-                var recipe = operation switch
+                ChannelCommand cmd;
+                lock (queueGate)
                 {
-                    "select" => await client.SelectChannelAsync(id, lifetime.Token),
-                    "join" => await client.JoinChannelAsync(id, lifetime.Token),
-                    "leave" => await client.LeaveChannelAsync(id, lifetime.Token),
-                    _ => throw new ArgumentException("Unknown channel operation")
-                };
-                // Save the accepted recipe before media or refresh can fail.
-                state.TxChannelId = recipe.TxChannelId;
-                state.Listening = (recipe.Channels ?? []).ToHashSet();
-                await ReconcileRecipeAsync(true, lifetime.Token);
-                await RefreshAsync(true, lifetime.Token);
+                    if (channelQueue.Count == 0)
+                    {
+                        channelPumpRunning = false;
+                        break;
+                    }
+                    cmd = channelQueue[0];
+                    channelQueue.RemoveAt(0);
+                }
+
+                state.PendingOperation = cmd.Operation;
+                state.PendingChannelId = cmd.ChannelId;
+                Changed?.Invoke();
+
+                bool ok = false;
+                try
+                {
+                    await gate.WaitAsync(lifetime.Token);
+                    try
+                    {
+                        if (!state.Connected)
+                        {
+                            Toast?.Invoke("未连接，无法切换频道");
+                            cmd.Done.TrySetResult(false);
+                            continue;
+                        }
+                        var recipe = cmd.Operation switch
+                        {
+                            "select" => await client.SelectChannelAsync(cmd.ChannelId, lifetime.Token),
+                            "join" => await client.JoinChannelAsync(cmd.ChannelId, lifetime.Token),
+                            "leave" => await client.LeaveChannelAsync(cmd.ChannelId, lifetime.Token),
+                            _ => throw new ArgumentException("Unknown channel operation")
+                        };
+                        // 服务端变更接口已经直接返回最新 Recipe，直接应用，不再发冗余 GET /recipe 或阻塞式全量 Refresh。
+                        await ApplyFetchedRecipeAsync(recipe, force: true);
+                        ok = true;
+                    }
+                    finally { gate.Release(); }
+                }
+                catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+                catch (ControlClient.ApiException ex) when (ex.StatusCode is 400 or 403 or 404 or 409)
+                { Toast?.Invoke(ex.StatusCode == 403 ? "无权进入该频道" : ex.Message); }
+                catch (Exception ex) { Toast?.Invoke(ErrorMessage(ex)); Disconnect(ex); }
+
+                cmd.Done.TrySetResult(ok);
+                Changed?.Invoke();
             }
-            finally { gate.Release(); }
         }
-        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
-        catch (ControlClient.ApiException ex) when (ex.StatusCode is 400 or 403 or 404 or 409)
-        { Toast?.Invoke(ex.StatusCode == 403 ? "无权进入该频道" : ex.Message); }
-        catch (Exception ex) { Toast?.Invoke(ErrorMessage(ex)); Disconnect(ex); }
-        finally { state.Busy = false; Changed?.Invoke(); }
+        finally
+        {
+            bool empty;
+            lock (queueGate)
+            {
+                empty = channelQueue.Count == 0;
+                if (empty || lifetime.IsCancellationRequested || disposed) channelPumpRunning = false;
+            }
+            if (empty)
+            {
+                state.PendingOperation = null;
+                state.PendingChannelId = null;
+            }
+            Changed?.Invoke();
+        }
     }
 
     public async Task RefreshRecipeAsync()
@@ -240,11 +380,17 @@ public sealed class SessionController : IAsyncDisposable
 
     public async Task RefreshNowAsync()
     {
-        if (!state.Connected || state.Busy) return;
-        await gate.WaitAsync(lifetime.Token);
-        try { await RefreshAsync(true, lifetime.Token); }
+        if (!state.Connected || state.Busy || disposed) return;
+        var ct = lifetime.Token;
+        try
+        {
+            await gate.WaitAsync(ct);
+            try { if (state.Connected) await RefreshAsync(true, ct); }
+            finally { gate.Release(); }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex) { Disconnect(ex); }
-        finally { gate.Release(); Changed?.Invoke(); }
+        finally { Changed?.Invoke(); }
     }
 
     public async Task<bool> AdminAsync(Func<ControlClient, Task> command)
@@ -301,14 +447,20 @@ public sealed class SessionController : IAsyncDisposable
 
     public async Task LogoutAsync()
     {
-        lifetime.Cancel(); await polling;
+        CancelQueuedChannelCommands();
+        lifetime.Cancel();
+        await polling;
+        try { await channelPump; } catch { }
         await gate.WaitAsync();
         try
         {
-            await client.LeaveAsync(); login = null; recipeVersion = null;
+            using var leaveTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            await client.LeaveAsync(leaveTimeout.Token); login = null; recipeVersion = null;
             state.Session = null; state.Channels.Clear(); state.Members.Clear(); state.Roles.Clear();
             state.Administration = null;
-            state.Listening.Clear(); state.TxChannelId = null; state.Connected = state.Reconnecting = false;
+            state.Listening.Clear(); state.TxChannelId = null;
+            state.PendingOperation = null; state.PendingChannelId = null; state.TxMediaReady = false;
+            state.Connected = state.Reconnecting = false;
             state.Status = "离线"; state.Error = "";
             lifetime.Dispose(); lifetime = new();
         }

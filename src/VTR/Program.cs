@@ -46,8 +46,39 @@ internal static class Program
             else Environment.ExitCode = Selftest.RunAsync(args[1], args[2]).GetAwaiter().GetResult();
             return;
         }
+        if (args.Length > 0 && args[0] == "--d3d11check")
+        {
+            bool ok = VrD3D11OverlaySurface.SelfTest(out string detail);
+            Console.WriteLine(detail);
+            Environment.ExitCode = ok ? 0 : 1;
+            return;
+        }
+        if (args.Length >= 2 && args[0] == "--render-hud")
+        {
+            try
+            {
+                var cfg = new VTR.Config.VrOverlayConfig.HudOverlaySettings();
+                if (args.Length >= 3)
+                {
+                    var wh = args[2].ToLowerInvariant().Split('x');
+                    if (wh.Length == 2 && int.TryParse(wh[0], out int w) && int.TryParse(wh[1], out int h))
+                    {
+                        cfg.TextureWidth = Math.Clamp(w, 512, 1280);
+                        cfg.TextureHeight = Math.Clamp(h, 320, 768);
+                    }
+                }
+                int demoSpeakers = 3;
+                if (args.Length >= 4 && int.TryParse(args[3], out int sc))
+                    demoSpeakers = Math.Clamp(sc, 0, 30);
+                using var renderer = new VrHudRenderer();
+                renderer.RenderToPng(VrHudState.DemoFixture(demoSpeakers), cfg, args[1]);
+                Console.WriteLine($"RENDER_HUD_OK {args[1]} {renderer.Width}x{renderer.Height} speakers={demoSpeakers}");
+            }
+            catch (Exception ex) { Console.Error.WriteLine("RENDER_HUD_FAIL " + ex.Message); Environment.ExitCode = 1; }
+            return;
+        }
         ApplicationConfiguration.Initialize();
-        if (args.Length > 0)
+        if (args.Length > 0 && args[0] == "--render")
         {
             try
             {
@@ -56,8 +87,11 @@ internal static class Program
                 var state = request.Source == "demo" ? DemoState.Fixture(request.Screen) : ApiStateAsync(client!, request.Screen).GetAwaiter().GetResult();
                 using var bitmap = new Bitmap(request.Width, request.Height);
                 using (var graphics = Graphics.FromImage(bitmap))
-                using (var canvas = new GdiCanvas(graphics))
-                using (var scene = new Scene(canvas, bitmap.Size, request.Scale, state)) PrototypeScene.Draw(scene, state);
+                using (var pool = new VtrGdiPool())
+                {
+                    var draw = new VtrDraw(graphics, pool, bitmap.Size, request.Scale, state, vrMode: false);
+                    VtrShellRenderer.Draw(draw);
+                }
                 Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(request.Output))!);
                 bitmap.Save(request.Output, System.Drawing.Imaging.ImageFormat.Png);
                 Console.WriteLine($"RENDER_OK {request.Output} {request.Width}x{request.Height} scale={request.Scale.ToString(CultureInfo.InvariantCulture)} screen={request.Screen}");
@@ -65,9 +99,20 @@ internal static class Program
             catch (Exception ex) { Console.Error.WriteLine("RENDER_FAIL " + ex.Message); Environment.ExitCode = 1; }
             return;
         }
-        Application.ThreadException += (_, e) => { Log.Crash(e.Exception); MessageBox.Show("发生错误，请查看 vtr-client.log", "VTR"); };
-        AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Crash(e.ExceptionObject as Exception);
-        Application.Run(new MainForm());
+        bool elevatedRestart = args.Any(a => a == "--elevated-restart");
+        using var singleInstance = SingleInstanceGuard.TryAcquire(waitForHandover: elevatedRestart);
+        if (singleInstance == null) return;
+
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Log.Info($"VTR 启动 ver={VtrAboutPage.AppVersion} elevated={Elevation.IsElevated} base={AppContext.BaseDirectory}");
+        Application.ThreadException += (_, e) => { Log.Crash(e.Exception); MessageBox.Show("发生错误，请查看 logs\\vtr-client.log", "VTR"); };
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Crash(e.ExceptionObject as Exception ?? new Exception(e.ExceptionObject?.ToString() ?? "Unknown"));
+        TaskScheduler.UnobservedTaskException += (_, e) => { Log.Error("UNOBSERVED " + e.Exception); e.SetObserved(); };
+        var form = new MainForm();
+        Application.ApplicationExit += (_, _) => Log.Info($"VTR ApplicationExit closing={form.IsShuttingDown} cleanedUp={form.IsCleanedUp} exitCode={Environment.ExitCode}");
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => Log.Info($"VTR ProcessExit closing={form.IsShuttingDown} cleanedUp={form.IsCleanedUp} exitCode={Environment.ExitCode}");
+        singleInstance.StartWakeListener(() => form.WakeFromAnotherInstance());
+        Application.Run(form);
     }
     static async Task<ShellState> ApiStateAsync(ControlClient client, string screen)
     {

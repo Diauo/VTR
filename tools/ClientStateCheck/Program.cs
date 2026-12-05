@@ -5,35 +5,37 @@ using VTR.Services;
 
 int checks = 0;
 void Check(bool ok, string message) { checks++; if (!ok) throw new Exception(message); }
-// 临时音效偏好必须独立往返，坏 JSON 不能阻止后面的关闭开关。
+// 本地偏好往返；旧版已废弃的播报/提示音字段与坏 JSON 不能破坏后续配置加载。
 var configPath = Path.Combine(Path.GetTempPath(), "vtr-temp-config-" + Guid.NewGuid() + ".cfg");
 try
 {
     var config = new VTR.Config.AppConfig { RememberLogin = false };
-    Check(config.TempFeedback == 1 && config.TempSounds.Count == 0, "Temporary feedback defaults to enabled generic announcements");
-    config.TempSounds["command"] = "ding";
-    config.TempSounds["logistics"] = @"C:\sounds\后勤.wav";
-    config.TempFeedback = 0;
-    config.Feedback = 4;
+    // 验证新默认按键方案：左手扳机 PTT / 左手握持下一台 / 左手摇杆上一台
+    Check(config.Bindings.Length == 3
+        && config.Bindings.Any(b => b.Func == "ptt" && b.Hand == "left" && b.Trigger && !b.Grip && !b.Stick)
+        && config.Bindings.Any(b => b.Func == "next" && b.Hand == "left" && !b.Trigger && b.Grip && !b.Stick)
+        && config.Bindings.Any(b => b.Func == "previous" && b.Hand == "left" && !b.Trigger && !b.Grip && b.Stick),
+        "Default bindings must be Left Trigger (PTT), Left Grip (Next), Left Stick (Previous)");
     config.ChannelPans = new() { ["red"] = "left", ["blue"] = "left", ["command"] = "right", ["public"] = "center" };
+    config.RadioEffect = "walkie";
+    config.GlobalVolume = 180;
+    config.MicVolume = 140;
+    config.DisableRightHand = true;
     config.Save(configPath);
     var loaded = VTR.Config.AppConfig.Load(configPath);
     Check(loaded.ChannelPans.Count == 4 && config.ChannelPans.All(p => loaded.ChannelPans[p.Key] == p.Value), "Channel pans must round-trip locally");
-    Check(loaded.TempFeedback == 0 && loaded.Feedback == 4 && loaded.TempSounds.Count == 2
-        && loaded.TempSounds["command"] == "ding" && loaded.TempSounds["logistics"] == config.TempSounds["logistics"],
-        "Temporary sound names, absolute paths and feedback switches must round-trip independently");
-    File.WriteAllText(configPath, "temp_sounds={broken\ntemp_feedback=0\nfeedback=3\n");
+    Check(loaded.RadioEffect == "walkie", "Radio effect must round-trip locally");
+    Check(loaded.GlobalVolume == 180 && loaded.MicVolume == 140 && loaded.DisableRightHand,
+        "GlobalVolume, MicVolume and DisableRightHand must round-trip locally");
+    // 老版本 vtr.cfg 残留的 temp_sounds / temp_feedback / feedback 必须被安全忽略。
+    File.WriteAllText(configPath, "temp_sounds={broken\ntemp_feedback=0\nfeedback=3\nradio_effect=combine\n");
     loaded = VTR.Config.AppConfig.Load(configPath);
-    Check(loaded.TempSounds.Count == 0 && loaded.TempFeedback == 0 && loaded.Feedback == 3,
-        "Malformed temporary sounds must default without discarding subsequent settings");
-    File.WriteAllText(configPath, "temp_sounds=null\ntemp_feedback=invalid\n");
-    loaded = VTR.Config.AppConfig.Load(configPath);
-    Check(loaded.TempSounds.Count == 0 && loaded.TempFeedback == 1, "Null JSON and invalid feedback must preserve defaults");
+    Check(loaded.RadioEffect == "combine", "Legacy announcement/sound keys must be ignored without discarding subsequent settings");
     foreach (var json in new[] { "{broken", "null", "[]", "42" })
     {
-        File.WriteAllText(configPath, "channel_pans=" + json + "\ntemp_feedback=0\nfeedback=3\n");
+        File.WriteAllText(configPath, "channel_pans=" + json + "\nradio_effect=walkie\n");
         loaded = VTR.Config.AppConfig.Load(configPath);
-        Check(loaded.ChannelPans.Count == 0 && loaded.TempFeedback == 0 && loaded.Feedback == 3, "Bad channel pan JSON must fall back without losing subsequent settings");
+        Check(loaded.ChannelPans.Count == 0 && loaded.RadioEffect == "walkie", "Bad channel pan JSON must fall back without losing subsequent settings");
     }
 }
 finally { File.Delete(configPath); }
@@ -63,6 +65,38 @@ mapping.Reset(); Step(S(left: .1f, right: 1f, rt: true));
 Check(!mapping.TransmitHeld && mapping.HitFunction == "无", "Far hand trigger cannot activate near hand PTT");
 mapping.Reset(); Step(S()); Step(S(lt: true));
 Check(mapping.TransmitHeld, "Near trigger maps to PTT");
+
+// 0 按键（仅抬手靠近触发 PTT）+ 同手按键切台不互相遮蔽 + 禁用右手手柄
+{
+    long t = 5000;
+    var handOnly = new InputMapping(() => t)
+    {
+        Bindings =
+        [
+            new() { Func = "ptt", Hand = "left" }, // 无按键：抬起左手靠近头显即发射
+            new() { Func = "next", Hand = "left", Grip = true },
+            new() { Func = "previous", Hand = "right", Trigger = true },
+        ],
+    };
+    int sw = 0;
+    handOnly.Switch += d => sw += d;
+    handOnly.Update(S(left: 0.12f, right: 0.50f));
+    t += InputMapping.DebounceMs;
+    handOnly.Update(S(left: 0.12f, right: 0.50f));
+    Check(handOnly.TransmitHeld && sw == 0, "0-button PTT binding must transmit when hand enters zone without pressing any button");
+
+    // 同手再按握持键时，更具体的 1 按键切台必须优先于 0 按键 PTT
+    handOnly.Update(S(left: 0.12f, right: 0.50f, lg: true));
+    Check(sw == 1 && !handOnly.TransmitHeld, "Buttoned switch binding must take precedence over 0-button PTT on the same hand");
+
+    // 禁用右手手柄后，右手靠近+按扳机不得触发任何动作
+    handOnly.DisableRightHand = true;
+    handOnly.Update(S(left: 0.50f, right: 0.10f, rt: true));
+    t += InputMapping.DebounceMs;
+    handOnly.Update(S(left: 0.50f, right: 0.10f, rt: true));
+    Check(sw == 1 && !handOnly.TransmitHeld && handOnly.HitFunction == "无",
+        "DisableRightHand must completely block right-hand bindings");
+}
 var ptt = new PttController { DebounceMs = 0, ManualOnly = true };
 ptt.SetSource(PttSource.VR, mapping.TransmitHeld);
 ptt.Update(S(lt: true)); Check(ptt.IsOn, "Mapped VR gesture turns on PTT");
@@ -128,10 +162,14 @@ handler.Response = """{"version":1,"txChannelId":null,"talk":null,"listen":[{"ch
 var join = await ctl.JoinChannelAsync("a");
 Check(handler.Path == "/api/session/join-channel", "Join must use server join API");
 Check(join.Talk == null && join.Rooms().Count() == 2 && join.Rooms().All(r => !r.CanPublish), "Join without TX retains all receive rooms");
-handler.Response = """{"version":2,"txChannelId":"a","talk":{"channelId":"a","name":"A","talkAllowed":true,"token":"tx-a"},"listen":[{"channelId":"c","name":"C","token":"rx-c"}],"bindings":[{"channelId":"b","name":"B","token":"rx-b"},{"channelId":"b","name":"B","token":"rx-b"},{"channelId":"a","name":"A","token":"rx-a"}],"channels":["a","c"]}""";
+handler.Response = """{"version":2,"txChannelId":"a","talk":{"channelId":"a","name":"A","talkAllowed":true,"token":"tx-a"},"listen":[{"channelId":"c","name":"C","token":"rx-c","prewarmPublish":true}],"bindings":[{"channelId":"b","name":"B","token":"rx-b"},{"channelId":"b","name":"B","token":"rx-b"},{"channelId":"a","name":"A","token":"rx-a"}],"channels":["a","c"]}""";
 var selected = await ctl.SelectChannelAsync("a");
 Check(handler.Path == "/api/session/select-channel", "Select must use server select API");
 Check(selected.Rooms().Count() == 3 && selected.Rooms().Count(r => r.CanPublish) == 1, "Recipe deduplicates all rooms and publishes only talk");
+var mediaRooms = selected.MediaRooms().ToArray();
+Check(mediaRooms.Length == 3 && mediaRooms.Count(r => r.IsActiveTx) == 1
+    && mediaRooms.Single(r => r.ChannelId == "c").CanPublish && !mediaRooms.Single(r => r.ChannelId == "c").IsActiveTx,
+    "MediaRooms must preserve prewarmPublish on listen while keeping IsActiveTx strictly on talk");
 using (var body = JsonDocument.Parse(handler.Body)) Check(!body.RootElement.TryGetProperty("replace", out _), "Select must preserve listening membership");
 handler.Response = """{"version":3,"txChannelId":null,"talk":null,"listen":[],"bindings":[],"channels":[]}""";
 var leave = await ctl.LeaveChannelAsync("a");
@@ -139,6 +177,110 @@ Check(handler.Path == "/api/session/leave-channel" && !leave.Rooms().Any(), "Lea
 handler.Response = """{"txChannelId":null,"channels":[{"id":"c","name":"C","kind":"voice","role":"listen","muted":true,"talkAllowed":false}]}""";
 var session = await ctl.SessionChannelsAsync();
 Check(handler.Path == "/api/session/channels" && session.Channels[0].Muted && !session.Channels[0].TalkAllowed, "Session state preserves server mute");
+
+// ── VR HUD 纯数据层解耦验证（无 WinForms / 无 ShellState 编译并运行）──
+{
+    var appState = new VTR.UI.AppState
+    {
+        Connected = true,
+        TxChannelId = "cmd",
+        TxMediaReady = true,
+        Session = new JoinResult("s1", "self-1", "Kestrel-1", [], "ws://test", 200),
+        Channels =
+        [
+            new ChannelRow { Id = "pub", Name = "公共频道", Kind = "voice", CanEnter = true, CanTransmit = true },
+            new ChannelRow { Id = "cmd", Name = "指挥频道", Kind = "voice", CanEnter = true, CanTransmit = true },
+            new ChannelRow { Id = "log", Name = "后勤频道", Kind = "voice", CanEnter = true, CanTransmit = true },
+        ],
+        Listening = ["pub", "cmd", "log"],
+        Members = [new ControlClient.Member("peer-2", "Viper-2", "pub", "公共频道") { Online = true }],
+    };
+    var tracker = new VoiceActivityTracker();
+    tracker.PushRemoteRms("pub|peer-2", 0.55f);
+    tracker.PushSelfRms("cmd", "self-1", 0.45f, transmitting: true);
+    var pttCtrl = new PttController();
+    pttCtrl.ForceOff("manual");
+    Check(pttCtrl.EmergencyMuted, "PttController exposes EmergencyMuted directly");
+
+    var hud = VrHudStateBuilder.Build(new VrHudInput(
+        App: appState,
+        PttState: pttCtrl.State,
+        IsTransmitting: false,
+        EmergencyMuted: pttCtrl.EmergencyMuted,
+        IsTempBorrowed: false,
+        IsTempConnecting: false,
+        ActiveTempChannelId: null,
+        ConfiguredTempChannelId: "log",
+        VoiceActivity: tracker,
+        Bindings:
+        [
+            new InputBinding { Func = "ptt", Hand = "left", Trigger = true },
+            new InputBinding { Func = "temporary", Hand = "right", Stick = true, ChannelId = "log" },
+        ],
+        MappingEnabled: true,
+        PttMode: 1,
+        FallbackCallsign: "Fallback",
+        OverlayConfig: new VTR.Config.VrOverlayConfig(),
+        HighlightActionCode: "ptt",
+        HighlightProgress: 0.8f));
+
+    Check(hud.Connected && hud.EmergencyMuted && hud.SafeOff, "HUD reflects core AppState and PttController emergency mute");
+    Check(hud.CurrentChannelName == "指挥频道" && hud.PrevChannelName == "公共频道" && hud.NextChannelName == "后勤频道", "HUD wheel resolves channel names without ShellState");
+    Check(hud.ListeningChannels.Count == 3 && hud.ListeningChannels.Single(c => c.IsTransmit).Id == "cmd", "HUD listening strip highlights TX channel");
+    Check(hud.Speakers.Count == 2 && hud.Speakers.Any(s => s.IsSelf && s.Callsign == "Kestrel-1") && hud.Speakers.Any(s => !s.IsSelf && s.Callsign == "Viper-2"), "HUD speakers resolve callsigns from AppState without ShellState");
+    Check(hud.Hints.Any(h => h.ActionLabel == "临:后勤频道"), "HUD binding hints resolve temporary channel name from AppState");
+
+    var hudNoRight = VrHudStateBuilder.Build(new VrHudInput(
+        App: appState,
+        PttState: pttCtrl.State,
+        IsTransmitting: false,
+        EmergencyMuted: pttCtrl.EmergencyMuted,
+        IsTempBorrowed: false,
+        IsTempConnecting: false,
+        ActiveTempChannelId: null,
+        ConfiguredTempChannelId: "log",
+        VoiceActivity: tracker,
+        Bindings:
+        [
+            new InputBinding { Func = "ptt", Hand = "left" },
+            new InputBinding { Func = "temporary", Hand = "right", Stick = true, ChannelId = "log" },
+        ],
+        MappingEnabled: true,
+        PttMode: 1,
+        FallbackCallsign: "Fallback",
+        OverlayConfig: new VTR.Config.VrOverlayConfig(),
+        HighlightActionCode: "",
+        HighlightProgress: 0f,
+        DisableRightHand: true));
+    Check(hudNoRight.Hints.Any(h => h.KeysText == "L·靠近" && h.ActionLabel == "PTT"),
+        "0-button PTT binding must render as 'L·靠近' in HUD hints");
+    Check(!hudNoRight.Hints.Any(h => h.KeysText.StartsWith("R·")),
+        "DisableRightHand must omit right-hand bindings from HUD hints");
+
+    // 自由麦 HUD 状态构建与 VisualEquals 变更检测
+    var hudOpenMic = VrHudStateBuilder.Build(new VrHudInput(
+        App: appState,
+        PttState: PttState.TRANSMITTING,
+        IsTransmitting: true,
+        EmergencyMuted: false,
+        IsTempBorrowed: false,
+        IsTempConnecting: false,
+        ActiveTempChannelId: null,
+        ConfiguredTempChannelId: "log",
+        VoiceActivity: tracker,
+        Bindings: [new InputBinding { Func = "ptt", Hand = "left", Trigger = true }],
+        MappingEnabled: true,
+        PttMode: 1,
+        FallbackCallsign: "Fallback",
+        OverlayConfig: new VTR.Config.VrOverlayConfig(),
+        HighlightActionCode: "",
+        HighlightProgress: 0f,
+        OpenMic: true));
+    var hudRegularTx = hudOpenMic with { OpenMic = false };
+    Check(hudOpenMic.OpenMic && hudOpenMic.Transmitting, "HUD state must carry OpenMic flag");
+    Check(!hudOpenMic.VisualEquals(hudRegularTx), "VrHudState.VisualEquals must detect OpenMic transitions");
+}
+
 Console.WriteLine($"PASS {checks} client state / API assertions");
 
 sealed class ScriptedHandler : HttpMessageHandler

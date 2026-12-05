@@ -7,12 +7,13 @@ using VTR.UI;
 namespace VTR.Services;
 
 /// <summary>
-/// SteamVR 后台应用：以 VRApplication_Background 初始化 OpenVR，
-/// 定时读取 HMD / 左右手柄姿态与按键，计算手柄到头显的距离。
+/// SteamVR 覆层应用：以 VRApplication_Overlay 初始化 OpenVR，
+/// 在同一工作线程中读取 HMD / 左右手柄姿态与按键、驱动内覆层 HUD 与触觉反馈。
 /// 任何一步失败都不抛出到 UI 线程，只把状态写进快照。
 /// </summary>
 public sealed class VrInputService : IDisposable
 {
+    public VrOverlayController Overlay { get; } = new();
     static VrInputService() => PreloadNative();
 
     /// <summary>分发布局里 openvr_api.dll 放在 data/（单文件 exe 不会把它放在同目录）；先按路径加载，DllImport 会复用同名模块。</summary>
@@ -36,6 +37,8 @@ public sealed class VrInputService : IDisposable
 
     private const int PollIntervalMs = 10;   // PoC: 10ms 采样，便于后续统计首字延迟
     private const int MaxDevices = 64;       // k_unMaxTrackedDeviceCount
+    private static readonly uint VrEventSize = (uint)Marshal.SizeOf<VREvent_t>();
+    private static readonly uint ControllerStateSize = (uint)Marshal.SizeOf<VRControllerState_t>();
 
     /// <summary>随包发布、位于 &lt;base&gt;\data\vr\ 下的动作清单与 SteamVR 应用清单。</summary>
     public static string ManifestDirectory => Path.Combine(AppContext.BaseDirectory, "data", "vr");
@@ -53,9 +56,15 @@ public sealed class VrInputService : IDisposable
     private volatile string ActionInputErrorReported = "";
 
     /// <summary>按键来源的短标签，直接显示在 VR 调试行上。</summary>
-    public string KeySourceLabel => !_initialized ? "—"
-        : _actions?.Ready == true ? (_actions.Error.Length > 0 ? "动作层(异常)" : "动作层")
-        : "legacy";
+    public string KeySourceLabel
+    {
+        get
+        {
+            if (!IsInitialized) return "—";
+            var actions = _actions;
+            return actions?.Ready == true ? (actions.Error.Length > 0 ? "动作层(异常)" : "动作层") : "legacy";
+        }
+    }
 
     /// <summary>注册/清单的一次性说明，供 VR 页显示（空串表示无需提示）。</summary>
     public string RegistrationNote { get; private set; } = "";
@@ -64,7 +73,6 @@ public sealed class VrInputService : IDisposable
     private Thread? _thread;
     private volatile bool _running;
     private CVRSystem? _system;
-    private EVRInitError _initError = EVRInitError.None;
     private bool _initialized;
 
     /// <summary>每次采样后触发（在工作线程上）。</summary>
@@ -108,17 +116,7 @@ public sealed class VrInputService : IDisposable
         _backoffMs = 500;
         NeedsElevation = false;
         NeedsSteamVrRestart = false;
-    }
-
-    public void Stop()
-    {
-        _running = false;
-        // 给 VR_Shutdown 留出时间。超时就放弃等待 —— 绝不在调用方线程上再补一次 Shutdown，
-        // 两个线程同时进 VR_Shutdown 会把客户端管道半关，SteamVR 那边就是 CLOSING 卡死。
-        bool joined = false;
-        try { joined = _thread?.Join(3000) ?? true; } catch { }
-        if (!joined) Log.Warn("VR 线程 3 秒内未退出，跳过二次 Shutdown（避免并发关闭）");
-        _thread = null;
+        NeedsInteractiveSession = false;
     }
 
     /// <summary>
@@ -155,8 +153,7 @@ public sealed class VrInputService : IDisposable
             // 不再逐次调用 IsRuntimeInstalled / IsHmdPresent：
             // 它们内部同样要跟 SteamVR 握手，重试期间会把失败次数成倍放大。
             var err = EVRInitError.None;
-            OpenVR.InitInternal2(ref err, EVRApplicationType.VRApplication_Background, "vtr");
-            _initError = err;
+            OpenVR.InitInternal2(ref err, EVRApplicationType.VRApplication_Overlay, "vtr");
             if (err != EVRInitError.None)
             {
                 // 121 = Init_NoServerForBackgroundApp，两种成因：
@@ -220,7 +217,9 @@ public sealed class VrInputService : IDisposable
                 Log.Info("VR 动作层已就绪（8 个动作，/actions/radio）");
             }
 
-            Log.Info($"OpenVR 已就绪（后台模式），接口 {OpenVR.IVRSystem_Version}");
+            Overlay.OnSessionReady();
+
+            Log.Info($"OpenVR 已就绪（覆层模式），接口 {OpenVR.IVRSystem_Version}");
             return true;
         }
         catch (DllNotFoundException)
@@ -304,6 +303,32 @@ public sealed class VrInputService : IDisposable
                 lock (_gate) sys = _system;
                 if (sys is null) { ready = false; continue; }
 
+                // 排空 OpenVR 事件队列：收到 SteamVR 退出事件时主动应答并安全释放句柄，
+                // 既防止命名空间卡在 CLOSING，也能在 SteamVR 重启后自动重连。
+                var ev = default(VREvent_t);
+                bool quitRequested = false;
+                while (sys.PollNextEvent(ref ev, VrEventSize))
+                {
+                    if ((EVREventType)ev.eventType == EVREventType.VREvent_Quit)
+                    {
+                        try { sys.AcknowledgeQuit_Exiting(); } catch { }
+                        quitRequested = true;
+                        break;
+                    }
+                }
+                if (quitRequested)
+                {
+                    Log.Info("收到 SteamVR VREvent_Quit，主动释放 OpenVR 会话并等待重连");
+                    ready = false;
+                    _actions = null;
+                    try { Overlay.OnSessionShutdown(); } catch { }
+                    try { OpenVR.ShutdownInternal(); } catch { }
+                    lock (_gate) { _system = null; _initialized = false; }
+                    Updated?.Invoke(Empty("SteamVR 已退出，等待重连"));
+                    Thread.Sleep(500);
+                    continue;
+                }
+
                 sys.GetDeviceToAbsoluteTrackingPose(
                     ETrackingUniverseOrigin.TrackingUniverseStanding, 0f, poses);
 
@@ -319,7 +344,9 @@ public sealed class VrInputService : IDisposable
                 bool lTrig = false, rTrig = false, lGrip = false, rGrip = false;
                 bool lStick = false, rStick = false;
                 float lAxis = 0f, rAxis = 0f;
+                float lStickY = 0f, rStickY = 0f;
                 bool actionOk = _actions?.Ready == true && _actions.UpdateState();
+                bool hasStickAxis = actionOk && _actions!.HasStickAxis;
                 if (actionOk)
                 {
                     var h = _actions!.Read();
@@ -327,10 +354,14 @@ public sealed class VrInputService : IDisposable
                     lGrip = h.GripLeft; rGrip = h.GripRight;
                     lStick = h.StickLeft; rStick = h.StickRight;
                     lAxis = h.TriggerLeftValue; rAxis = h.TriggerRightValue;
+                    lStickY = h.StickLeftY; rStickY = h.StickRightY;
                 }
 
-                float lDist = Dist(sys, poses, li, hmdOk, hmd, actionOk, ref lTrig, ref lGrip, ref lAxis);
-                float rDist = Dist(sys, poses, ri, hmdOk, hmd, actionOk, ref rTrig, ref rGrip, ref rAxis);
+                float lDist = Dist(sys, poses, li, hmdOk, hmd, actionOk, hasStickAxis, ref lTrig, ref lGrip, ref lAxis, ref lStickY);
+                float rDist = Dist(sys, poses, ri, hmdOk, hmd, actionOk, hasStickAxis, ref rTrig, ref rGrip, ref rAxis, ref rStickY);
+
+                // 同线程复用刚采样的 poses[] 驱动覆层 HUD、手背投射、短距射线与触觉脉冲（零重复采样 / 零额外 OpenVR 线程）。
+                Overlay.Tick(sys, poses, hmdOk, li, ri, lDist, rDist, lTrig, rTrig, lGrip, rGrip, lStickY, rStickY);
 
                 string status = !hmdOk
                     ? "HMD 姿态无效"
@@ -345,7 +376,9 @@ public sealed class VrInputService : IDisposable
             {
                 LastError = ex.Message;
                 ready = false;
+                _actions = null;
                 // 唯一允许 Shutdown 的地方之一：本线程持有的会话出问题时
+                try { Overlay.OnSessionShutdown(); } catch { }
                 try { OpenVR.ShutdownInternal(); } catch { }
                 lock (_gate) { _system = null; _initialized = false; }
             }
@@ -359,13 +392,15 @@ public sealed class VrInputService : IDisposable
         // 会话」时调用，且失败也只是记录——进程退出时 OS 会回收句柄，比卡住用户强。
         if (ready)
         {
+            _actions = null;
+            try { Overlay.OnSessionShutdown(); } catch { }
             try { OpenVR.ShutdownInternal(); } catch { }
             lock (_gate) { _system = null; _initialized = false; }
         }
     }
 
     private static float Dist(CVRSystem sys, TrackedDevicePose_t[] poses, uint idx,
-        bool hmdOk, Vec3 hmd, bool actionOk, ref bool trigger, ref bool grip, ref float axis)
+        bool hmdOk, Vec3 hmd, bool actionOk, bool hasStickAxis, ref bool trigger, ref bool grip, ref float axis, ref float stickY)
     {
         if (idx == 0 || idx >= MaxDevices) return float.NaN;
         var p = poses[idx];
@@ -375,23 +410,26 @@ public sealed class VrInputService : IDisposable
         var pos = Pos(p.mDeviceToAbsoluteTracking);
         float d = (p.bPoseIsValid && hmdOk) ? Vec3.Distance(pos, hmd) : float.NaN;
 
-        // 动作层已经给出按键时不再读 legacy：两条路混读会让「哪个是真值」说不清，
-        // 也掩盖了动作层到底有没有生效。
-        if (actionOk) return d;
+        // 动作层已提供按键且已绑定摇杆轴时，严禁以 200Hz 混调已弃用的 legacy GetControllerStateWithPose。
+        if (actionOk && (hasStickAxis || MathF.Abs(stickY) > 0.01f)) return d;
 
         try
         {
             var state = new VRControllerState_t();
             var pose = new TrackedDevicePose_t();
-            uint size = (uint)Marshal.SizeOf<VRControllerState_t>();
             if (sys.GetControllerStateWithPose(ETrackingUniverseOrigin.TrackingUniverseStanding,
-                    idx, ref state, size, ref pose))
+                    idx, ref state, ControllerStateSize, ref pose))
             {
-                ulong pressed = state.ulButtonPressed;
-                // k_EButton_Grip = 2, k_EButton_SteamVR_Trigger = k_EButton_Axis1 = 33
-                grip = (pressed & (1UL << 2)) != 0;
-                trigger = (pressed & (1UL << 33)) != 0;
-                axis = state.rAxis1.x;
+                if (!actionOk)
+                {
+                    ulong pressed = state.ulButtonPressed;
+                    // k_EButton_Grip = 2, k_EButton_SteamVR_Trigger = k_EButton_Axis1 = 33
+                    grip = (pressed & (1UL << 2)) != 0;
+                    trigger = (pressed & (1UL << 33)) != 0;
+                    axis = state.rAxis1.x;
+                }
+                if (MathF.Abs(stickY) < 0.01f && MathF.Abs(state.rAxis0.y) > 0.01f)
+                    stickY = state.rAxis0.y;
             }
         }
         catch { /* 按键读取失败不影响距离判定 */ }
@@ -424,30 +462,38 @@ public sealed class VrInputService : IDisposable
     private const int ErrorAccessDenied = 5;
     private const int ErrorPipeBusy = 231;
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateFileW(
+        string lpFileName, uint dwDesiredAccess, uint dwShareMode,
+        IntPtr lpSecurityAttributes, uint dwCreationDisposition, uint dwFlagsAndAttributes, IntPtr hTemplateFile);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
     /// <summary>
-    /// 探测 SteamVR 命名空间入口的实际状态。
-    /// WaitNamedPipe 分不清"没有这个管道"和"管道在但不可连接"，
-    /// CreateFile 的错误码可以：231=实例存在但连不上（多半卡在 CLOSING），2=根本不存在，5=权限。
+    /// 探测 SteamVR 命名空间入口的实际状态（仅以 dwDesiredAccess=0 查询元数据，不建立/中断真实读写管道实例）。
     /// </summary>
     public static string ProbeNamespace()
     {
         try
         {
-            using var h = File.Open(@"\\.\pipe\SteamVR_Namespace",
-                FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-            return "可连接";
-        }
-        catch (IOException notFound) when ((notFound.HResult & 0xFFFF) == ErrorFileNotFound)
-        {
-            return "不存在（vrserver 没在监听）";
-        }
-        catch (IOException busy) when ((busy.HResult & 0xFFFF) == ErrorPipeBusy)
-        {
-            return "实例存在但不可连接（CLOSING/卡死）";
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return "拒绝访问（权限不足）";
+            const uint openExisting = 3;
+            const uint shareReadWrite = 0x00000003;
+            IntPtr h = CreateFileW(@"\\.\pipe\SteamVR_Namespace", 0, shareReadWrite, IntPtr.Zero, openExisting, 0, IntPtr.Zero);
+            if (h != IntPtr.Zero && h != new IntPtr(-1))
+            {
+                CloseHandle(h);
+                return "可连接";
+            }
+            int err = Marshal.GetLastWin32Error();
+            return err switch
+            {
+                ErrorFileNotFound => "不存在（vrserver 没在监听）",
+                ErrorPipeBusy => "实例存在但不可连接（CLOSING/卡死）",
+                ErrorAccessDenied => "拒绝访问（权限不足）",
+                _ => $"探测错误码: {err}",
+            };
         }
         catch (Exception ex)
         {
@@ -501,7 +547,9 @@ public sealed class VrInputService : IDisposable
     {
         // 退出路径用更长的窗口等 Shutdown 完成：进程直接消失会把 SteamVR 命名空间入口
         // 留在 CLOSING，之后所有新客户端都拿 121（2026-11-03 事故）。
-        StopAndWait(TimeSpan.FromSeconds(8));
+        bool joined = StopAndWait(TimeSpan.FromSeconds(8));
+        // 仅在 vtr-vr 线程确实退出后才释放 D3D11/COM/Pinned 资源，避免跨线程释放引发原生 AV。
+        if (joined) Overlay.Dispose();
         lock (_gate) { _system = null; _initialized = false; }
         _actions = null;
     }

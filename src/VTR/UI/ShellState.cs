@@ -14,17 +14,84 @@ public sealed record RosterRow(string UserId, string Name, string RoleTag, strin
 public class ShellState
 {
     public AppState? Live;
-    public readonly Dictionary<string, string> TempSounds = new();
     public readonly Dictionary<string, string> ChannelPans = new();
     public string RadioEffect = "off";
     public readonly Dictionary<string, string> RadioEffectChannels = new();
+    /// <summary>单用户本地音量（userId -> 0..300%，未记录则默认 100%）。</summary>
+    public readonly Dictionary<string, int> UserVolumes = new();
+    public bool MultiSelectUsers;
+    /// <summary>全局接收音量（0..300%，与单用户本地音量叠加生效）。</summary>
+    public int GlobalVolume
+    {
+        get => Math.Clamp((int)MathF.Round(Sliders.GetValueOrDefault("global-volume", 100f)), 0, 300);
+        set => Sliders["global-volume"] = Math.Clamp(value, 0, 300);
+    }
+    /// <summary>本机麦克风输出音量（0..300%，0 为闭麦，100 为原音量）。</summary>
+    public int MicVolume
+    {
+        get => Math.Clamp((int)MathF.Round(Sliders.GetValueOrDefault("mic-volume", 100f)), 0, 300);
+        set => Sliders["mic-volume"] = Math.Clamp(value, 0, 300);
+    }
+    /// <summary>判断 userId 是否为当前登录的本机用户。</summary>
+    public bool IsSelfUser(string userId)
+    {
+        if (string.IsNullOrEmpty(userId)) return false;
+        if (Live != null)
+        {
+            if (Live.Session?.User?.Id is { Length: > 0 } selfUid && selfUid == userId) return true;
+            if (Live.Session?.Identity is { Length: > 0 } selfId)
+            {
+                if (selfId == userId) return true;
+                var row = Roster.FirstOrDefault(r => r.UserId == userId);
+                if (row != null && row.Identities.Contains(selfId)) return true;
+            }
+            return false;
+        }
+        return Members.Count > 0 && Members[0].Name == userId;
+    }
+    public bool IsSelfOnlySelected => SelectedUsers.Count == 1 && IsSelfUser(SelectedUsers.First());
+    public int UserVolume(string userId) => Math.Clamp(UserVolumes.GetValueOrDefault(userId, 100), 0, 300);
+    public int SelectedUsersVolume()
+    {
+        if (SelectedUsers.Count == 0) return 100;
+        int sum = 0, count = 0;
+        foreach (string uid in SelectedUsers)
+        {
+            if (IsSelfUser(uid)) continue;
+            sum += UserVolume(uid);
+            count++;
+        }
+        if (count == 0) return 100;
+        return Math.Clamp((int)MathF.Round((float)sum / count), 0, 300);
+    }
+    public void SetUserVolume(string userId, int percent)
+    {
+        if (string.IsNullOrEmpty(userId)) return;
+        int clamped = Math.Clamp(percent, 0, 300);
+        if (clamped == 100) UserVolumes.Remove(userId);
+        else UserVolumes[userId] = clamped;
+    }
+    public void SetSelectedUsersVolume(int percent)
+    {
+        foreach (string uid in SelectedUsers)
+        {
+            if (IsSelfUser(uid)) continue;
+            SetUserVolume(uid, percent);
+        }
+    }
+    public void OpenUserMenu(PointF at)
+    {
+        CloseMenu();
+        MenuKey = "user-menu";
+        MenuAt = at;
+        UserMenuRolesScrollPx = 0f;
+    }
     public static string EffectLabel(string preset) => preset switch { "walkie" => "对讲机", "combine" => "联合军", _ => "关" };
     public string ChannelEffect(string id)
     {
         var preset = RadioEffectChannels.GetValueOrDefault(id, RadioEffect);
         return preset is "walkie" or "combine" ? preset : "off";
     }
-    static readonly string[] TemporarySounds = ["", "ding", "pop", "buzz", "click", "radio"];
     public bool CanPan(string id) => Live != null
         ? Live.Listening.Contains(id) && Live.Channels.Any(c => c.Id == id && c.Kind != "broadcast")
         : JoinedChannels.Contains(id) && id != "全体广播";
@@ -52,6 +119,58 @@ public class ShellState
 
     public int MenuScroll;
     public int ChannelScroll, AdminChannelScroll, RoleScroll, RoleChannelScroll, RoleMemberScroll, EditRoleScroll;
+
+    // ── 新版现代科技游戏风 UI 专属交互状态 ─────────────────────────────────────
+    public string VrSubTab = "gesture";          // gesture | overlay | calib | debug
+    public bool RosterOpen = true;
+    public bool VrRosterOpen;
+    public bool WindowMaximized;
+    public string RosterFilter = "online";       // online | all
+    public bool AudioExpanded;
+    public string ExpandedUserId = "";
+    public string ExpandedAdminChannelId = "";
+    public string TempAddChannelId = "";
+    public string AboutUpdateStatus = "";
+    public (string Code, string Name)[] LanguageOptions = [("zh-CN", "简体中文")];
+    public float CommsScrollPx, BroadcastScrollPx, VrScrollPx, SettingsScrollPx, AboutScrollPx, RosterScrollPx, AdminRoleScrollPx, AdminChannelScrollPx, AdminMemberScrollPx, EditRolesScrollPx, EditBcastsScrollPx, UserMenuRolesScrollPx;
+    public int? PingMs;
+    public readonly Dictionary<string, float> ScrollMax = new();
+    public float GetScrollPx(string key) => key switch
+    {
+        "comms" => CommsScrollPx,
+        "broadcast" => BroadcastScrollPx,
+        "vr" => VrScrollPx,
+        "settings" => SettingsScrollPx,
+        "about" => AboutScrollPx,
+        "roster" => RosterScrollPx,
+        "admin-roles" => AdminRoleScrollPx,
+        "admin-channels" => AdminChannelScrollPx,
+        "admin-members" => AdminMemberScrollPx,
+        "edit-roles" => EditRolesScrollPx,
+        "edit-bcasts" => EditBcastsScrollPx,
+        "user-menu-roles" => UserMenuRolesScrollPx,
+        _ => 0f,
+    };
+    public void SetScrollPx(string key, float value)
+    {
+        float max = ScrollMax.GetValueOrDefault(key, 0f);
+        float clamped = Math.Clamp(value, 0f, Math.Max(0f, max));
+        switch (key)
+        {
+            case "comms": CommsScrollPx = clamped; break;
+            case "broadcast": BroadcastScrollPx = clamped; break;
+            case "vr": VrScrollPx = clamped; break;
+            case "settings": SettingsScrollPx = clamped; break;
+            case "about": AboutScrollPx = clamped; break;
+            case "roster": RosterScrollPx = clamped; break;
+            case "admin-roles": AdminRoleScrollPx = clamped; break;
+            case "admin-channels": AdminChannelScrollPx = clamped; break;
+            case "admin-members": AdminMemberScrollPx = clamped; break;
+            case "edit-roles": EditRolesScrollPx = clamped; break;
+            case "edit-bcasts": EditBcastsScrollPx = clamped; break;
+            case "user-menu-roles": UserMenuRolesScrollPx = clamped; break;
+        }
+    }
     // v1.5 三栏：左树折叠、右栏全体用户、编辑窗口的绑定草稿
     public readonly List<RosterRow> Roster = [];
     public readonly HashSet<string> Collapsed = [];
@@ -69,12 +188,21 @@ public class ShellState
     public bool SelectedAllOnline => SelectedUsers.Count > 0 && SelectedUserRows.All(r => r.Online && r.Identities.Length > 0);
     public void SelectUser(string userId, bool shift = false, bool control = false)
     {
-        int index = Roster.FindIndex(r => r.UserId == userId);
-        if (index < 0) return;
-        if (shift && UserAnchor >= 0)
+        if (string.IsNullOrEmpty(userId)) return;
+        List<string> ordered = Roster.Count > 0
+            ? Roster.Select(r => r.UserId).ToList()
+            : Members.Select(m => m.Name).ToList();
+        int index = ordered.IndexOf(userId);
+        if (index < 0)
         {
             if (!control) SelectedUsers.Clear();
-            for (int i = Math.Min(UserAnchor, index); i <= Math.Max(UserAnchor, index); i++) SelectedUsers.Add(Roster[i].UserId);
+            if (!SelectedUsers.Add(userId) && control) SelectedUsers.Remove(userId);
+            return;
+        }
+        if (shift && UserAnchor >= 0 && UserAnchor < ordered.Count)
+        {
+            if (!control) SelectedUsers.Clear();
+            for (int i = Math.Min(UserAnchor, index); i <= Math.Max(UserAnchor, index); i++) SelectedUsers.Add(ordered[i]);
         }
         else if (control)
         {
@@ -102,19 +230,40 @@ public class ShellState
     public float? MicLevel;
     public string PttStatus = "IDLE", RoomStatus = "talk 0 / listen 0 / bindings 0", VrStatus = "等待 SteamVR";
     public bool PttSafeOff, MediaReconnecting, VrReady, VrUnavailable;
+    public bool IsTempBorrowed, IsTempConnecting;
+    public string TempTargetChannel = "";
     /// <summary>SteamVR 提权而 VTR 没有：此时 VR 页给「以管理员重启 VTR」按钮。</summary>
     public bool VrNeedsElevation;
     public string VrHint = "", VrDebug = "L — R — · 命中：无 · PTT 待机", VrDebugTarget = "→ 无命中";
     public float? LeftDistance, RightDistance;
+    // VR 覆层校准设置与管理员位姿调试面板状态
+    public string OverlayTab = "basic";
+    public string OverlayDebugHmd = "HMD   未追踪";
+    public string OverlayDebugLeft = "左手  未追踪";
+    public string OverlayDebugRight = "右手  未追踪";
+    public string OverlayDebugWristStatus = "状态：等待 SteamVR · 绑定：— · 挂载面：手背(back) · Alpha 0.00";
+    public string OverlayDebugWristAngles = "面板法线夹角：—（<35°显示 / >50°隐藏） · 头显注视角：—（≤60°）";
+    public string OverlayDebugWristConfig = "偏移 (0.000, 0.045, 0.080)m · 旋转 P 12.0° Y -96.0° R -158.0° · 宽 0.48m";
+    public string OverlayDebugRay = "短距射线：未命中（上限 0.38m，仅手背可见时生效）";
+    public string OverlayDebugRecommended = "推荐值：请戴头显并保持手柄可见，摆出自然看表姿势…";
+    public string OverlayWristHandLabel = "auto";
+    public string OverlayWristSideLabel = "手背";
+    public bool OverlayWristAlwaysShow, OverlayHudAlwaysShow;
+    public int OverlayAutoCalSeconds;
+    public int OverlayAutoRayCalSeconds;
+    public string OverlayConfigPathHint = "配置：data\\vr_overlay.json（修改即热重载）";
     public readonly Dictionary<string, float> MemberLevels = new();
     public VTR.Services.ChannelRow? CurrentChannel => Live?.Channels.FirstOrDefault(c => c.Id == Selected);
     public string ChannelName(string id) => Live?.Channels.FirstOrDefault(c => c.Id == id)?.Name ?? id;
     public bool IsBroadcast => Live == null ? Selected == "全体广播" : CurrentChannel?.Kind == "broadcast";
     public bool CanEnter => Live == null || CurrentChannel?.CanEnter == true;
     public bool CanSelect => CanEnter && (Live == null || IsBroadcast || CurrentChannel?.CanTransmit == true);
-    public static readonly string[] Screens = ["login", "lobby", "broadcast", "vr", "admin", "roles", "roles-delete", "settings", "account", "confirm", "upload", "error", "disconnect", "lobby2", "lobby2b", "edit2", "roles2"];
+    public static readonly string[] Screens = ["login", "lobby", "broadcast", "vr", "admin", "roles", "roles-delete", "settings", "account", "confirm", "upload", "error", "disconnect", "about", "lobby2", "lobby2b", "edit2", "roles2"];
     public string Page = "lobby", Selected = "", Target = "", AdminChannel = "";
-    public bool Admin, Talking, Emergency, BroadcastBusy;
+    public bool Admin, Talking, Emergency, OpenMic, BroadcastBusy;
+    public bool HasTxTarget => Live != null
+        ? Live.Connected && !string.IsNullOrEmpty(Live.TxChannelId)
+        : !string.IsNullOrEmpty(Target) || BroadcastBusy;
     public static readonly string[] RoleNames = ["战争铁匠", "凡人辅助军", "后勤辎重队", "前线督导"];
     public static readonly string[] ChannelNames = ["全体广播", "公共频道", "指挥频道"];
     public readonly Dictionary<string, string> RoleLabels = new();
@@ -189,14 +338,30 @@ public class ShellState
     public readonly Dictionary<string, string> Fields = new()
     {
         ["address"] = "http://127.0.0.1:49061", ["callsign"] = "", ["token"] = "", ["username"] = "", ["password"] = "",
+        ["password2"] = "", ["old_password"] = "", ["new_password"] = "", ["new_password2"] = "",
         ["role-name"] = "", ["role-description"] = "", ["channel-name"] = "", ["description"] = "", ["capacity"] = "80", ["file"] = "", ["file-size"] = "",
     };
     public readonly Dictionary<string, string> Choices = new()
     {
-        ["input"] = "系统默认麦克风", ["output"] = "系统默认扬声器", ["auth"] = "匿名", ["kind"] = "voice", ["access"] = "public", ["announce"] = "简称",
+        ["input"] = "系统默认麦克风", ["output"] = "系统默认扬声器", ["auth"] = "匿名", ["kind"] = "voice", ["access"] = "public",
     };
-    public readonly Dictionary<string, bool> Switches = new() { ["temp-feedback"] = true, ["bgm-local"] = true, ["listen"] = true, ["transmit"] = true, ["remember"] = true, ["auto"] = false, ["startup"] = false };
-    public readonly Dictionary<string, float> Sliders = new() { ["volume"] = 65, ["cache"] = 200, ["enter"] = .20f, ["exit"] = .28f, ["debounce"] = 80 };
+    public readonly Dictionary<string, bool> Switches = new()
+    {
+        ["bgm-local"] = true, ["listen"] = true, ["transmit"] = true, ["remember"] = true, ["auto"] = false, ["startup"] = false,
+        ["disable-right-hand"] = false,
+        ["ovl-enabled"] = true, ["ovl-hud-enabled"] = true, ["ovl-wrist-enabled"] = true, ["ovl-haptics-enabled"] = true,
+        ["ovl-laser-enabled"] = true, ["ovl-hud-flip"] = false, ["ovl-wrist-flip"] = false,
+    };
+    public readonly Dictionary<string, float> Sliders = new()
+    {
+        ["volume"] = 65, ["global-volume"] = 100f, ["mic-volume"] = 100f, ["cache"] = 200, ["enter"] = .20f, ["exit"] = .28f, ["debounce"] = 80,
+        ["ovl-hud-width"] = 0.40f, ["ovl-hud-dist"] = 0.75f, ["ovl-hud-curve"] = 0.18f, ["ovl-hud-alpha"] = 92f,
+        ["ovl-hud-ox"] = -0.15f, ["ovl-hud-oy"] = 0.00f,
+        ["ovl-wrist-width"] = 0.35f, ["ovl-wrist-alpha"] = 95f, ["ovl-wrist-ray"] = 0.38f, ["ovl-ray-oz"] = 0.02f,
+        ["ovl-wrist-maxdist"] = 0.40f, ["ovl-ray-pitch"] = -24.6f, ["ovl-ray-yaw"] = 4.7f,
+        ["ovl-wrist-ox"] = -0.027f, ["ovl-wrist-oy"] = -0.028f, ["ovl-wrist-oz"] = 0.017f,
+        ["ovl-wrist-show"] = 40f, ["ovl-wrist-hide"] = 55f,
+    };
     public string ErrorText = "", Punishment = "移出服务器";
     public string Member = "";
     public void Notify(string label)
@@ -206,17 +371,82 @@ public class ShellState
     public void Open(string modal) { CloseMenu(); Focus = ""; Talking = false; Modals.Add(modal); }
     public void CloseModal() { if (Modals.Count > 0) Modals.RemoveAt(Modals.Count - 1); CloseMenu(); Focus = ""; }
     public void CloseMenu() { MenuScroll = 0; MenuKey = ""; MenuItems.Clear(); ParentMenuItems.Clear(); }
-    public void Escape() { if (Modal.Length > 0) CloseModal(); }
+    public void Escape()
+    {
+        if (Modal.Length > 0) CloseModal();
+        else if (MenuKey.Length > 0) CloseMenu();
+        else SelectedUsers.Clear();
+    }
     public string LastAction = "";
     public void Activate(Hit h, bool shift = false, bool control = false)
     {
         if (!h.Enabled) return;
         LastAction = h.Action + "|" + h.Value;
-        if (h.Action is not ("dropdown" or "grant-menu")) CloseMenu();
+        if (h.Action is not ("dropdown" or "grant-menu" or "inline-grant-user" or "user-item" or "vr-user-item" or "open-user-menu" or "set-user-vol" or "set-mic-vol" or "set-global-vol" or "grant-user")) CloseMenu();
         string value = h.Value;
         switch (h.Action)
         {
-            case "page": if (value is not ("admin" or "roles") || Admin) { Page = value; Focus = ""; } break;
+            case "page": if (value is not ("admin" or "roles") || Admin) { Page = value; Focus = ""; SelectedUsers.Clear(); } break;
+            case "toggle-roster": RosterOpen = !RosterOpen; break;
+            case "toggle-vr-roster": VrRosterOpen = !VrRosterOpen; break;
+            case "clear-user-selection":
+                SelectedUsers.Clear();
+                if (MenuKey == "user-menu") CloseMenu();
+                break;
+            case "user-item":
+                // 桌面端标准选择：左键单选、Ctrl 逐个多选、Shift 区间连选（右键由 MainForm.PointerDown 展开菜单）
+                CloseMenu();
+                SelectUser(value, shift: shift, control: control);
+                break;
+            case "vr-user-item":
+                // VR 手背端：激光单击单人直接展开用户操作菜单，不保留多选状态
+                SelectUser(value, shift: false, control: false);
+                OpenUserMenu(new PointF(h.Bounds.X, h.Bounds.Bottom + 4f));
+                break;
+            case "open-user-menu":
+                if (SelectedUsers.Count > 0)
+                    OpenUserMenu(new PointF(h.Bounds.X, h.Bounds.Bottom + 4f));
+                break;
+            case "set-user-vol":
+                if (int.TryParse(value, out int volPct)) SetSelectedUsersVolume(volPct);
+                break;
+            case "set-mic-vol":
+                if (int.TryParse(value, out int micPct)) MicVolume = micPct;
+                break;
+            case "set-global-vol":
+                if (int.TryParse(value, out int globalPct)) GlobalVolume = globalPct;
+                break;
+            case "grant-user":
+                if (Admin && Live == null && SelectedUsers.Count > 0)
+                {
+                    bool allHave = SelectedUsers.All(uid => MemberRoles.GetValueOrDefault(uid)?.Contains(value) == true);
+                    foreach (string uid in SelectedUsers)
+                    {
+                        if (!MemberRoles.TryGetValue(uid, out var set)) { set = []; MemberRoles[uid] = set; }
+                        if (allHave) set.Remove(value); else set.Add(value);
+                    }
+                }
+                break;
+            case "roster-filter": RosterFilter = value is "online" or "all" ? value : "online"; RosterScrollPx = 0f; break;
+            case "toggle-user-admin": ExpandedUserId = ExpandedUserId == value ? "" : value; break;
+            case "toggle-channel-admin": ExpandedAdminChannelId = ExpandedAdminChannelId == value ? "" : value; break;
+            case "toggle-audio-drawer": AudioExpanded = !AudioExpanded; break;
+            case "toggle-channel-expand": ToggleCollapsed(value); break;
+            case "expand-all-channels": Collapsed.Clear(); break;
+            case "collapse-all-channels":
+                foreach (string cid in RealChannelIds) Collapsed.Add(cid);
+                break;
+            case "select-channel": Selected = value; break;
+            case "close-menu": CloseMenu(); break;
+            case "vr-subtab": if (value != "debug" || Admin) VrSubTab = value; VrScrollPx = 0f; break;
+            case "inline-grant-user":
+                SelectUser(value);
+                CloseMenu();
+                MenuKey = "grant-inline";
+                MenuAt = new PointF(h.Bounds.X, h.Bounds.Bottom + 2f);
+                foreach (string role in CatalogRoles)
+                    MenuItems.Add(((SelectedUserRows.All(r => r.RoleIds.Contains(role)) ? "✓ " : "") + RoleLabel(role), "grant-user", role, Admin));
+                break;
             case "channel": Selected = value; if (value == "全体广播") Page = "broadcast"; break;
             case "admin-channel": AdminChannel = value; break;
             case "member": SelectMember(value, shift, control); break;
@@ -285,18 +515,12 @@ public class ShellState
                 if (effectParts.Length == 2 && CanPan(effectParts[0]) && effectParts[1] is "off" or "walkie" or "combine")
                     RadioEffectChannels[effectParts[0]] = effectParts[1];
                 break;
-            case "temporary-sound":
-                if (!TemporaryChannels.Contains(value)) break;
-                var soundIndex = Array.IndexOf(TemporarySounds, TempSounds.GetValueOrDefault(value, ""));
-                var sound = TemporarySounds[(soundIndex + 1) % TemporarySounds.Length];
-                if (sound.Length == 0) TempSounds.Remove(value); else TempSounds[value] = sound;
-                break;
             case "temporary-menu":
                 MenuKey = "temporary"; MenuAt = new(h.Bounds.X, h.Bounds.Bottom);
-                // 借用不改变成员关系，只能选已加入的可发射语音频道。
+                // 支持任意可进入且有发射权限的语音频道（未加入的频道按住时临时加入，松开自动退出）。
                 var live = Live;
                 foreach (string ch in (live != null
-                    ? live.Channels.Where(c => c.Kind == "voice" && c.CanEnter && c.CanTransmit && live.Listening.Contains(c.Id)).Select(c => c.Id)
+                    ? live.Channels.Where(c => c.Kind == "voice" && c.CanEnter && c.CanTransmit).Select(c => c.Id)
                     : new[] { "公共频道", "指挥频道", "后勤频道", "保障频道", "医疗频道" }).Where(ch => !TemporaryChannels.Contains(ch))) MenuItems.Add((ChannelName(ch), "add-temporary", ch, true)); break;
             case "add-temporary": TemporaryChannels.Add(value); TemporaryScroll = Math.Max(0, TemporaryChannels.Count - 2); break;
             case "delete-temporary": TemporaryChannels.Remove(value); TemporaryScroll = Math.Min(TemporaryScroll, Math.Max(0, TemporaryChannels.Count - 2)); break;
@@ -307,15 +531,32 @@ public class ShellState
             case "connect": Modals.Clear(); Page = "lobby"; break;
             case "test": ErrorText = "连接测试失败：示例服务器不可用。"; break;
             case "reconnect": CloseModal(); break;
-            case "logout": Modals.Clear(); Open("login"); break;
+            case "logout": Modals.Clear(); OpenMic = false; Talking = false; Open("login"); break;
             case "join-tx": if (Selected != "全体广播" && !BroadcastBusy) { JoinedChannels.Add(Selected); Target = Selected; } break;
-            case "join-listen": if (BroadcastBusy && Selected != "全体广播") break; JoinedChannels.Add(Selected); if (Target == Selected) { Target = ""; Talking = false; } break;
-            case "leave": JoinedChannels.Remove(Selected); if (Target == Selected) { Target = ""; Talking = false; } break;
+            case "join-listen": if (BroadcastBusy && Selected != "全体广播") break; JoinedChannels.Add(Selected); if (Target == Selected) { Target = ""; OpenMic = false; Talking = false; } break;
+            case "leave": JoinedChannels.Remove(Selected); if (Target == Selected) { Target = ""; OpenMic = false; Talking = false; } break;
             case "switch-channel":
                 string[] channels = ChannelNames.Where(ch => ch != "全体广播" && JoinedChannels.Contains(ch)).ToArray();
                 if (channels.Length > 0) { int i = Array.IndexOf(channels, Target); Target = channels[(i + (value == "next" ? 1 : channels.Length - 1) + channels.Length) % channels.Length]; } break;
             case "ptt": Talking = !Emergency && Target.Length > 0; break;
-            case "emergency": Emergency = !Emergency; Talking = false; break;
+            case "open-mic":
+                if (OpenMic)
+                {
+                    OpenMic = false;
+                    Talking = false;
+                }
+                else if (HasTxTarget)
+                {
+                    if (Emergency) Emergency = false;
+                    OpenMic = true;
+                    Talking = true;
+                }
+                break;
+            case "emergency":
+                Emergency = !Emergency;
+                if (Emergency) OpenMic = false;
+                Talking = false;
+                break;
             case "toggle":
                 // 输入来源可组合：扳机/握持/摇杆各自独立勾选，
                 // Match 要求所有已选的来源同时按下 —— 这就是组合键能力
@@ -329,15 +570,23 @@ public class ShellState
                 break;
             case "radio": var pair = value.Split('|'); Choices[pair[0]] = pair[1]; break;
             case "dropdown": OpenDropdown(value, h.Bounds); break;
-            case "choose": var choice = value.Split('|'); Choices[choice[0]] = choice[1]; CloseMenu(); break;
+            case "choose":
+                var choice = value.Split('|', 2);
+                if (choice.Length == 2)
+                {
+                    if (choice[0] == "temp-add-channel") TempAddChannelId = choice[1];
+                    else Choices[choice[0]] = choice[1];
+                }
+                CloseMenu(); break;
             case "punish": Punishment = value; Open("confirm"); break;
             case "move":
                 CloseMenu(); MenuKey = "move"; MenuAt = new PointF(h.Bounds.X, h.Bounds.Y);
                 foreach (var channel in new[] { "全体广播", "公共频道", "指挥频道" }) MenuItems.Add((channel, "menu-action", channel, true)); break;
             case "menu-action": CloseMenu(); break;
-            case "new-channel": EditRoleScroll = 0; Fields["capacity"] = "80"; EditingChannel = ""; Fields["channel-name"] = ""; Fields["description"] = "";                Choices["kind"] = "voice"; EditRoles.Clear(); EditBindings.Clear(); BindPanel = ""; Open("edit"); break;
+            case "new-channel": EditRoleScroll = 0; EditRolesScrollPx = 0f; EditBcastsScrollPx = 0f; Fields["capacity"] = "80"; EditingChannel = ""; Fields["channel-name"] = ""; Fields["description"] = "";                Choices["kind"] = "voice"; EditRoles.Clear(); EditBindings.Clear(); BindPanel = ""; Open("edit"); break;
             case "edit-channel":
-                EditRoleScroll = 0;
+                if (value.Length > 0) AdminChannel = value;
+                EditRoleScroll = 0; EditRolesScrollPx = 0f; EditBcastsScrollPx = 0f;
                 var channelDraft = Live?.Channels.FirstOrDefault(c => c.Id == AdminChannel);
                 if (Live != null && channelDraft == null) break;
                 EditingChannel = AdminChannel; Fields["channel-name"] = ChannelName(AdminChannel);
@@ -348,11 +597,44 @@ public class ShellState
             case "playback": Playback = value; break;
             case "broadcast-busy": BroadcastBusy = !BroadcastBusy; break;
             case "upload": Sliders["upload"] = 100; break;
+            case "ovl-tab":
+                if (value != "debug" || Admin) OverlayTab = value;
+                break;
+            case "ovl-wrist-hand":
+                OverlayWristHandLabel = OverlayWristHandLabel switch { "auto" => "左手", "左手" => "右手", _ => "auto" };
+                break;
+            case "ovl-wrist-side":
+                OverlayWristSideLabel = OverlayWristSideLabel == "手背" ? "内侧" : "手背";
+                break;
+            case "ovl-wrist-always": OverlayWristAlwaysShow = !OverlayWristAlwaysShow; break;
+            case "ovl-hud-always": OverlayHudAlwaysShow = !OverlayHudAlwaysShow; break;
+            case "ovl-auto-cal": OverlayAutoCalSeconds = OverlayAutoCalSeconds > 0 ? 0 : 5; OverlayAutoRayCalSeconds = 0; break;
+            case "ovl-auto-ray-cal": OverlayAutoRayCalSeconds = OverlayAutoRayCalSeconds > 0 ? 0 : 5; OverlayAutoCalSeconds = 0; break;
+            case "ovl-apply-rec":
+            case "ovl-copy-debug":
+            case "ovl-wrist-reset":
+            case "ovl-reset-all":
+                break;
         }
     }
     public void OpenDropdown(string key, RectangleF bounds)
     {
         CloseMenu(); MenuKey = key; MenuAt = new PointF(bounds.X, bounds.Bottom + 2);
+        if (key == "language")
+        {
+            foreach (var (code, name) in LanguageOptions)
+                MenuItems.Add((name, "choose", "language|" + code, true));
+            return;
+        }
+        if (key == "temp-add-channel")
+        {
+            var voiceIds = Live != null
+                ? Live.Channels.Where(c => c.Kind == "voice" && c.CanEnter && c.CanTransmit).Select(c => c.Id)
+                : new[] { "公共频道", "指挥频道", "后勤频道", "保障频道", "医疗频道" };
+            foreach (string id in voiceIds.Where(id => !TemporaryChannels.Contains(id)))
+                MenuItems.Add((ChannelName(id), "choose", "temp-add-channel|" + id, true));
+            return;
+        }
         string[] options = DeviceOptions.GetValueOrDefault(key) ?? (key switch
         {
             "input" => ["系统默认麦克风", "头戴麦克风", "USB 麦克风"],
@@ -435,7 +717,11 @@ public class ShellState
     }
     public string Number(string key) => key switch
     {
-        "enter" or "exit" => Sliders[key].ToString("0.00", CultureInfo.InvariantCulture) + "m",
+        "enter" or "exit" or "ovl-hud-width" or "ovl-hud-dist" or "ovl-hud-ox" or "ovl-hud-oy"
+            or "ovl-wrist-width" or "ovl-wrist-ray" or "ovl-ray-oz" or "ovl-wrist-maxdist" or "ovl-wrist-ox" or "ovl-wrist-oy" or "ovl-wrist-oz"
+            => Sliders[key].ToString("0.00", CultureInfo.InvariantCulture) + "m",
+        "ovl-hud-curve" => Sliders[key].ToString("0.00", CultureInfo.InvariantCulture),
+        "ovl-wrist-show" or "ovl-wrist-hide" or "ovl-ray-pitch" or "ovl-ray-yaw" => MathF.Round(Sliders[key]) + "°",
         "debounce" => MathF.Round(Sliders[key]) + "ms",
         "cache" => MathF.Round(Sliders[key]) + "MB",
         _ => MathF.Round(Sliders[key]) + "%"

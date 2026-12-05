@@ -20,32 +20,34 @@ public sealed class AppConfig
     /// <summary>Token 或 "用户名:密码"（本地保存，生产环境建议只在必要时保留）</summary>
     public string AuthSecret { get; set; } = "";
 
-    /// <summary>0=靠近头显 1=靠近+扳机 2=按住扳机 3=按住握持</summary>
     public string PttKey { get; set; } = "Space";
     // 0 = off, 1/2 = mouse side button.
     public int MousePttButton { get; set; }
     public float DuckGain { get; set; } = .25118864f;
     public bool DuckingEnabled { get; set; } = true;
+    /// <summary>0=靠近头显 1=靠近+扳机 2=按住扳机 3=按住握持</summary>
     public int PttMode { get; set; } = 1;
     public bool MappingEnabled { get; set; } = true;
-    public bool LeftHand { get; set; } = true;
-    public bool RightHand { get; set; } = true;
-    public int[] Mapping { get; set; } = { 0, 1, 2, 0 };
+    public bool DisableRightHand { get; set; }
     public InputBinding[] Bindings { get; set; } =
     [new() { Func = "ptt", Hand = "left", Trigger = true },
      new() { Func = "next", Hand = "left", Grip = true },
-     new() { Func = "previous", Hand = "right", Grip = true }];
+     new() { Func = "previous", Hand = "left", Stick = true }];
     public string[] TemporaryChannels { get; set; } = [];
     public int CacheLimitMb { get; set; } = 200;
-    public int Feedback { get; set; } = 2;
     public bool RememberLogin { get; set; } = true;
     public bool AutoLogin { get; set; }
-    public Dictionary<string, string> ShortNames { get; set; } = new();
-    public Dictionary<string, string> TempSounds { get; set; } = new();
-    public int TempFeedback { get; set; } = 1;
+    public bool CloseToTray { get; set; }
+    public string Language { get; set; } = "zh-CN";
     public Dictionary<string, string> ChannelPans { get; set; } = new();
     public string RadioEffect { get; set; } = "off";
     public Dictionary<string, string> RadioEffectChannels { get; set; } = new();
+    /// <summary>全局接收音量增益（0..300%，100 为原音量，与单用户音量叠加生效）。</summary>
+    public int GlobalVolume { get; set; } = 100;
+    /// <summary>本机麦克风输出音量增益（0..300%，0 为闭麦，100 为原音量）。</summary>
+    public int MicVolume { get; set; } = 100;
+    /// <summary>单用户本地音量（userId -> 0..300%，0 表示本地静音，100 为原音量）。</summary>
+    public Dictionary<string, int> UserVolumes { get; set; } = new();
 
     public int BgmVolume { get; set; } = 65;
     public bool BgmLocal { get; set; } = true;
@@ -107,25 +109,21 @@ public sealed class AppConfig
                 var v = line[(i + 1)..].Trim();
                 switch (k)
                 {
-                    case "bindings": cfg.Bindings = (JsonSerializer.Deserialize<InputBinding[]>(v) ?? []).Where(b => b.Valid).ToArray(); break;
-                    case "temporary_channels": cfg.TemporaryChannels = JsonSerializer.Deserialize<string[]>(v) ?? []; break;
-                    case "temp_sounds":
-                        // 单项损坏不应阻止后续开关生效，尤其是用户明确关闭提示音时。
-                        try { cfg.TempSounds = JsonSerializer.Deserialize<Dictionary<string, string>>(v) ?? new(); }
-                        catch (JsonException) { cfg.TempSounds = new(); }
+                    case "bindings":
+                        try { cfg.Bindings = (JsonSerializer.Deserialize<InputBinding[]>(v) ?? []).Where(b => b.Valid).ToArray(); }
+                        catch (JsonException) { }
                         break;
-                    case "temp_feedback": if (int.TryParse(v, out var tf)) cfg.TempFeedback = Math.Clamp(tf, 0, 1); break;
+                    case "temporary_channels":
+                        try { cfg.TemporaryChannels = JsonSerializer.Deserialize<string[]>(v) ?? []; }
+                        catch (JsonException) { cfg.TemporaryChannels = []; }
+                        break;
                     case "cache_limit_mb": if (int.TryParse(v, out var cache)) cfg.CacheLimitMb = Math.Max(1, cache); break;
                     case "remember_login": cfg.RememberLogin = v == "1"; break;
                     case "auto_login": cfg.AutoLogin = v == "1"; break;
+                    case "close_to_tray": cfg.CloseToTray = v == "1"; break;
+                    case "language": if (v.Length > 0) cfg.Language = v; break;
                     case "mapping_enabled": cfg.MappingEnabled = v == "1"; break;
-                    case "left_hand": cfg.LeftHand = v == "1"; break;
-                    case "right_hand": cfg.RightHand = v == "1"; break;
-                    case "feedback": if (int.TryParse(v, out var fb)) cfg.Feedback = Math.Clamp(fb, 0, 4); break;
-                    case "mapping":
-                        var values = v.Split(',').Select(x => int.TryParse(x, out var n) ? Math.Clamp(n, 0, 3) : 0).ToArray();
-                        if (values.Length == 4) cfg.Mapping = values;
-                        break;
+                    case "disable_right_hand": cfg.DisableRightHand = v == "1"; break;
                     case "channel_pans":
                         try { cfg.ChannelPans = JsonSerializer.Deserialize<Dictionary<string, string>>(v) ?? new(); }
                         catch (JsonException) { cfg.ChannelPans = new(); }
@@ -135,7 +133,19 @@ public sealed class AppConfig
                         try { cfg.RadioEffectChannels = JsonSerializer.Deserialize<Dictionary<string, string>>(v) ?? new(); }
                         catch (JsonException) { cfg.RadioEffectChannels = new(); }
                         break;
-                    case "short_names": cfg.ShortNames = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(v) ?? new(); break;
+                    case "global_volume": if (int.TryParse(v, out var gv)) cfg.GlobalVolume = Math.Clamp(gv, 0, 300); break;
+                    case "mic_volume": if (int.TryParse(v, out var mv)) cfg.MicVolume = Math.Clamp(mv, 0, 300); break;
+                    case "user_volumes":
+                        try
+                        {
+                            var rawVol = JsonSerializer.Deserialize<Dictionary<string, int>>(v) ?? new();
+                            cfg.UserVolumes = new();
+                            foreach (var pair in rawVol)
+                                if (!string.IsNullOrEmpty(pair.Key) && pair.Value != 100)
+                                    cfg.UserVolumes[pair.Key] = Math.Clamp(pair.Value, 0, 300);
+                        }
+                        catch (JsonException) { cfg.UserVolumes = new(); }
+                        break;
                     case "api": cfg.ServerApi = v; break;
                     case "callsign": cfg.Callsign = v; break;
                     case "auth_mode": if (int.TryParse(v, out var am)) cfg.AuthMode = am; break;
@@ -169,23 +179,23 @@ public sealed class AppConfig
         sb.AppendLine("callsign=" + Callsign);
         sb.AppendLine("auth_mode=" + AuthMode);
         // Credentials use current-user Windows DPAPI; never persist cleartext credentials.
-        CredentialStore.Save(ServerApi, AuthMode, AuthSecret, RememberLogin);
+        // Only touch the real user credential store when saving to the default config path.
+        if (path == null) CredentialStore.Save(ServerApi, AuthMode, AuthSecret, RememberLogin);
         sb.AppendLine("remember_login=" + (RememberLogin ? "1" : "0"));
         sb.AppendLine("auto_login=" + (AutoLogin ? "1" : "0"));
+        sb.AppendLine("close_to_tray=" + (CloseToTray ? "1" : "0"));
+        sb.AppendLine("language=" + Language);
         sb.AppendLine("mapping_enabled=" + (MappingEnabled ? "1" : "0"));
-        sb.AppendLine("left_hand=" + (LeftHand ? "1" : "0"));
-        sb.AppendLine("right_hand=" + (RightHand ? "1" : "0"));
-        sb.AppendLine("feedback=" + Feedback);
+        sb.AppendLine("disable_right_hand=" + (DisableRightHand ? "1" : "0"));
         sb.AppendLine("bindings=" + JsonSerializer.Serialize(Bindings.Where(b => b.Valid)));
         sb.AppendLine("temporary_channels=" + JsonSerializer.Serialize(TemporaryChannels));
-        sb.AppendLine("temp_sounds=" + JsonSerializer.Serialize(TempSounds));
-        sb.AppendLine("temp_feedback=" + TempFeedback);
         sb.AppendLine("channel_pans=" + JsonSerializer.Serialize(ChannelPans));
         sb.AppendLine("radio_effect=" + RadioEffect);
         sb.AppendLine("radio_effect_channels=" + JsonSerializer.Serialize(RadioEffectChannels));
+        sb.AppendLine("global_volume=" + Math.Clamp(GlobalVolume, 0, 300));
+        sb.AppendLine("mic_volume=" + Math.Clamp(MicVolume, 0, 300));
+        sb.AppendLine("user_volumes=" + JsonSerializer.Serialize(UserVolumes));
         sb.AppendLine("cache_limit_mb=" + CacheLimitMb);
-        sb.AppendLine("mapping=" + string.Join(',', Mapping));
-        sb.AppendLine("short_names=" + System.Text.Json.JsonSerializer.Serialize(ShortNames));
         sb.AppendLine("ptt_key=" + PttKey);
         sb.AppendLine("mouse_ptt_button=" + MousePttButton);
         sb.AppendLine("duck_gain=" + DuckGain.ToString(CultureInfo.InvariantCulture));
@@ -201,6 +211,7 @@ public sealed class AppConfig
         sb.AppendLine("window_w=" + WindowWidth);
         sb.AppendLine("window_h=" + WindowHeight);
         string target = path ?? FilePath;
+        if (Path.GetDirectoryName(Path.GetFullPath(target)) is { Length: > 0 } dir) Directory.CreateDirectory(dir);
         string temporary = target + ".tmp";
         File.WriteAllText(temporary, sb.ToString(), Encoding.UTF8);
         File.Move(temporary, target, true);

@@ -10,7 +10,16 @@ internal sealed partial class MainForm
     DateTime lastBgmHttp;
     readonly HashSet<string> receivedBgms = [];
 
-    BgmService? SelectedBgm => bgms.GetValueOrDefault(state.Selected);
+    BgmService? SelectedBgm
+    {
+        get
+        {
+            if (bgms.TryGetValue(state.Selected, out var direct)) return direct;
+            var activeBcast = app.Channels.FirstOrDefault(c => c.Kind == "broadcast" && app.Listening.Contains(c.Id));
+            if (activeBcast != null && bgms.TryGetValue(activeBcast.Id, out var active)) return active;
+            return bgms.Values.FirstOrDefault();
+        }
+    }
     static string BgmTime(double seconds) => $"{(int)Math.Max(0, seconds) / 60:00}:{(int)Math.Max(0, seconds) % 60:00}";
     static string BgmSize(long bytes) => $"{bytes / (1024.0 * 1024):0.##}MB";
     BgmService CreateBgm(string id)
@@ -46,6 +55,11 @@ internal sealed partial class MainForm
         if (app.Session == null || shuttingDown || bgmSuspended) return;
         var desired = receivedBgms.ToHashSet();
         if (state.IsBroadcast && (state.CanEnter || receivedBgms.Contains(state.Selected))) desired.Add(state.Selected);
+        if (state.Page == "broadcast")
+        {
+            var firstBcast = app.Channels.FirstOrDefault(c => c.Kind == "broadcast" && (c.CanEnter || receivedBgms.Contains(c.Id)));
+            if (firstBcast != null) desired.Add(firstBcast.Id);
+        }
         foreach (var id in bgms.Keys.Where(id => !desired.Contains(id)).ToArray())
         { bgms[id].Dispose(); bgms.Remove(id); }
         foreach (var id in desired)
@@ -104,7 +118,7 @@ internal sealed partial class MainForm
         var by = bgm?.Playback?.By;
         state.BgmBy = bgm?.Playback?.ByCallsign ?? app.Members.FirstOrDefault(m => m.Identity == by)?.Name
             ?? app.Administration?.Online.FirstOrDefault(s => s.Identity == by || s.UserId == by)?.Callsign ?? by ?? "—";
-        state.BgmDurationMs = (float)(bgm?.Playback?.DurationMs ?? 0);
+        state.BgmDurationMs = (float)(bgm?.Playback?.DurationMs ?? (bgm?.DurationSeconds is > 0 ? bgm.DurationSeconds * 1000.0 : 0));
         // 拖动进度条期间不要让 500ms 轮询把指针位置拽回去。
         if (!state.Seeking)
         {
@@ -141,7 +155,9 @@ internal sealed partial class MainForm
                 case "previous": case "next":
                     if (bgm.Assets.Count == 0) return;
                     int index = asset == null ? -1 : bgm.Assets.IndexOf(asset);
-                    asset = bgm.Assets[(index + (action == "next" ? 1 : bgm.Assets.Count - 1) + bgm.Assets.Count) % bgm.Assets.Count];
+                    int nextIdx = index < 0 ? (action == "next" ? 0 : bgm.Assets.Count - 1)
+                        : (index + (action == "next" ? 1 : bgm.Assets.Count - 1)) % bgm.Assets.Count;
+                    asset = bgm.Assets[nextIdx];
                     state.SelectedTrack = asset.Id; await bgm.PlayAsync(asset, state.Switches.GetValueOrDefault("loop")); break;
             }
         }
@@ -188,6 +204,8 @@ internal sealed partial class MainForm
         switch (hit.Action)
         {
             case "bgm": await RunBgmAsync(hit.Value); return true;
+            case "play-track": state.SelectedTrack = hit.Value; await RunBgmAsync("play", hit.Value); return true;
+            case "delete-track-id": state.SelectedTrack = hit.Value; await DeleteBgmAsync(); return true;
             case "track": state.SelectedTrack = hit.Value; return true;
             case "broadcast-busy":
                 if (!state.IsBroadcast) return true;

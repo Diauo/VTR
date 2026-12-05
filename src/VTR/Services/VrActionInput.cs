@@ -34,34 +34,45 @@ internal sealed class VrActionInput
     // 纯按钮（Vive / WMR 的握持）
     const string ActionGripLeftPressed = "/actions/radio/in/GripLeftPressed";
     const string ActionGripRightPressed = "/actions/radio/in/GripRightPressed";
-    // 摇杆按下（pico/oculus 的 /input/joystick 有 click=true）
+    // 摇杆按下与二维摇杆轴（用于手背 UI 滚动）
     const string ActionStickLeft = "/actions/radio/in/StickPressLeft";
     const string ActionStickRight = "/actions/radio/in/StickPressRight";
+    const string ActionStickAxisLeft = "/actions/radio/in/StickAxisLeft";
+    const string ActionStickAxisRight = "/actions/radio/in/StickAxisRight";
 
     const float TriggerPressThreshold = 0.55f;
     const float GripPressThreshold = 0.35f;
+
+    static readonly uint ActiveSetSize = (uint)Marshal.SizeOf<VRActiveActionSet_t>();
+    static readonly uint DigitalDataSize = (uint)Marshal.SizeOf<InputDigitalActionData_t>();
+    static readonly uint AnalogDataSize = (uint)Marshal.SizeOf<InputAnalogActionData_t>();
 
     readonly CVRInput _input;
     readonly ulong _triggerLeft, _triggerRight, _gripLeft, _gripRight;
     readonly ulong _gripLeftPressed, _gripRightPressed;
     readonly ulong _stickLeft, _stickRight;
+    readonly ulong _stickAxisLeft, _stickAxisRight;
     readonly VRActiveActionSet_t[] _active;
-    readonly int _setSize = Marshal.SizeOf<VRActiveActionSet_t>();
+    EVRInputError _lastUpdateError = EVRInputError.None;
+    volatile string _error = "";
 
     public bool Ready { get; private set; }
+    /// <summary>动作层是否已成功绑定至少一只手的摇杆二维轴（已绑定时无需回退 legacy GetControllerStateWithPose）。</summary>
+    public bool HasStickAxis => _stickAxisLeft != 0 || _stickAxisRight != 0;
     /// <summary>运行期失败原因（已去重）。空串表示正常。</summary>
-    public string Error { get; private set; } = "";
+    public string Error => _error;
     /// <summary>是否有动作收到过非零值，用于区分「绑错」与「没按」。</summary>
     public bool AnyInputSeen { get; private set; }
 
     VrActionInput(CVRInput input, ulong set,
         ulong tl, ulong tr, ulong gl, ulong gr, ulong glp, ulong grp,
-        ulong sl, ulong sr)
+        ulong sl, ulong sr, ulong sal, ulong sar)
     {
         _input = input;
         _triggerLeft = tl; _triggerRight = tr; _gripLeft = gl; _gripRight = gr;
         _gripLeftPressed = glp; _gripRightPressed = grp;
         _stickLeft = sl; _stickRight = sr;
+        _stickAxisLeft = sal; _stickAxisRight = sar;
         _active = new[]
         {
             new VRActiveActionSet_t
@@ -102,15 +113,17 @@ internal sealed class VrActionInput
             if (!Handle(input, ActionTriggerRight, ref tr, out error)) return null;
 
             // 握持/按钮动作允许缺失：拿不到就当「该设备没有这个输入」。
-            ulong gl = 0, gr = 0, glp = 0, grp = 0, sl = 0, sr = 0;
+            ulong gl = 0, gr = 0, glp = 0, grp = 0, sl = 0, sr = 0, sal = 0, sar = 0;
             Optional(input, ActionGripLeft, ref gl);
             Optional(input, ActionGripRight, ref gr);
             Optional(input, ActionGripLeftPressed, ref glp);
             Optional(input, ActionGripRightPressed, ref grp);
             Optional(input, ActionStickLeft, ref sl);
             Optional(input, ActionStickRight, ref sr);
+            Optional(input, ActionStickAxisLeft, ref sal);
+            Optional(input, ActionStickAxisRight, ref sar);
 
-            return new VrActionInput(input, set, tl, tr, gl, gr, glp, grp, sl, sr) { Ready = true };
+            return new VrActionInput(input, set, tl, tr, gl, gr, glp, grp, sl, sr, sal, sar) { Ready = true };
         }
         catch (Exception ex)
         {
@@ -143,13 +156,17 @@ internal sealed class VrActionInput
         if (!Ready) return false;
         try
         {
-            var e = _input.UpdateActionState(_active, (uint)_setSize);
-            if (e == EVRInputError.None) { ClearError(); return true; }
+            var e = _input.UpdateActionState(_active, ActiveSetSize);
+            if (e == EVRInputError.None) { _lastUpdateError = EVRInputError.None; ClearError(); return true; }
             // NoActiveActionSet 在 SteamVR 退出/切场景时是常态，不算硬故障。
-            if (e != EVRInputError.NoActiveActionSet) SetError("更新动作状态失败: " + e);
+            if (e != EVRInputError.NoActiveActionSet && e != _lastUpdateError)
+            {
+                _lastUpdateError = e;
+                SetError("更新动作状态失败: " + e);
+            }
             return false;
         }
-        catch (Exception ex) { SetError("更新动作状态异常: " + ex.Message); return false; }
+        catch (Exception ex) { _lastUpdateError = EVRInputError.None; SetError("更新动作状态异常: " + ex.Message); return false; }
     }
 
     /// <summary>
@@ -169,6 +186,8 @@ internal sealed class VrActionInput
         // 摇杆按下是纯 boolean：pico 的 /input/joystick 只有 click 没有 value。
         bool sl = Digital(_stickLeft);
         bool sr = Digital(_stickRight);
+        float sly = AnalogY(_stickAxisLeft);
+        float sry = AnalogY(_stickAxisRight);
 
         bool tl = tlv >= TriggerPressThreshold;
         bool tr = trv >= TriggerPressThreshold;
@@ -178,7 +197,7 @@ internal sealed class VrActionInput
         if (tl || tr || gl || gr || sl || sr || tlv > 0.05f || trv > 0.05f || glv > 0.05f || grv > 0.05f)
             AnyInputSeen = true;
 
-        return new Hands(tl, tr, gl, gr, tlv, trv, sl, sr);
+        return new Hands(tl, tr, gl, gr, tlv, trv, sl, sr, sly, sry);
     }
 
     bool Digital(ulong action)
@@ -186,7 +205,7 @@ internal sealed class VrActionInput
         if (action == 0) return false;
         var data = new InputDigitalActionData_t();
         var e = _input.GetDigitalActionData(action, ref data,
-            (uint)Marshal.SizeOf<InputDigitalActionData_t>(), OpenVR.k_ulInvalidInputValueHandle);
+            DigitalDataSize, OpenVR.k_ulInvalidInputValueHandle);
         if (e != EVRInputError.None) return false;
         return data.bActive && data.bState;
     }
@@ -196,26 +215,37 @@ internal sealed class VrActionInput
         if (action == 0) return 0f;
         var data = new InputAnalogActionData_t();
         var e = _input.GetAnalogActionData(action, ref data,
-            (uint)Marshal.SizeOf<InputAnalogActionData_t>(), OpenVR.k_ulInvalidInputValueHandle);
+            AnalogDataSize, OpenVR.k_ulInvalidInputValueHandle);
         if (e != EVRInputError.None) return 0f;
         return data.bActive ? data.x : 0f;
     }
 
+    float AnalogY(ulong action)
+    {
+        if (action == 0) return 0f;
+        var data = new InputAnalogActionData_t();
+        var e = _input.GetAnalogActionData(action, ref data,
+            AnalogDataSize, OpenVR.k_ulInvalidInputValueHandle);
+        if (e != EVRInputError.None) return 0f;
+        return data.bActive ? data.y : 0f;
+    }
+
     void SetError(string message)
     {
-        if (Error == message) return;
-        Error = message;
+        if (_error == message) return;
+        _error = message;
         Log.Warn("VR 动作层: " + message);
     }
 
     void ClearError()
     {
-        if (Error.Length == 0) return;
-        Error = "";
+        if (_error.Length == 0) return;
+        _error = "";
     }
 
     public readonly record struct Hands(
         bool TriggerLeft, bool TriggerRight, bool GripLeft, bool GripRight,
         float TriggerLeftValue, float TriggerRightValue,
-        bool StickLeft = false, bool StickRight = false);
+        bool StickLeft = false, bool StickRight = false,
+        float StickLeftY = 0f, float StickRightY = 0f);
 }

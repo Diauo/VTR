@@ -12,7 +12,7 @@ public sealed class AdminActions(ShellState state, AppState app, SessionControll
         if (hit.Action is "new-role" or "role" or "role-member" or "edit-role" or "delete-role" or "new-channel" or "edit-channel"
             or "grant-menu" or "bind-panel" or "bind-ok" or "bind-role" or "bind-broadcast")
         { state.Activate(hit); return true; }
-        bool command = hit.Action is "remove-role-member" or "save-role" or "confirm-delete-role" or "save-channel" or "grant-role"
+        bool command = hit.Action is "remove-role-member" or "remove-role-member-id" or "save-role" or "confirm-delete-role" or "save-channel" or "grant-role"
             or "grant-user" or "mute-user" or "unmute-user" or "kick-user" or "delete-channel" or "confirm-delete-channel"
             || hit.Action == "click" && hit.Value == "delete-channel";
         if (!command) return false;
@@ -39,8 +39,10 @@ public sealed class AdminActions(ShellState state, AppState app, SessionControll
                 { state.PendingDeleteRole = ""; state.CloseModal(); LiveShell.Sync(state, app); toast("角色已删除"); }
                 break;
             case "remove-role-member":
-                if (state.RoleMember.Length == 0) break;
-                if (await session.AdminAsync(async client => { await client.RevokeRoleAsync(state.SelectedRole, [state.RoleMember]); }))
+            case "remove-role-member-id":
+                string targetMember = hit.Action == "remove-role-member-id" && hit.Value.Length > 0 ? hit.Value : state.RoleMember;
+                if (targetMember.Length == 0) break;
+                if (await session.AdminAsync(async client => { await client.RevokeRoleAsync(state.SelectedRole, [targetMember]); }))
                 { LiveShell.Sync(state, app); state.RoleMember = state.MembersInRole.FirstOrDefault() ?? ""; toast("身份已移除"); }
                 break;
             case "grant-role":
@@ -61,7 +63,7 @@ public sealed class AdminActions(ShellState state, AppState app, SessionControll
                 var grantIds = state.SelectedUsers.ToArray();
                 if (grantIds.Length == 0 || app.Roles.All(r => r.Id != grantRole)) break;
                 bool revokeAll = app.Roles.First(r => r.Id == grantRole).Members is { } members && grantIds.All(members.Contains);
-                state.CloseMenu();
+                if (state.MenuKey != "user-menu") state.CloseMenu();
                 if (await session.AdminAsync(async client =>
                     { if (revokeAll) await client.RevokeRoleAsync(grantRole, grantIds); else await client.GrantRoleAsync(grantRole, grantIds); }))
                 { LiveShell.Sync(state, app); toast(revokeAll ? "身份已移除" : "身份已授予"); }

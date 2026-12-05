@@ -25,6 +25,8 @@ public sealed class InputMapping(Func<long>? clock = null)
 
     private readonly Func<long> _clock = clock ?? (() => Environment.TickCount64);
     public InputBinding[]? Bindings { get; set; }
+    /// <summary>禁用右手手柄触发任何无线电手势（双手持枪防误触）。</summary>
+    public bool DisableRightHand { get; set; }
 
     private readonly bool[] _near = new bool[2];
     private readonly long[] _armStart = new long[2];
@@ -53,8 +55,16 @@ public sealed class InputMapping(Func<long>? clock = null)
     public void Update(VrSnapshot s)
     {
         string? temporary = null;
+        int switch1 = 0, switch2 = 0;
         for (int hand = 0; hand < 2; hand++)
         {
+            if (hand == 1 && DisableRightHand)
+            {
+                _near[1] = false;
+                _armStart[1] = 0;
+                _matched[1] = InputAction.None;
+                continue;
+            }
             float distance = hand == 0 ? s.LeftDist : s.RightDist;
             bool tracked = s.HmdValid && float.IsFinite(distance);
             bool wasNear = _near[hand];
@@ -63,6 +73,7 @@ public sealed class InputMapping(Func<long>? clock = null)
             if (!inZone) _armStart[hand] = 0;
             else if (!wasNear && _armStart[hand] == 0) _armStart[hand] = now;
             bool near = inZone && (wasNear || now - _armStart[hand] >= DebounceMs);
+            _near[hand] = near;
             bool trigger = hand == 0 ? s.LeftTrigger || s.LeftTriggerAxis > .5f : s.RightTrigger || s.RightTriggerAxis > .5f;
             bool grip = hand == 0 ? s.LeftGrip : s.RightGrip;
             bool stick = hand == 0 ? s.LeftStick : s.RightStick;
@@ -71,26 +82,43 @@ public sealed class InputMapping(Func<long>? clock = null)
             if (matched == InputAction.Temporary && channel != null) temporary ??= channel;
             if (matched != _matched[hand])
             {
-                if (matched is InputAction.Next or InputAction.Previous)
-                    Switch?.Invoke(matched == InputAction.Next ? 1 : -1);
+                // 必须先提交状态再触发事件：若事件订阅方（如切频触发 SessionController.Changed）
+                // 同步重入 Update(raw)，旧代码会把 _matched[hand] 留在 None 导致无限递归 StackOverflow。
                 _matched[hand] = matched;
+                if (matched is InputAction.Next or InputAction.Previous)
+                {
+                    int dir = matched == InputAction.Next ? 1 : -1;
+                    if (hand == 0) switch1 = dir; else switch2 = dir;
+                }
             }
         }
         TransmitHeld = _matched[0] == InputAction.Ptt || _matched[1] == InputAction.Ptt;
-        SetTemporary(temporary);
         HitFunction = temporary != null ? "临时频道"
             : TransmitHeld ? "发射"
             : _matched[0] is InputAction.Next or InputAction.Previous ? FunctionName(_matched[0])
             : _matched[1] is InputAction.Next or InputAction.Previous ? FunctionName(_matched[1])
             : "无";
+
+        bool tempChanged = temporary != _temporary;
+        if (tempChanged) _temporary = temporary;
+
+        // 所有内部状态全部提交完成后再派发事件，确保订阅方无论是否同步重入都不会看到半更新状态。
+        if (switch1 != 0) Switch?.Invoke(switch1);
+        if (switch2 != 0) Switch?.Invoke(switch2);
+        if (tempChanged) TemporaryChanged?.Invoke(temporary);
     }
+
+    static int ButtonCount(InputBinding b) => (b.Trigger ? 1 : 0) + (b.Grip ? 1 : 0) + (b.Stick ? 1 : 0);
 
     InputAction Match(string hand, bool trigger, bool grip, bool stick, out string? channel)
     {
         channel = null;
+        // 按键数量更多（更具体）的绑定优先，保证「仅抬手触发 PTT（0 按键）」不会遮蔽同手的切台/组合键；
+        // 按键数量相同时保持原冲突优先级：临时频道 > 发射 > 切换。
         var binding = Bindings?
             .Where(b => b.Valid && b.Hand == hand && (!b.Trigger || trigger) && (!b.Grip || grip) && (!b.Stick || stick))
-            .OrderBy(b => b.Func switch { "temporary" => 0, "ptt" => 1, _ => 2 })
+            .OrderByDescending(ButtonCount)
+            .ThenBy(b => b.Func switch { "temporary" => 0, "ptt" => 1, _ => 2 })
             .FirstOrDefault();
         if (binding == null) return InputAction.None;
         channel = binding.ChannelId;

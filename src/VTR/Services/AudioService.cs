@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using NAudio.Wave;
 using NAudio.Wave.SampleProviders;
@@ -15,8 +16,9 @@ public sealed class AudioService : IDisposable
     public const int FrameSamples = MicFrames.FrameSamples;      // 20ms
     public const int FrameBytes = FrameSamples * 2;
 
-    private WaveInEvent? _capture;
+    private volatile WaveInEvent? _capture;
     private WaveOutEvent? _output;
+    private readonly object _outputGate = new();
     private MixingSampleProvider? _mixer;
     private readonly ConcurrentDictionary<string, RemoteChannel> _remote = new();
     private readonly HashSet<string> _known = new();
@@ -25,6 +27,9 @@ public sealed class AudioService : IDisposable
     private readonly HashSet<string> _voiceChannels = new();
     private readonly HashSet<string> _broadcastChannels = new();
     private readonly Dictionary<string, string> _radioEffects = new();
+    private readonly Dictionary<string, float> _identityGains = new();
+    private float _globalReceiveGain = 1f;
+    private volatile float _micOutputGain = 1f;
     private string _radioFallback = "off";
 
     // 广播必须显式识别：未出现在语音列表的未知频道仍应使用全局音效。
@@ -120,23 +125,99 @@ public sealed class AudioService : IDisposable
         foreach (var pair in _remote) pair.Value.Provider.Pan = PanForRemote(pair.Key);
     }
 
+    /// <summary>全局接收音量倍率（0.0 = 0%，1.0 = 100%，最高 3.0 = 300%），与单用户音量叠加生效。</summary>
+    public float GlobalReceiveGain { get { lock (_mixGate) return _globalReceiveGain; } }
+
+    public void SetGlobalReceiveGain(float gain)
+    {
+        lock (_mixGate)
+        {
+            _globalReceiveGain = Math.Clamp(gain, 0f, 3f);
+            UpdateRemoteGains();
+        }
+    }
+
+    /// <summary>本机麦克风输出音量倍率（0.0 = 闭麦，1.0 = 100%，最高 3.0 = 300%）。</summary>
+    public float MicOutputGain
+    {
+        get => _micOutputGain;
+        set => _micOutputGain = Math.Clamp(value, 0f, 3f);
+    }
+
+    /// <summary>按增益倍率原地缩放 16-bit PCM 样本（0..3.0，带饱和限幅防溢出破音）。</summary>
+    public static void ApplyPcmGain(short[] pcm, float gain)
+    {
+        float g = Math.Clamp(gain, 0f, 3f);
+        if (g <= 0.0001f)
+        {
+            Array.Clear(pcm, 0, pcm.Length);
+            return;
+        }
+        if (MathF.Abs(g - 1f) < 0.001f) return;
+        for (int i = 0; i < pcm.Length; i++)
+        {
+            int scaled = (int)MathF.Round(pcm[i] * g);
+            pcm[i] = (short)Math.Clamp(scaled, short.MinValue, short.MaxValue);
+        }
+    }
+
+    /// <summary>按远端 identity 应用个人本地音量倍率（0.0 = 本地静音，1.0 = 100%，最高 3.0 = 300%）。</summary>
+    public void ApplyIdentityVolumes(IReadOnlyDictionary<string, float> identityGains)
+    {
+        lock (_mixGate)
+        {
+            _identityGains.Clear();
+            foreach (var pair in identityGains)
+            {
+                if (!string.IsNullOrEmpty(pair.Key))
+                    _identityGains[pair.Key] = Math.Clamp(pair.Value, 0f, 3f);
+            }
+            UpdateRemoteGains();
+        }
+    }
+
+    float GainForRemote(string id)
+    {
+        int sep = id.IndexOf('|');
+        string identity = sep >= 0 && sep + 1 < id.Length ? id[(sep + 1)..] : id;
+        float userGain = _identityGains.GetValueOrDefault(identity, 1f);
+        return Math.Clamp(_globalReceiveGain * userGain, 0f, 9f);
+    }
+
+    void UpdateRemoteGains()
+    {
+        foreach (var pair in _remote) pair.Value.Gain.Gain = GainForRemote(pair.Key);
+    }
+
+    private sealed class GainSampleProvider(ISampleProvider source) : ISampleProvider
+    {
+        private volatile float _gain = 1f;
+        public float Gain { get => _gain; set => _gain = Math.Clamp(value, 0f, 9f); }
+        public WaveFormat WaveFormat => source.WaveFormat;
+        public int Read(float[] buffer, int offset, int count)
+        {
+            int read = source.Read(buffer, offset, count);
+            float g = _gain;
+            if (g <= 0.0001f)
+            {
+                Array.Clear(buffer, offset, read);
+                return read;
+            }
+            if (MathF.Abs(g - 1f) < 0.001f) return read;
+            int end = offset + read;
+            for (int i = offset; i < end; i++)
+                buffer[i] = Math.Clamp(buffer[i] * g, -1f, 1f);
+            return read;
+        }
+    }
+
     private sealed class RemoteChannel
     {
         public required BufferedWaveProvider Buffer;
         public required PanningSampleProvider Provider;
         public required MutableRadioEffect Effect;
+        public required GainSampleProvider Gain;
     }
-
-    // 诊断计数：界面上直接看得到，省得每次靠猜
-    private long _rxFrames;
-    private long _rxVoice;
-    private float _rxPeak;
-    private long _rxDropped;
-
-    public long RxFrames => Interlocked.Read(ref _rxFrames);
-    public long RxVoiceFrames => Interlocked.Read(ref _rxVoice);
-    public long RxDropped => Interlocked.Read(ref _rxDropped);
-    public float RxPeak => _rxPeak;
 
     /// <summary>每 20ms 一帧的麦克风 PCM（无论 PTT 状态都会持续产生）。</summary>
     public event Action<short[]>? FrameReady;
@@ -219,6 +300,11 @@ public sealed class AudioService : IDisposable
 
     public void SetInputDevice(int index)
     {
+        lock (_captureGate)
+        {
+            // 设备未变更且正在采集时不做无意义的拆建，避免保存无关设置触发「切换麦克风，请释放 PTT」。
+            if (InputDeviceNumber == index && _capture != null) return;
+        }
         CaptureFailed?.Invoke("切换麦克风，请释放 PTT");
         bool restart;
         lock (_captureGate) restart = _captureWanted;
@@ -227,21 +313,39 @@ public sealed class AudioService : IDisposable
     }
     public void StartCapture()
     {
+        string? notice = null;
+        string? error = null;
+        bool recovered = false;
         lock (_captureGate)
         {
             if (_disposed || _capture != null) return;
             _captureWanted = true;
-            try { StartCaptureCore(InputDeviceNumber); }
+            try
+            {
+                StartCaptureCore(InputDeviceNumber);
+                recovered = true;
+            }
             catch (Exception ex)
             {
-                CaptureFailed?.Invoke("麦克风启动失败：" + ex.Message);
-                if (InputDeviceNumber == -1) return;
-                InputDeviceNumber = -1;
-                DeviceNotice?.Invoke("麦克风不可用，已回退系统默认设备");
-                try { StartCaptureCore(-1); }
-                catch (Exception fallback) { CaptureFailed?.Invoke("默认麦克风启动失败：" + fallback.Message); }
+                error = "麦克风启动失败：" + ex.Message;
+                if (InputDeviceNumber != -1)
+                {
+                    InputDeviceNumber = -1;
+                    notice = "麦克风不可用，已回退系统默认设备";
+                    try
+                    {
+                        StartCaptureCore(-1);
+                        recovered = true;
+                        error = null;
+                    }
+                    catch (Exception fallback) { error = "默认麦克风启动失败：" + fallback.Message; }
+                }
             }
         }
+        // 在锁外触发回调，避免与 RoomVoice.gate 等上层锁发生死锁。
+        if (notice != null) DeviceNotice?.Invoke(notice);
+        if (recovered) CaptureRecovered?.Invoke();
+        else if (error != null) CaptureFailed?.Invoke(error);
     }
     private void StartCaptureCore(int deviceNumber)
     {
@@ -255,25 +359,34 @@ public sealed class AudioService : IDisposable
         wi.DataAvailable += (sender, args) => OnData(sender, args, frames);
         wi.RecordingStopped += (_, e) =>
         {
+            bool owned;
             lock (_captureGate)
             {
-                if (!ReferenceEquals(_capture, wi)) return;
-                _capture = null;
-                frames.Reset();
-                MicLevel?.Invoke(0);
-                CaptureFailed?.Invoke("麦克风采集停止/设备丢失" + (e.Exception == null ? "" : "：" + e.Exception.Message));
-                _ = Task.Run(async () =>
-                {
-                    // Dispose outside NAudio's callback and do not revive a stopped session.
-                    try { wi.Dispose(); } catch { }
-                    await Task.Delay(500);
-                    lock (_captureGate)
-                        if (!_disposed && _captureWanted && generation == _captureGeneration && _capture == null) StartCapture();
-                });
+                owned = ReferenceEquals(_capture, wi);
+                if (owned) { _capture = null; frames.Reset(); }
             }
+            if (!owned) return;
+            MicLevel?.Invoke(0);
+            CaptureFailed?.Invoke("麦克风采集停止/设备丢失" + (e.Exception == null ? "" : "：" + e.Exception.Message));
+            _ = Task.Run(async () =>
+            {
+                try { wi.Dispose(); } catch { }
+                // 有界退避重试恢复：应对 USB/VR 耳机重枚举慢于 500ms 的情况，直到恢复或停止。
+                int[] delaysMs = [500, 1000, 2000, 4000, 5000];
+                for (int attempt = 0; ; attempt++)
+                {
+                    await Task.Delay(delaysMs[Math.Min(attempt, delaysMs.Length - 1)]);
+                    bool shouldRetry;
+                    lock (_captureGate)
+                        shouldRetry = !_disposed && _captureWanted && generation == _captureGeneration && _capture == null;
+                    if (!shouldRetry) break;
+                    StartCapture();
+                    if (_capture != null) break;
+                }
+            });
         };
         _capture = wi;
-        try { wi.StartRecording(); CaptureRecovered?.Invoke(); }
+        try { wi.StartRecording(); }
         catch { _capture = null; wi.Dispose(); throw; }
         UI.Log.Info($"麦克风已启动: {Name(WaveIn.DeviceCount, deviceNumber, n => WaveIn.GetCapabilities(n).ProductName)}");
     }
@@ -293,17 +406,25 @@ public sealed class AudioService : IDisposable
 
     public void StartPlayback()
     {
-        if (_output is not null) return;
+        lock (_outputGate)
+        {
+            if (_output is not null || _disposed) return;
 
-        try
-        {
-            StartPlaybackCore(OutputDeviceNumber);
-        }
-        catch (Exception ex)
-        {
-            UI.Log.Warn($"默认扬声器启动失败({ex.Message})，回退到设备 0");
-            try { StartPlaybackCore(0); }
-            catch (Exception ex2) { UI.Log.Error("扬声器启动失败: " + ex2.Message); }
+            try
+            {
+                StartPlaybackCore(OutputDeviceNumber);
+            }
+            catch (Exception ex)
+            {
+                if (OutputDeviceNumber == -1)
+                {
+                    UI.Log.Error("默认扬声器启动失败: " + ex.Message);
+                    return;
+                }
+                UI.Log.Warn($"扬声器({OutputDeviceNumber})启动失败({ex.Message})，回退系统默认(-1)");
+                try { StartPlaybackCore(-1); }
+                catch (Exception ex2) { UI.Log.Error("回退默认扬声器启动失败: " + ex2.Message); }
+            }
         }
     }
 
@@ -317,7 +438,12 @@ public sealed class AudioService : IDisposable
             DeviceNumber = deviceNumber,
         };
         try { wo.Init(mixer); wo.Play(); _output = wo; }
-        catch { wo.Dispose(); throw; }
+        catch
+        {
+            try { wo.Dispose(); } catch { }
+            lock (_mixGate) { _remote.Clear(); _mixer = null; }
+            throw;
+        }
         UI.Log.Info($"扬声器已启动: {Name(WaveOut.DeviceCount, deviceNumber, n => WaveOut.GetCapabilities(n).ProductName)}");
     }
 
@@ -343,15 +469,14 @@ public sealed class AudioService : IDisposable
 
     public void StopPlayback()
     {
-        var o = _output;
-        _output = null;
+        WaveOutEvent? o;
+        lock (_outputGate) { o = _output; _output = null; }
         if (o is not null)
         {
             try { o.Stop(); } catch { }
             try { o.Dispose(); } catch { }
         }
         lock (_mixGate) { _remote.Clear(); _mixer = null; }
-        _rxPeak = 0f;
     }
 
     /// <summary>
@@ -359,12 +484,9 @@ public sealed class AudioService : IDisposable
     /// 记住这个 id —— 换输出设备会重建 mixer，重建时必须把它们接回去，
     /// 否则"换了个扬声器就再也听不到"（TrackSubscribed 不会再触发一次）。
     /// </summary>
-    /// <summary>确保某路远端有播放缓冲（供多 Room 语音层使用）。</summary>
-    public void TouchRemote(string id) => EnsureRemote(id);
-
     public void AddRemote(string id)
     {
-        lock (_mixGate) { _known.Add(id); EnsureRemote(id); }
+        lock (_mixGate) { _known.Add(id); EnsureRemoteLocked(id); }
     }
 
     public void RemoveRemote(string id)
@@ -379,131 +501,54 @@ public sealed class AudioService : IDisposable
 
     private RemoteChannel? EnsureRemote(string id)
     {
-        lock (_mixGate)
+        lock (_mixGate) return EnsureRemoteLocked(id);
+    }
+
+    private RemoteChannel? EnsureRemoteLocked(string id)
+    {
+        if (_mixer == null) return null;
+        if (_remote.TryGetValue(id, out var existing)) return existing;
+        var buffer = new BufferedWaveProvider(new WaveFormat(SampleRate, 16, 1))
         {
-            if (_mixer == null) return null;
-            if (_remote.TryGetValue(id, out var existing)) return existing;
-            var buffer = new BufferedWaveProvider(new WaveFormat(SampleRate, 16, 1))
-            {
-                BufferDuration = TimeSpan.FromMilliseconds(200),
-                DiscardOnBufferOverflow = true, ReadFully = true,
-            };
-            var effect = new MutableRadioEffect(buffer.ToSampleProvider(), EffectForRemote(id));
-            var provider = new PanningSampleProvider(effect) { Pan = PanForRemote(id) };
-            _mixer.AddMixerInput(provider);
-            var channel = new RemoteChannel { Buffer = buffer, Provider = provider, Effect = effect };
-            _remote[id] = channel;
-            return channel;
-        }
+            BufferDuration = TimeSpan.FromMilliseconds(200),
+            DiscardOnBufferOverflow = true, ReadFully = true,
+        };
+        var effect = new MutableRadioEffect(buffer.ToSampleProvider(), EffectForRemote(id));
+        var gain = new GainSampleProvider(effect) { Gain = GainForRemote(id) };
+        var provider = new PanningSampleProvider(gain) { Pan = PanForRemote(id) };
+        _mixer.AddMixerInput(provider);
+        var channel = new RemoteChannel { Buffer = buffer, Provider = provider, Effect = effect, Gain = gain };
+        _remote[id] = channel;
+        return channel;
     }
 
     public void PushRemote(string id, short[] samples)
     {
         if (samples.Length == 0) return;
 
-        // 已经离开的参与者不要再给他建缓冲（否则会"复活"一条空流）
-        lock (_mixGate) { if (!_known.Contains(id)) return; }
-
-        var ch = EnsureRemote(id);
-        if (ch is null)
+        // 快路径无锁命中；未命中时单次持锁复查 _known 再创建，彻底消除 TOCTOU 复活孤儿流。
+        if (!_remote.TryGetValue(id, out var ch))
         {
-            Interlocked.Increment(ref _rxDropped);
-            return;
+            lock (_mixGate)
+            {
+                if (!_known.Contains(id)) return;
+                ch = EnsureRemoteLocked(id);
+            }
         }
+        if (ch is null) return;
 
-        var bytes = new byte[samples.Length * 2];
-        Buffer.BlockCopy(samples, 0, bytes, 0, bytes.Length);
-        try { ch.Buffer.AddSamples(bytes, 0, bytes.Length); } catch { }
-
-        float peak = 0f;
-        for (int i = 0; i < samples.Length; i++)
-        {
-            float a = Math.Abs((int)samples[i]) / 32768f;
-            if (a > peak) peak = a;
-        }
-        Interlocked.Increment(ref _rxFrames);
-        if (peak > 0.005f) Interlocked.Increment(ref _rxVoice);
-        if (peak > _rxPeak) _rxPeak = peak;
-    }
-
-    public void ResetStats()
-    {
-        Interlocked.Exchange(ref _rxFrames, 0);
-        Interlocked.Exchange(ref _rxVoice, 0);
-        Interlocked.Exchange(ref _rxDropped, 0);
-        _rxPeak = 0f;
-    }
-
-    /// <summary>
-    /// 播放测试音并做回环验证：同时用 WASAPI 抓系统默认输出的回环，
-    /// 测到电平才算"真的放出来了"，而不是"我们以为放出来了"。
-    /// 返回 Peak = -1 表示无法回环验证（选择的不是默认输出设备）。
-    /// </summary>
-    public async Task<(bool Ok, float Peak)> PlayTestToneVerifiedAsync(int ms = 900)
-    {
-        if (_mixer is null) return (false, 0f);
-
-        WasapiLoopbackCapture? cap = null;
-        var peak = 0f;
-        WaveFormat? capFormat = null;
-
+        int byteCount = samples.Length * 2;
+        byte[] rented = ArrayPool<byte>.Shared.Rent(byteCount);
         try
         {
-            cap = new WasapiLoopbackCapture();
-            capFormat = cap.WaveFormat;
-            cap.DataAvailable += (_, e) =>
-            {
-                float p = PeakOf(e.Buffer, e.BytesRecorded, capFormat);
-                if (p > peak) peak = p;
-            };
-            cap.StartRecording();
+            Buffer.BlockCopy(samples, 0, rented, 0, byteCount);
+            ch.Buffer.AddSamples(rented, 0, byteCount);
         }
-        catch (Exception ex)
+        catch { }
+        finally
         {
-            UI.Log.Warn("回环采集启动失败（无法验证播放）: " + ex.Message);
-            cap?.Dispose();
-            cap = null;
+            ArrayPool<byte>.Shared.Return(rented);
         }
-
-        await Task.Delay(200);
-        PlayTestTone(ms);
-        await Task.Delay(ms + 500);
-
-        try { cap?.StopRecording(); } catch { }
-        try { cap?.Dispose(); } catch { }
-
-        // 设备不是默认输出时，回环抓不到，返回 -1 表示"无法验证"
-        return (true, cap is null ? -1f : peak);
-    }
-
-    private static float PeakOf(byte[] buffer, int bytes, WaveFormat? format)
-    {
-        if (bytes <= 0) return 0f;
-
-        if (format is not null && format.Encoding == WaveFormatEncoding.IeeeFloat && format.BitsPerSample == 32)
-        {
-            float peak = 0f;
-            for (int i = 0; i + 3 < bytes; i += 4)
-            {
-                float v = Math.Abs(BitConverter.ToSingle(buffer, i));
-                if (v > peak) peak = v;
-            }
-            return peak;
-        }
-
-        if (format is not null && format.BitsPerSample == 16)
-        {
-            float peak = 0f;
-            for (int i = 0; i + 1 < bytes; i += 2)
-            {
-                short s = (short)(buffer[i] | (buffer[i + 1] << 8));
-                float v = Math.Abs((int)s) / 32768f;
-                if (v > peak) peak = v;
-            }
-            return peak;
-        }
-
-        return 0f;
     }
 
     /// <summary>用当前输出链路放一段测试音：确认"设备选对了、音量开了"。</summary>
@@ -549,8 +594,22 @@ public sealed class AudioService : IDisposable
             foreach (var pcm in frames)
             {
                 if (!ReferenceEquals(sender, _capture)) return;
+                ApplyPcmGain(pcm, _micOutputGain);
                 MicLevel?.Invoke(RmsLevel(pcm));
-                if (MonitorMic) _monitorBuf?.AddSamples(ShortToBytes(pcm), 0, pcm.Length * 2);
+                if (MonitorMic && _monitorBuf is { } monBuf)
+                {
+                    int byteCount = pcm.Length * 2;
+                    byte[] rented = ArrayPool<byte>.Shared.Rent(byteCount);
+                    try
+                    {
+                        Buffer.BlockCopy(pcm, 0, rented, 0, byteCount);
+                        monBuf.AddSamples(rented, 0, byteCount);
+                    }
+                    finally
+                    {
+                        ArrayPool<byte>.Shared.Return(rented);
+                    }
+                }
                 FrameReady?.Invoke(pcm);
             }
         }
@@ -558,13 +617,6 @@ public sealed class AudioService : IDisposable
         {
             CaptureFailed?.Invoke("麦克风采集异常：" + ex.Message);
         }
-    }
-
-    static byte[] ShortToBytes(short[] samples)
-    {
-        var bytes = new byte[samples.Length * 2];
-        Buffer.BlockCopy(samples, 0, bytes, 0, bytes.Length);
-        return bytes;
     }
 
     private static string Name(int count, int index, Func<int, string> get)

@@ -72,19 +72,4 @@ public static class RuntimeDetector
 
         return new XrRuntimeInfo(active, name, steam, vdxr, oculus, installed.ToArray(), vrRunning);
     }
-
-    /// <summary>给界面用的一句话说明。</summary>
-    public static string Describe(XrRuntimeInfo r)
-    {
-        if (r.IsSteamVr)
-            return r.SteamVrProcessRunning ? "SteamVR（运行中）" : "SteamVR（未运行）";
-
-        if (r.ActivePath.Length == 0)
-            return "未找到 OpenXR 运行时";
-
-        var owners = new List<string> { r.ActiveName };
-        if (!r.IsSteamVr && r.Installed.Any(p => p.Contains("steamxr", StringComparison.OrdinalIgnoreCase)))
-            owners.Add("系统里也装了 SteamVR");
-        return string.Join(" · ", owners);
-    }
 }
